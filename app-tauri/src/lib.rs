@@ -1,0 +1,411 @@
+//! Gnostor desktop app — Tauri 2 backend.
+//!
+//! Exposes the agent + memory + skills via IPC and emits streaming chat events.
+
+use agent_core::AgentStreamEvent;
+use futures::StreamExt;
+use gnostor_core::{App, GnostorConfig};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{Emitter, Manager, State};
+use tokio::sync::Mutex;
+
+struct AppState {
+    app: Mutex<Option<Arc<App>>>,
+}
+
+fn require<'a>(app: &'a Option<Arc<App>>) -> Result<Arc<App>, String> {
+    app.as_ref()
+        .cloned()
+        .ok_or_else(|| "app not booted; call boot first".to_string())
+}
+
+#[tauri::command]
+async fn boot(state: State<'_, AppState>) -> Result<String, String> {
+    let mut guard = state.app.lock().await;
+    if guard.is_some() {
+        return Ok("already booted".into());
+    }
+    let cfg = GnostorConfig::load_or_default(None).map_err(|e| e.to_string())?;
+    let app = App::boot(cfg).await.map_err(|e| e.to_string())?;
+    let app = Arc::new(app);
+    // Best-effort background daemons
+    app.spawn_consolidator();
+    if let Err(e) = app.spawn_second_brain().await {
+        tracing::warn!("second-brain spawn failed: {e}");
+    }
+    *guard = Some(app);
+    Ok("booted".into())
+}
+
+#[tauri::command]
+async fn chat(
+    state: State<'_, AppState>,
+    session: String,
+    message: String,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let t = app
+        .chat(&session, &message)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(t).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize, Clone)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ChatEvent {
+    Text { text: String },
+    ToolStart { server: String, tool: String, input: serde_json::Value },
+    ToolEnd { server: String, tool: String, is_error: bool, output_preview: String },
+    Done,
+    Error { message: String },
+}
+
+#[tauri::command]
+async fn chat_stream(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    session: String,
+    message: String,
+    request_id: String,
+) -> Result<(), String> {
+    let app = require(&*state.app.lock().await)?;
+    let mut s = app
+        .agent
+        .chat_stream(&session, &message)
+        .await
+        .map_err(|e| e.to_string())?;
+    let topic = format!("gnostor://chat/{}", request_id);
+    while let Some(ev) = s.next().await {
+        let payload = match ev {
+            AgentStreamEvent::Text(text) => ChatEvent::Text { text },
+            AgentStreamEvent::ToolCallStart { server, tool, input } => {
+                ChatEvent::ToolStart { server, tool, input }
+            }
+            AgentStreamEvent::ToolCallEnd {
+                server,
+                tool,
+                is_error,
+                output_preview,
+            } => ChatEvent::ToolEnd {
+                server,
+                tool,
+                is_error,
+                output_preview,
+            },
+            AgentStreamEvent::Done { .. } => ChatEvent::Done,
+            AgentStreamEvent::Error(message) => ChatEvent::Error { message },
+        };
+        let _ = window.emit(&topic, &payload);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn recent_memory(
+    state: State<'_, AppState>,
+    session: String,
+    limit: i64,
+    offset: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let off = offset.unwrap_or(0).max(0);
+    let eps = app
+        .store
+        .hot()
+        .recent_offset(&session, limit, off)
+        .await
+        .map_err(|e| e.to_string())?;
+    let total = app.store.hot().count(&session).await.unwrap_or(0);
+    Ok(serde_json::json!({ "items": eps, "total": total, "offset": off, "limit": limit }))
+}
+
+#[tauri::command]
+async fn list_facts(
+    state: State<'_, AppState>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let lim = limit.unwrap_or(100).max(1);
+    let off = offset.unwrap_or(0).max(0);
+    let facts = app
+        .store
+        .warm()
+        .page(lim, off)
+        .await
+        .map_err(|e| e.to_string())?;
+    let total = app.store.warm().count().await.unwrap_or(0);
+    Ok(serde_json::json!({ "items": facts, "total": total, "offset": off, "limit": lim }))
+}
+
+#[tauri::command]
+async fn list_core(
+    state: State<'_, AppState>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let lim = limit.unwrap_or(100).max(1);
+    let off = offset.unwrap_or(0).max(0);
+    let core = app
+        .store
+        .cold()
+        .list_core_page(None, lim, off)
+        .await
+        .map_err(|e| e.to_string())?;
+    let total = app.store.cold().count_core(None).await.unwrap_or(0);
+    Ok(serde_json::json!({ "items": core, "total": total, "offset": off, "limit": lim }))
+}
+
+#[tauri::command]
+async fn remember(
+    state: State<'_, AppState>,
+    category: String,
+    content: String,
+    importance: f32,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let cm = app
+        .store
+        .put_core(&category, &content, importance.clamp(0.0, 1.0))
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(cm).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sessions_list(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let list = app.store.sessions().list().await.map_err(|e| e.to_string())?;
+    serde_json::to_value(list).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn session_upsert(
+    state: State<'_, AppState>,
+    id: String,
+    label: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let s = app
+        .store
+        .sessions()
+        .upsert(&id, label.as_deref())
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(s).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn session_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store
+        .sessions()
+        .delete(&id)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn skills_installed(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let _app = require(&*state.app.lock().await)?;
+    let (cache, install) = skills::RegistryClient::default_paths();
+    let client = skills::RegistryClient::new("unused".to_string(), cache, install);
+    let installed = client.installed_skills().map_err(|e| e.to_string())?;
+    serde_json::to_value(
+        installed
+            .into_iter()
+            .map(|s| {
+                serde_json::json!({
+                    "id": s.manifest.id,
+                    "version": s.manifest.version,
+                    "description": s.manifest.description,
+                    "tags": s.manifest.tags,
+                    "trust": s.manifest.trust,
+                })
+            })
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn skills_search(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let url = app
+        .config
+        .skills_registry
+        .clone()
+        .unwrap_or_else(|| "https://github.com/gnostor/skills-registry".into());
+    let (cache, install) = skills::RegistryClient::default_paths();
+    let client = skills::RegistryClient::new(url, cache, install);
+    let hits = client.search(&query).unwrap_or_default();
+    serde_json::to_value(hits).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn skills_sync(state: State<'_, AppState>) -> Result<(), String> {
+    let app = require(&*state.app.lock().await)?;
+    let url = app
+        .config
+        .skills_registry
+        .clone()
+        .unwrap_or_else(|| "https://github.com/gnostor/skills-registry".into());
+    let (cache, install) = skills::RegistryClient::default_paths();
+    let client = skills::RegistryClient::new(url, cache, install);
+    client.fetch_or_clone().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn skills_install(state: State<'_, AppState>, id: String) -> Result<PathBuf, String> {
+    let app = require(&*state.app.lock().await)?;
+    let url = app
+        .config
+        .skills_registry
+        .clone()
+        .unwrap_or_else(|| "https://github.com/gnostor/skills-registry".into());
+    let (cache, install) = skills::RegistryClient::default_paths();
+    let client = skills::RegistryClient::new(url, cache, install);
+    client.install(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn skills_uninstall(_state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let (cache, install) = skills::RegistryClient::default_paths();
+    let client = skills::RegistryClient::new("unused".to_string(), cache, install);
+    client.uninstall(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn skills_active(state: State<'_, AppState>, session: String) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let list = app
+        .store
+        .sessions()
+        .active_skills(&session)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(list).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn skills_activate(
+    state: State<'_, AppState>,
+    session: String,
+    id: String,
+) -> Result<(), String> {
+    let app = require(&*state.app.lock().await)?;
+    let _ = app.store.sessions().upsert(&session, None).await;
+    app.store
+        .sessions()
+        .activate_skill(&session, &id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn skills_deactivate(
+    state: State<'_, AppState>,
+    session: String,
+    id: String,
+) -> Result<(), String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store
+        .sessions()
+        .deactivate_skill(&session, &id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_config(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    serde_json::to_value(&app.config).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_config(
+    state: State<'_, AppState>,
+    config: serde_json::Value,
+) -> Result<(), String> {
+    let cfg: GnostorConfig = serde_json::from_value(config).map_err(|e| e.to_string())?;
+    cfg.save(None).map_err(|e| e.to_string())?;
+    let new_app = App::boot(cfg).await.map_err(|e| e.to_string())?;
+    new_app.spawn_consolidator();
+    if let Err(e) = new_app.spawn_second_brain().await {
+        tracing::warn!("second-brain spawn failed after reconfig: {e}");
+    }
+    let mut guard = state.app.lock().await;
+    *guard = Some(Arc::new(new_app));
+    Ok(())
+}
+
+#[tauri::command]
+async fn search_memory(
+    state: State<'_, AppState>,
+    query: String,
+    limit: i64,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let kws = agent_core::extract_keywords(&query);
+    let facts = app
+        .store
+        .warm()
+        .search(&kws, limit)
+        .await
+        .map_err(|e| e.to_string())?;
+    let cores = app
+        .store
+        .cold()
+        .search_core(&kws, limit)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "facts": facts, "core": cores }))
+}
+
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
+        .init();
+    tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            app.manage(AppState {
+                app: Mutex::new(None),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            boot,
+            chat,
+            chat_stream,
+            recent_memory,
+            list_facts,
+            list_core,
+            remember,
+            search_memory,
+            sessions_list,
+            session_upsert,
+            session_delete,
+            skills_installed,
+            skills_search,
+            skills_sync,
+            skills_install,
+            skills_uninstall,
+            skills_active,
+            skills_activate,
+            skills_deactivate,
+            get_config,
+            save_config,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error running gnostor desktop");
+}

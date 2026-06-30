@@ -1,0 +1,11 @@
+target/
+**/*.rs.bk
+Cargo.lock.bak
+app-tauri/ui/node_modules/
+app-tauri/ui/dist/
+app-tauri/gen/
+.DS_Store
+
+# Modelos descargados por fastembed (regenerables)
+**/.fastembed_cache/
+.fastembed_cache/

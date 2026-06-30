@@ -1,0 +1,26 @@
+{
+  "registry_version": 1,
+  "skills": [
+    {
+      "id": "example/hello-world",
+      "version": "0.1.0",
+      "sha256": "c58e30c8a6e97d9f97e35218af1c4e5f68040a32bf152d2aa18a3a5b449e38fb",
+      "description": "Minimal example skill — greets the user.",
+      "tags": ["example", "demo"]
+    },
+    {
+      "id": "coding/rust-reviewer",
+      "version": "0.1.0",
+      "sha256": "e999a382b172795f215a4bd83ac3d35815dfd64cdc99a92f99dee45b7bd84e58",
+      "description": "Reviews Rust code for correctness, idiomaticity, and safety.",
+      "tags": ["coding", "rust", "review"]
+    },
+    {
+      "id": "life/daily-journal",
+      "version": "0.1.0",
+      "sha256": "af0eba7e282f3fd22b8b4e695992044503353fa2f7bc3eedc3d5a26c6c0816db",
+      "description": "Guides a daily reflective journaling session and stores key entries in memory.",
+      "tags": ["life", "journaling", "wellbeing"]
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+//! Mnemos — 3-layer persistent memory engine.
+//!
+//! - Hot:  short-lived conversation episodes (SQLite, TTL 7 days)
+//! - Warm: consolidated semantic facts (SQLite + optional LanceDB embeddings)
+//! - Cold: identity, profile, core memories (SQLite + optional LanceDB)
+//!
+//! Plus session bookkeeping and per-session skill activation.
+
+pub mod config;
+pub mod consolidator;
+pub mod embeddings;
+pub mod error;
+pub mod hot;
+pub mod sessions;
+pub mod store;
+pub mod types;
+pub mod warm;
+pub mod cold;
+
+#[cfg(feature = "lance")]
+pub mod lance;
+
+pub use config::MnemosConfig;
+pub use embeddings::{Embedder, HashEmbedder};
+pub use error::{Error, Result};
+pub use sessions::SessionStore;
+pub use store::{Mnemos, SemHit};
+pub use types::{CoreMemory, Episode, Fact, Identity, Role, Session, SkillActivation, UserProfile};

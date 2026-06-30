@@ -1,0 +1,24 @@
+[package]
+name = "gnostor-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "gnostor"
+path = "src/main.rs"
+
+[dependencies]
+tokio.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+dirs.workspace = true
+gnostor-core.workspace = true
+mnemos.workspace = true
+skills.workspace = true
+agent-core.workspace = true

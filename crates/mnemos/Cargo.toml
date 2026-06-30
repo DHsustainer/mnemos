@@ -1,0 +1,37 @@
+[package]
+name = "mnemos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# `lance` requires `protoc` available at build time. Install via apt/brew/etc.
+lance = ["dep:lancedb", "dep:arrow-array", "dep:arrow-schema", "dep:futures"]
+# HTTP-based embeddings (OpenAI/Voyage/Cohere-compatible).
+http-embeddings = ["dep:reqwest"]
+# fastembed-rs: local ONNX embeddings. Pulls in `ort` (ONNX Runtime) — heavy but
+# fully offline. Disabled by default.
+fastembed = ["dep:fastembed"]
+
+[dev-dependencies]
+tempfile = "3"
+
+[dependencies]
+tokio.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+sqlx.workspace = true
+dirs.workspace = true
+lancedb = { workspace = true, optional = true }
+arrow-array = { workspace = true, optional = true }
+arrow-schema = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+fastembed = { version = "4", optional = true }

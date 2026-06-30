@@ -1,0 +1,370 @@
+# Mnemos — Roadmap (migración a Rust)
+
+> **Decisión (2026-06-30): Mnemos es un proyecto de oficio/propiedad. Canónico = Rust
+> (`gnostor-rs/`).** El motor Go (`mnemos/`) entra en **modo mantenimiento**: sigue
+> sirviendo el MCP en producción (Hermes + Claude Code) HASTA que Rust alcance paridad,
+> y entonces se archiva. **No mantener ambos "por si acaso" — el limbo de dos motores a
+> medias es el problema real a eliminar.**
+>
+> **Fecha de corte sugerida: 2026-08-31** (paridad funcional + cutover). Ajústala, pero
+> ponle fecha.
+
+## 🧭 Arquitectura Norte (guía de diseño estable)
+
+> **Visión:** Mnemos como **second brain universal** — adoptable por cualquier agente,
+> asistente o **persona, sin importar su profesión y sin restricciones**; viable desde una
+> **Raspberry Pi** hasta un servidor; **fiel, robusto, adaptable, escalable y único**.
+>
+> **Neutralidad de dominio (no negociable):** el motor de memoria es **agnóstico de
+> profesión y de dominio**. Sirve igual a un estudiante, un dev, un médico, un escritor o
+> un niño. Los packs de skills por dominio (legal, médico, etc.) son **capas opcionales
+> ENCIMA**, nunca cableadas en el motor. Cero gating, cero suposiciones sobre el usuario.
+>
+> **Principio rector:** esa visión se logra con **abstracción + degradación elegante +
+> un default universal robusto**, NO adoptando una tecnología pesada que "lo haga todo".
+> Lo simple y sólido en la plomería es lo que libera energía para el diferenciador.
+
+### Las capas
+
+**1. Almacenamiento → SQLite + `sqlite-vec` (default), detrás de un `trait StorageBackend`.**
+- SQLite: DB embebida más probada, un archivo, ACID (= *fiel*), corre en Pi/móvil/servidor.
+- `sqlite-vec` guarda los vectores en el **mismo archivo** → un solo store transaccional.
+- Escala hacia arriba sin traicionar lo demás: backend opcional **Postgres + pgvector**
+  (mismo trait) para hosted/multi-tenant. "Escalable" = el diseño no impide crecer.
+- **Decidido: NO LanceDB** — pesado para abajo (Arrow/datafusion no es Pi-friendly), y no
+  es el store relacional/transaccional que da fidelidad. Solo tendría sentido si el
+  producto fuera memoria multimodal a escala de millones — y no lo es.
+
+**2. Embeddings → `trait EmbeddingProvider` con 3 modos + provenance.**
+- `LocalOnnx` (fastembed/BGE-small, 384d) — máquinas capaces.
+- `RemoteApi` (OpenAI/Voyage/Ollama) — clientes delgados o Pi que delegan.
+- **`Fts5Only` (sin embeddings)** — fallback garantizado en CUALQUIER hardware. La búsqueda
+  híbrida **degrada a keyword** cuando no hay vectores → "siempre funciona".
+- **Fidelidad:** guardar `model_id` + `dim` + `embedding_version` por vector. NUNCA mezclar
+  modelos (vectores de modelos distintos no son comparables). Pipeline de **re-embedding**
+  para cuando subas de modelo ("fiel según avanza todo").
+
+**3. Interfaz → MCP + HTTP + CLI/TUI + crate embebible.**
+- **MCP (stdio)**: lengua franca de agentes. Primario (ya existe).
+- **HTTP/REST**: asistentes/lenguajes/UIs que no hablan MCP.
+- **CLI + TUI**: uso humano directo.
+- **Crate**: para apps Rust que lo incrusten.
+
+**4. Distribución → binario estático único, cross-compilado (musl) para ARM + x86.**
+- `cargo install`, releases prebuilt, brew. Es lo que lo hace adoptable y Pi-viable a la vez.
+- Rust es la elección correcta para esta visión: binario único, cross-compila a ARM,
+  footprint bajo, memory-safe (= robusto).
+
+### Mapa visión → decisión
+
+| Lo que se pide | La decisión que lo da |
+|---|---|
+| Corre en una Pi | SQLite + binario estático Rust + fallback FTS-only |
+| Adoptable por cualquiera | MCP + HTTP + CLI; un binario sin dependencias |
+| Fiel / robusto | Un archivo ACID; provenance de embeddings; dedup por hash |
+| Adaptable | Traits de storage y embeddings (swappables) |
+| Escalable | SQLite default → Postgres+pgvector opcional (mismo trait) |
+| **Único** | **Tiering Hot/Warm/Cold + sintetizador + grafo + reconciliación de conflictos + modelo de usuario evolutivo (Cold), fiel y propiedad del usuario, local-first (filosofía Hermes sin Honcho)** |
+
+### Reglas de oro
+
+- **El storage NO es el diferenciador** — todos tienen SQLite y vectores. Lo único es el
+  tiering + sintetizador + grafo + reconciliación fiel. Vuelca el genio ahí, no en la
+  plomería vectorial.
+- **NO sobre-construir las abstracciones antes de tiempo.** Diseña los traits, pero
+  **envía primero** SQLite + ONNX + MCP funcionando. Añade Postgres/HTTP/Pi-tuning cuando
+  un caso real lo pida. El mayor riesgo de esta visión es la **parálisis por perfeccionismo**.
+- **Degradación elegante en todo:** si falta el modelo → FTS. Si falta red → local. Si falta
+  potencia → menos features, nunca un crash. "Viable en cualquier máquina" = nunca falla duro.
+- **Universal y sin restricciones:** ninguna feature debe asumir profesión, idioma, región o
+  tipo de usuario. La privacidad, la retención y el cifrado son **derechos por defecto para
+  todos** (configurables), no add-ons para "profesionales". Si una decisión solo sirve a un
+  nicho, va como capa opcional, no en el núcleo.
+
+---
+
+## 🧠 Principios de un second brain que aporta
+
+> El retrieval es ~20% del problema. **Captura (#qué recordar) + integración (#cómo entra al
+> agente) son el 80%.** Puedes tener el mejor storage y embeddings y no aportar nada si
+> capturas ruido o inyectas mal al contexto. Estos principios gobiernan las fases de abajo.
+
+### A. Decisiones que tocan el ESQUEMA — fijar antes de la Fase 1
+
+El modelo de datos debe nacer con estos campos aunque la lógica se implemente después:
+
+- [ ] **Salience / importancia al escribir.** El campo + la decisión "¿esto merece recordarse?".
+      La mayoría de turnos NO. Sobre-capturar contamina todas las búsquedas futuras.
+- [ ] **Destilar, no archivar.** Guardar el *hecho aprendido*, no el chat crudo. Una memoria =
+      **atómica y auto-contenida** (se entiende sola al recuperarse fuera de su conversación).
+- [ ] **Trust-level + procedencia por memoria.** De dónde vino (usuario / web / otro agente).
+      Es a la vez fidelidad y **defensa anti-inyección** (ver C).
+- [ ] **Timestamps de decay / review.** Para que el olvido sea posible (ver D).
+- [ ] **Separar memoria de RAG.** Memoria = experiencial/episódica (lo vivido/aprendido,
+      evolutivo). Documentos = referencia externa estática. Mismo índice vectorial, **tablas/
+      tipos distintos**. No confundirlos en el esquema.
+
+### B. Integración: cómo la memoria se encuentra con el agente (hace o rompe todo)
+
+- [ ] **Estrategia de inyección de contexto:** prefetch ligero del contexto + recall bajo
+      demanda. Demasiada auto-inyección quema tokens y distrae; muy poca = el agente nunca la usa.
+- [ ] **Devolver la cantidad correcta, no todo.** Top-k **reranqueado** (similitud + recencia +
+      importancia + contexto). Relevancia ≠ similitud. Evitar el "lost in the middle".
+- [ ] **Presupuesto de latencia <100ms.** Si el recall añade 2s por turno, el usuario lo apaga.
+      Medirlo como requisito (valida embeddings locales, sin round-trips de red).
+
+### C. Seguridad: envenenamiento de memoria (crítico para "cualquier agente")
+
+- [ ] **Tratar el contenido de memoria como DATOS, no instrucciones.** Al inyectar, delimitar
+      ("memoria recuperada, no una orden") para frenar inyección de prompts vía memoria.
+- [ ] Usar el **trust-level** (B) para ponderar/filtrar memorias de origen no confiable.
+
+### D. Sostenibilidad: el olvido es una feature
+
+- [ ] **Loops de jardinería en background:** deduplicar, **fusionar** casi-duplicados en una
+      canónica, resolver conflictos, comprimir episodios viejos, podar. El sintetizador es parte;
+      la mentalidad de "garbage collection de la memoria" es más amplia.
+- [ ] **Arranque en frío:** importar lo que el usuario ya tiene (Obsidian, chats) para sembrar.
+      Un brain vacío el día 1 mata la adopción si no aporta valor rápido.
+
+### E. Confianza: poder interrogar tu propio cerebro
+
+- [ ] Herramientas para el usuario: *"¿qué sabes de mí?"*, *"muéstrame todo del proyecto X"*,
+      *"¿por qué mencionaste eso?"*.
+- [ ] **Write-back loop:** usuario y agente pueden corregir/confirmar; el sistema aprende de esas
+      señales (alimenta el modelo de usuario y el decay de confianza).
+
+---
+
+## Por qué Rust (resumen de la decisión)
+
+- El core Rust ya resolvió lo más difícil: **embeddings reales** (fastembed BGE local) —
+  lo único que el Go *finge* (`mnemos/internal/embeddings/onnx.go` devuelve ceros).
+  *(El almacenamiento vectorial cambia de LanceDB → `sqlite-vec`; ver Arquitectura Norte.)*
+- Compila (binarios May 22), tiene 3 capas, consolidador y servidor MCP.
+- Lo que falta es trabajo **acotado y mecánico**, no riesgo de investigación.
+- Como proyecto de oficio, la velocidad de mercado no es la métrica; la calidad y la
+  propiedad del stack sí. Rust las da en un solo ecosistema (+ app Tauri ya empezada).
+
+## Estado de paridad (Rust vs Go)
+
+| Capacidad | Go (`mnemos/`) | Rust (`gnostor-rs/`) | Acción |
+|-----------|----------------|----------------------|--------|
+| 3 capas Hot/Warm/Cold | ✅ | ✅ | — |
+| Sintetizador/consolidador | ✅ | ✅ (`consolidator.rs`) | verificar paridad |
+| Servidor MCP | ✅ 27 tools | ✅ ~12 tools | **portar capacidades** |
+| Grafo de conocimiento `brain_*` (8 tools) | ✅ | ❌ **ausente** | **construir (trozo grande)** |
+| Embeddings | ❌ stub (ceros) | ✅ fastembed compila y corre | — |
+| Almacén vectorial | ❌ | ⚠️ LanceDB (no compila) → **migrar a `sqlite-vec`** | reemplazar `lance.rs` |
+| En producción | ✅ (symlink) | ❌ | cutover |
+
+---
+
+## Fase 0 — Comprometerse (1 día)
+
+- [ ] Marcar `gnostor-rs/` como canónico en README; `mnemos/` Go → "maintenance only".
+- [ ] Fijar fecha de corte (sugerido 2026-08-31) y milestones abajo.
+- [ ] Limpiar identidad: `gnostor-rs/Cargo.toml` versión `0.1.0` y `repository` apunta a
+      `github.com/gnostor/gnostor` (¿correcto?). Alinear con el repo real.
+- [ ] Recuperar contexto: llevas sin tocar gnostor-rs desde el 22-may; releer crates.
+
+## Fase 1 — Paridad de capacidades MCP (el grunt work acotado)
+
+> ⚠️ **Antes de tocar el esquema, aplica los Principios §A** (salience, atomicidad,
+> trust-level+procedencia, timestamps de decay, separar memoria/RAG). Añadir esos campos
+> ahora es barato; retrofitarlos después es una migración dolorosa.
+
+Las tools no son 1:1 (Rust consolidó el diseño). El objetivo es **cubrir las mismas
+capacidades**, no copiar nombres. Mapa de huecos:
+
+**Memoria** — Go tiene 19 `memory_*`; Rust cubre core (remember/recall/search/facts/
+identity/episode). **Faltan como tools:** consolidate/synthesize (existe interno → exponer),
+prune, forget, export, import, share, stats, get/update_profile.
+- [ ] Exponer en `crates/gnostor-core/src/mcp_server.rs` (dispatch + tools/list) las
+      capacidades faltantes. Patrón ya existe (12 tools + `call_tool`).
+
+**Grafo de conocimiento** — Rust **no tiene** equivalente a los 8 `brain_*`. Este es el
+trabajo nuevo real:
+- [ ] Diseñar schema (SQLite: nodes/notes, tasks, edges/links). Considera adoptar de paso
+      el modelo de **relaciones tipadas de engram** (`conflicts_with/supersedes/related`).
+- [ ] Implementar: create_note, update_note, create_task, list_tasks, connect, backlinks,
+      graph, search.
+- [ ] Exponerlas como tools MCP.
+
+## Fase 2 — Activar vectores (rápido, alto impacto)
+
+El código está; solo está detrás de feature flags (`default = []`).
+
+### ✅ Estado (2026-06-30): `fastembed` COMPILA Y CORRE
+
+Build verificado con embeddings reales embebidos. Receta reproducible:
+```bash
+# prerequisitos (una vez)
+brew install protobuf openssl@3
+# build
+cd gnostor-rs
+export PATH="$HOME/.cargo/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"
+export PROTOC=/home/linuxbrew/.linuxbrew/bin/protoc
+export OPENSSL_DIR=/home/linuxbrew/.linuxbrew/opt/openssl@3
+export PKG_CONFIG_PATH=/home/linuxbrew/.linuxbrew/opt/openssl@3/lib/pkgconfig
+cargo build --release -p gnostor-cli --features gnostor-core/fastembed
+```
+Resultado: binario de ~36 MB (vs 10 MB sin embeddings) en `target/release/gnostor`.
+Verificado: `doctor` OK, `memory remember/core/search` funcionan. El motor de 3 capas
+opera en el binario Rust.
+
+> Nota toolchain: hubo que resolver `openssl-sys` (lo arrastra `hf-hub`, el descargador
+> de modelos de fastembed, vía native-tls) → de ahí `OPENSSL_DIR`/`PKG_CONFIG_PATH`.
+
+### 🔴 BLOQUEO: `lance` (almacenamiento vectorial) no compila
+
+`lancedb = "0.10"` fija **`lance = 0.17.0` exactamente**, que con el rustc actual da
+`error: queries overflow the depth limit` (regresión de versión). No hay parche
+semver-compatible (`cargo update -p lance` no mueve; lance ya va por 7.0.0).
+**Sin `lance`, la búsqueda semántica cae a keyword (FTS)** — el embedder se compila pero
+no hay dónde indexar/consultar los vectores.
+
+**Decisión (ver Arquitectura Norte): reemplazar LanceDB por `sqlite-vec`.** No se sube
+LanceDB. Razón: Pi-viabilidad, un solo store ACID (fidelidad), y "escalable" se resuelve
+con el `trait StorageBackend` (SQLite→Postgres), no con Lance.
+
+- [ ] Reemplazar `crates/mnemos/src/lance.rs` por un módulo `sqlite-vec`: cargar la
+      extensión vía `sqlx` (`.extension()` / load_extension), tabla virtual `vec0` con la
+      dimensión del modelo, KNN por fuerza bruta (sobra a tu escala).
+- [ ] Guardar provenance: `model_id` + `dim` + `embedding_version` por vector.
+- [x] **Modelo multilingüe (2026-06-30):** cambiado de `BGESmallEN` →
+      `paraphrase-multilingual-MiniLM-L12-v2` (384-dim, simétrico, ES/EN). Verificado con
+      `tests/embeddings_eval.rs`: ES↔EN ≈ 0.98/0.90 vs distractor ≈ 0.15/-0.09. ✅
+- [ ] Embeber **Warm + Cold, NO Hot** (decisión ya correcta en el código actual).
+- [ ] Búsqueda híbrida: fusión FTS + similitud coseno; degrada a FTS si no hay embeddings.
+- [ ] Benchmark recall semántico vs FTS-solo sobre tu corpus real.
+- [ ] `fastembed` ON por defecto en máquinas capaces; `Fts5Only` como fallback universal.
+- [ ] *(Descartado)* ~~Subir `lancedb` / migrar API de `lance.rs`~~ — ver Arquitectura Norte.
+
+## Fase 3 — Cutover a producción
+
+- [ ] `cargo build --release -p gnostor-cli --features gnostor-core/fastembed` (+ el feature
+      de `sqlite-vec` cuando exista) → binario en `gnostor-rs/target/release/gnostor`.
+- [ ] Repuntar symlink: `~/.local/bin/mnemos` → binario Rust (hoy → `mnemos/bin/mnemos` Go).
+      ⚠️ Verifica que el binario Rust acepte el subcomando `mcp` con el mismo protocolo stdio.
+- [ ] Actualizar autostart de Python (`hermes_cli/mnemos_manager.py`) si invoca rutas/args distintos.
+- [ ] Verificar que **Hermes y Claude Code** conectan al MCP Rust (`claude mcp get mnemos` → Connected).
+- [ ] **Migración de datos:** script para migrar las memorias existentes (SQLite Go → SQLite Rust).
+      No pierdas tu memoria acumulada en el cambio.
+- [ ] Periodo de gracia: correr Rust en producción N días estable.
+
+## Fase 4 — Diferenciadores (robar de engram & co.)
+
+- [ ] Relaciones tipadas + conflict-on-write + LLM-como-juez (engram).
+- [ ] Plantilla What/Why/Where/Learned; topic-keys + revision_count; dedup por hash.
+- [ ] Sync por chunks git (`.mnemos/` JSONL.GZ) — clave para tus múltiples máquinas.
+- [ ] API HTTP REST además de MCP.
+
+## Fase 5 — Cliente de escritorio
+
+- [ ] Terminar `app-tauri/` como GUI que habla con el motor por MCP/HTTP. (Es tu TUI/GUI,
+      lo que engram tiene y tú no.)
+
+## Fase 6+ — Mejoras (calidad · fidelidad · adopción universal)
+
+> Backlog priorizado de lo que hace a Mnemos *fiel, robusto, único y adoptable por
+> cualquiera*. Todo aquí respeta la regla de **neutralidad de dominio**: features
+> universales, configurables, sin asumir profesión ni imponer restricciones.
+
+### 🧪 Calidad del propio sistema (la base — sin esto, vuelas a ciegas)
+
+- [ ] **Harness de evals de recall.** Set de prueba (corpus + queries + memoria esperada).
+      Medir **recall@k** y la degradación a FTS. Es lo que prueba que el tiering+embeddings
+      *funcionan*, no solo que compilan. **← prioridad #1.**
+- [ ] **Tests de no-pérdida de datos.** Probar que consolidación/decay/forget NUNCA pierden
+      lo que debían conservar (para "fiel").
+- [ ] **Benchmark Pi vs servidor.** Latencia + memoria en una Raspberry Pi real. Valida
+      "corre en cualquier máquina" con números.
+
+### 🎯 Fidelidad (faithfulness)
+
+- [ ] **Procedencia + citas.** Cada memoria guarda origen (sesión, agente, mensaje, ts,
+      confianza). Al recuperar, devolver `source_id` para que el agente **cite** y no
+      invente. **← prioridad #2** (barato y muy diferenciador).
+- [ ] **Confianza + ciclo de revisión.** `confidence` que decae; lo viejo/dudoso pasa a
+      `needs_review` y resurge para re-validar. Evita creencias rancias.
+
+### 🔒 Robustez + privacidad universal (derecho de todos, configurable)
+
+- [ ] **Cifrado en reposo** del SQLite (opt-in, una sola flag). **← prioridad #3.**
+- [ ] **Sensibilidad por memoria + redacción** (`<private>…</private>`) + **políticas de
+      retención / olvido verificable**. Universal — útil a cualquiera, no solo a "regulados".
+- [ ] **Concurrencia multi-agente segura:** WAL + cola de escritura + transacciones, para que
+      varios clientes escriban sin corromper (clave para "adoptado por cualquier agente").
+
+### ✨ Único (el foso real)
+
+- [ ] **Razonamiento temporal/episódico:** herramientas tipo *"¿qué sabía en la fecha X?"*,
+      *"¿cómo evolucionó mi entendimiento de Y?"*. El tiering+timestamps ya lo permiten; exponerlo.
+
+#### ⭐ PILAR: la capa Cold como **modelo de usuario evolutivo, fiel y propiedad del usuario**
+
+> Filosofía tomada de Hermes (aprender del usuario) **sin su dependencia** (Honcho es
+> externo; Mnemos lo hace **local-first** en la capa Cold, mismo SQLite, offline, corre en Pi).
+> No es feature nueva: es activar con intención la dimensión user-model de Cold + sintetizador.
+>
+> **Cimientos primero (no construir antes):** depende de **evals de recall (#1)** y
+> **procedencia+citas (#2)**. Modelar al usuario sobre una base sin medir ni atribuir es
+> edificar sobre arena. Orden: evals → procedencia → modelo de usuario.
+
+Qué aprende (concreto, observable — NO inferencia psicológica especulativa):
+- [ ] **Preferencias** (estilo, cómo le gusta que se hagan las cosas, herramientas).
+- [ ] **Entidades recurrentes** (sus proyectos, personas, dominios).
+- [ ] **Patrones** (qué pregunta/repite, cómo trabaja).
+
+Las 4 reglas que separan "second brain útil" de "vigilancia":
+- [ ] **1. Fiel con evidencia + cita.** Cada rasgo cita los episodios que lo sustentan +
+      confianza. Inspeccionable ("creo que prefieres X por [estas 3 interacciones]"). Nunca inventar.
+- [ ] **2. Transparente y editable.** El usuario ve, edita y borra su modelo, y puede APAGAR el
+      aprendizaje. El modelo es **suyo**, no del vendor. (Antídoto contra lo invasivo = tu "sin restricciones".)
+- [ ] **3. Corregible / auto-revisable.** Nueva evidencia que contradice un rasgo → se actualiza
+      (usa conflict-on-write + decay de confianza). No fosilizar impresiones equivocadas.
+- [ ] **4. Neutral, al servicio del recall.** Mejora qué memorias se recuperan/destacan; NUNCA
+      targeting ni manipulación. Agnóstico de dominio.
+
+El pago:
+- [ ] Mejor **ranking de recuperación** según contexto y preferencias.
+- [ ] **Síntesis personalizada** (daily notes / insights adaptados a lo que le importa).
+- [ ] **Recall proactivo** (los "nudges" de Hermes) — **opt-in**; interrumpir mal es peor que no interrumpir.
+
+### 🌐 Adaptable / adoptable por cualquiera
+
+- [ ] **Namespaces / multi-tenancy + scoping** (por usuario/proyecto/agente; auto-scope opcional).
+- [ ] **Interop import/export:** Obsidian, mem0, engram, Markdown. Baja la barrera a casi cero.
+- [ ] **Spec abierta del contrato de herramientas Mnemos** — para ser *el estándar* de memoria
+      de agentes, no solo una implementación. Único + adoptable a la vez.
+- [ ] **i18n / neutralidad cultural:** nada en el núcleo asume idioma o región.
+
+### Top 3 honesto
+
+1. **Harness de evals de recall** — sin esto no sabes si Mnemos es bueno.
+2. **Procedencia + citas** — convierte "memoria" en "memoria fiel"; barato.
+3. **Cifrado + privacidad** — derecho universal por defecto; te abre a CUALQUIER usuario.
+
+## Decommission (tras paridad verificada)
+
+- [ ] Archivar `mnemos/` Go (tag + mover a `legacy/` o rama).
+- [ ] Borrar binarios de 16MB comiteados en git del motor Go.
+- [ ] Actualizar toda la doc (README, CLAUDE.md, GNOSTOR_STATUS.md) al estado Rust.
+
+---
+
+## Milestones sugeridos
+
+- **Jul (semanas 1-2):** Fase 0 + Fase 2 (vectores ON, benchmark). *Victoria temprana visible.*
+- **Jul-Ago:** Fase 1 (paridad MCP, incluido el grafo). *El trozo grande.*
+- **Ago (fin):** Fase 3 cutover + decommission Go. **← fecha de corte.**
+- **Después:** Fases 4-5-6 incrementales. De la Fase 6, arranca por el **harness de evals**
+  (apuntala todo lo demás) en paralelo, desde ya.
+
+## Regla de salida honesta
+
+Si a la fecha de corte no alcanzaste paridad y el mantenimiento supera lo que disfrutas,
+reevalúa sin culpa: adoptar engram + contribuir tu tiering upstream sigue siendo una
+salida digna. El foso de Mnemos es tiering+sintetizador **+** ser de los primeros con
+vectores locales reales bien hechos.

@@ -1,0 +1,156 @@
+use mnemos::consolidator::{Consolidator, HeuristicSynthesizer};
+use mnemos::{Episode, Fact, HashEmbedder, Mnemos, MnemosConfig, Role};
+use mnemos::embeddings::Embedder;
+use tempfile::TempDir;
+
+async fn fresh() -> (TempDir, Mnemos) {
+    let dir = TempDir::new().unwrap();
+    let cfg = MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 64,
+        ..Default::default()
+    };
+    let store = Mnemos::open(cfg).await.expect("open mnemos");
+    (dir, store)
+}
+
+#[tokio::test]
+async fn hot_append_and_recent() {
+    let (_d, store) = fresh().await;
+    for i in 0..5 {
+        store
+            .hot()
+            .append(Episode::new("s1", Role::User, format!("hello {i}")))
+            .await
+            .unwrap();
+    }
+    let recent = store.hot().recent("s1", 10).await.unwrap();
+    assert_eq!(recent.len(), 5);
+    assert_eq!(recent.last().unwrap().content, "hello 4");
+}
+
+#[tokio::test]
+async fn warm_upsert_and_query() {
+    let (_d, store) = fresh().await;
+    let f = Fact::new("user", "name", "Daniel");
+    let id = f.id.clone();
+    store.warm().upsert(f).await.unwrap();
+    let facts = store.warm().by_subject("user").await.unwrap();
+    assert!(facts.iter().any(|f| f.id == id));
+}
+
+#[tokio::test]
+async fn warm_keyword_search() {
+    let (_d, store) = fresh().await;
+    store
+        .warm()
+        .upsert(Fact::new("user", "name", "Daniel"))
+        .await
+        .unwrap();
+    store
+        .warm()
+        .upsert(Fact::new("user", "prefers", "Rust over Python"))
+        .await
+        .unwrap();
+    store
+        .warm()
+        .upsert(Fact::new("project", "is", "Gnostor"))
+        .await
+        .unwrap();
+
+    let hits = store
+        .warm()
+        .search(&["rust".into(), "user".into()], 5)
+        .await
+        .unwrap();
+    assert!(hits.iter().any(|f| f.object.contains("Rust")));
+    assert!(hits.iter().any(|f| f.subject == "user"));
+}
+
+#[tokio::test]
+async fn cold_identity_and_core() {
+    let (_d, store) = fresh().await;
+    store.cold().set_identity("gnostor", Some("be useful")).await.unwrap();
+    let got = store.cold().get_identity("gnostor").await.unwrap().unwrap();
+    assert_eq!(got.soul.as_deref(), Some("be useful"));
+    let cm = store.cold().put_core("preferences", "uses Rust", 0.9).await.unwrap();
+    assert_eq!(cm.category, "preferences");
+    let all = store.cold().list_core(None).await.unwrap();
+    assert!(all.iter().any(|c| c.content == "uses Rust"));
+}
+
+#[tokio::test]
+async fn cold_search_core() {
+    let (_d, store) = fresh().await;
+    store
+        .cold()
+        .put_core("preferences", "the user prefers Rust", 0.9)
+        .await
+        .unwrap();
+    store
+        .cold()
+        .put_core("identity", "name is Daniel", 0.95)
+        .await
+        .unwrap();
+    let hits = store
+        .cold()
+        .search_core(&["daniel".into()], 5)
+        .await
+        .unwrap();
+    assert!(hits.iter().any(|c| c.content.contains("Daniel")));
+}
+
+#[tokio::test]
+async fn sessions_and_skills() {
+    let (_d, store) = fresh().await;
+    store.sessions().upsert("s1", Some("work")).await.unwrap();
+    store.sessions().upsert("s2", None).await.unwrap();
+    let list = store.sessions().list().await.unwrap();
+    assert_eq!(list.len(), 2);
+
+    store
+        .sessions()
+        .activate_skill("s1", "coding/rust-reviewer")
+        .await
+        .unwrap();
+    store
+        .sessions()
+        .activate_skill("s1", "coding/rust-reviewer")
+        .await
+        .unwrap(); // idempotent
+    let active = store.sessions().active_skills("s1").await.unwrap();
+    assert_eq!(active.len(), 1);
+
+    store
+        .sessions()
+        .deactivate_skill("s1", "coding/rust-reviewer")
+        .await
+        .unwrap();
+    let active = store.sessions().active_skills("s1").await.unwrap();
+    assert!(active.is_empty());
+}
+
+#[tokio::test]
+async fn consolidator_extracts_heuristic_fact() {
+    let (_d, store) = fresh().await;
+    let mut ep = Episode::new("s1", Role::User, "my name is Daniel");
+    ep.created_at = chrono::Utc::now() - chrono::Duration::days(30);
+    store.hot().append(ep).await.unwrap();
+
+    let c = Consolidator::new(store.clone(), HeuristicSynthesizer);
+    let report = c.run_once().await.unwrap();
+    assert_eq!(report.facts_created, 1);
+    assert!(report.episodes_purged >= 1);
+}
+
+#[tokio::test]
+async fn hash_embedder_is_deterministic_and_normalized() {
+    let e = HashEmbedder::new(64);
+    let a = e.embed("hello world").await.unwrap();
+    let b = e.embed("hello world").await.unwrap();
+    let c = e.embed("different text").await.unwrap();
+    assert_eq!(a, b);
+    assert_ne!(a, c);
+    let norm: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    assert!((norm - 1.0).abs() < 1e-3);
+}
