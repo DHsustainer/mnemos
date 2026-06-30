@@ -235,11 +235,14 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
 - [x] **Modelo multilingüe:** `BGESmallEN` → `paraphrase-multilingual-MiniLM-L12-v2`
       (384-dim, simétrico, ES/EN). Verificado: ES↔EN ≈ 0.98/0.90 vs distractor ≈ 0.15. ✅
 - [x] Embeber **Warm + Cold, NO Hot** (decisión ya correcta en el código).
-- [ ] **Provenance:** `model_id` + `dim` + `embedding_version` por vector (constantes ya
-      definidas en `embeddings.rs`; falta persistirlas en `vec_items`).
-- [ ] Búsqueda **híbrida** real: fusionar ranking FTS + coseno (hoy son rutas separadas).
-- [ ] Cablear el embedder en los comandos CLI de `memory` (hoy la app vía `App::boot` sí lo
-      usa, pero `mnemos memory search` abre sin embedder → solo keyword).
+- [x] **Procedencia (`model_id`):** `Embedder::model_id()` + columna `vec_items.model_id`;
+      la búsqueda segrega por modelo (vectores de modelos distintos no son comparables).
+      Falta aún `embedding_version` y un re-embedding pipeline al cambiar de modelo.
+- [x] **Embedder cableado en CLI:** `mnemos memory` abre con embedder (si configurado);
+      `search` muestra semántica (coseno) + keyword; `mnemos mcp serve` también. Verificado
+      end-to-end: query EN sobre memorias ES rankea la correcta 8× sobre el ruido.
+- [ ] Búsqueda **híbrida** real: fusionar ranking FTS + coseno en un solo orden (hoy se
+      muestran como secciones separadas).
 - [ ] Benchmark recall semántico vs FTS-solo sobre tu corpus real.
 
 ## Fase 3 — Cutover a producción
