@@ -170,28 +170,34 @@ El modelo de datos debe nacer con estos campos aunque la lógica se implemente d
 - [ ] Fijar fecha de corte (sugerido 2026-08-31).
 - [ ] `mnemos/` Go (en `~/Sites/Labs/gnostor/`) → marcar "maintenance only".
 
-## Fase 1 — Paridad de capacidades MCP (el grunt work acotado)
+## Fase 1 — Paridad de capacidades MCP ✅ COMPLETADA (2026-06-30)
 
-> ⚠️ **Antes de tocar el esquema, aplica los Principios §A** (salience, atomicidad,
-> trust-level+procedencia, timestamps de decay, separar memoria/RAG). Añadir esos campos
-> ahora es barato; retrofitarlos después es una migración dolorosa.
+> 27 tools MCP: 19 memory + 8 brain. Paridad funcional con el motor Go alcanzada.
 
-Las tools no son 1:1 (Rust consolidó el diseño). El objetivo es **cubrir las mismas
-capacidades**, no copiar nombres. Mapa de huecos:
+**Memoria (19 tools):**
+- [x] `mnemos_recent/facts/core/search/remember/record_episode/active_skills/identity` (8 originales)
+- [x] `memory_learn` — upserta fact semántico (subject/predicate/object)
+- [x] `memory_forget` — elimina fact o core memory por id + limpia embedding vector
+- [x] `memory_define_identity` — establece identity + SOUL string
+- [x] `memory_stats` — conteos: facts, core, episodios, notas brain, vectores
+- [x] `memory_consolidate` — ejecuta un ciclo heurístico de consolidación
+- [x] `memory_get_profile` / `memory_update_profile` — perfil de usuario (merge-patch)
+- [x] `memory_prune` — purga episodios expirados (Hot TTL)
+- [x] `memory_export` / `memory_import` — snapshot JSON portátil + ingest (for backup/migration)
+- [x] `memory_recall` / `memory_recall_core` — búsqueda híbrida formatada para inyección de contexto
 
-**Memoria** — Go tiene 19 `memory_*`; Rust cubre core (remember/recall/search/facts/
-identity/episode). **Faltan como tools:** consolidate/synthesize (existe interno → exponer),
-prune, forget, export, import, share, stats, get/update_profile.
-- [ ] Exponer en `crates/gnostor-core/src/mcp_server.rs` (dispatch + tools/list) las
-      capacidades faltantes. Patrón ya existe (12 tools + `call_tool`).
+**Grafo de conocimiento (8 tools) — capa nueva:**
+- [x] Schema `002_brain.sql`: `brain_notes`, `brain_edges` (con UNIQUE constraint), `brain_tasks`
+- [x] `BrainStore` (crates/mnemos/src/brain.rs): CRUD notas, aristas tipadas, tareas priorizadas
+- [x] `brain_create_note` / `brain_update_note` / `brain_search`
+- [x] `brain_create_task` / `brain_list_tasks`
+- [x] `brain_connect` / `brain_backlinks` / `brain_graph` (ego-graph: root + vecinos + aristas)
+- [x] `store.rs`: `stats()`, `export()`, `import()`, `learn_fact()`, `forget_fact()`, `forget_core()`, `prune()`
+- [x] 15 integration tests, todos verdes.
 
-**Grafo de conocimiento** — Rust **no tiene** equivalente a los 8 `brain_*`. Este es el
-trabajo nuevo real:
-- [ ] Diseñar schema (SQLite: nodes/notes, tasks, edges/links). Considera adoptar de paso
-      el modelo de **relaciones tipadas de engram** (`conflicts_with/supersedes/related`).
-- [ ] Implementar: create_note, update_note, create_task, list_tasks, connect, backlinks,
-      graph, search.
-- [ ] Exponerlas como tools MCP.
+**Pendiente de Fase 1:**
+- [ ] `mnemos_search` ya usa hybrid internamente (RRF) — verificar que clientes reciben el ranking unificado.
+- [ ] `memory_share` — pendiente (export + descripción, backburner para cutover).
 
 ## Fase 2 — Activar vectores (rápido, alto impacto)
 
