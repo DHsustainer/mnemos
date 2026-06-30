@@ -241,8 +241,15 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
 - [x] **Embedder cableado en CLI:** `mnemos memory` abre con embedder (si configurado);
       `search` muestra semántica (coseno) + keyword; `mnemos mcp serve` también. Verificado
       end-to-end: query EN sobre memorias ES rankea la correcta 8× sobre el ruido.
-- [ ] Búsqueda **híbrida** real: fusionar ranking FTS + coseno en un solo orden (hoy se
-      muestran como secciones separadas).
+- [x] **Búsqueda híbrida (RRF):** `hybrid_search_facts/core` fusiona coseno + FTS con
+      Reciprocal Rank Fusion (K=60); CLI `memory search` muestra un único ranking. Degrada
+      a keyword-solo sin embedder. Test: `hybrid_search_fuses_and_ranks`.
+- [ ] **🐛 A investigar — flakiness del runtime ONNX (fastembed):** en el binario release
+      de este entorno, `LocalEmbedder::new_default()` carga el modelo de forma intermitente
+      (a veces embebe OK, a veces el proceso falla y ni crea la DB). El eval test pasa
+      consistentemente, así que es runtime/entorno (¿presión de recursos? ¿ORT init?), no
+      lógica. Mitigaciones a evaluar: precarga/validación en `doctor`, caché de modelo en
+      ruta fija (`FASTEMBED_CACHE_DIR`), o capturar panics de ORT y degradar a keyword.
 - [ ] Benchmark recall semántico vs FTS-solo sobre tu corpus real.
 
 ## Fase 3 — Cutover a producción
