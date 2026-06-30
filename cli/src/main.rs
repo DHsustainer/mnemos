@@ -263,24 +263,19 @@ async fn main() -> Result<()> {
                     }
                 }
                 MemoryOp::Search { query } => {
-                    if store.semantic_search_available() {
-                        println!("# Semántica — facts (coseno)");
-                        for h in store.semantic_search_facts(&query, 10).await? {
-                            println!("{:.3}\t{}", h.score, h.text);
-                        }
-                        println!("# Semántica — core (coseno)");
-                        for h in store.semantic_search_core(&query, 10).await? {
-                            println!("{:.3}\t{}", h.score, h.text);
-                        }
+                    // Híbrido RRF (semántica + keyword). Sin embedder degrada a keyword-solo.
+                    let mode = if store.semantic_search_available() {
+                        "híbrido: semántica + keyword"
+                    } else {
+                        "keyword (sin embedder configurado)"
+                    };
+                    println!("# facts ({mode})");
+                    for h in store.hybrid_search_facts(&query, 10).await? {
+                        println!("{:.4}\t{}", h.score, h.text);
                     }
-                    let kws = agent_core::context::extract_keywords(&query);
-                    println!("# Keyword — Warm facts");
-                    for f in store.warm().search(&kws, 20).await? {
-                        println!("{}\t{}\t{}", f.subject, f.predicate, f.object);
-                    }
-                    println!("# Keyword — Cold core memories");
-                    for c in store.cold().search_core(&kws, 20).await? {
-                        println!("[{}] {} (importance={:.2})", c.category, c.content, c.importance);
+                    println!("# core ({mode})");
+                    for h in store.hybrid_search_core(&query, 10).await? {
+                        println!("{:.4}\t{}", h.score, h.text);
                     }
                 }
                 MemoryOp::Remember {

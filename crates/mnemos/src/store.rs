@@ -208,6 +208,65 @@ impl Mnemos {
     pub fn semantic_search_available(&self) -> bool {
         self.embedder.is_some()
     }
+
+    /// Búsqueda híbrida sobre Warm facts: fusiona ranking semántico (coseno) + keyword (FTS)
+    /// con Reciprocal Rank Fusion. Si no hay embedder, equivale a keyword-solo.
+    pub async fn hybrid_search_facts(&self, query: &str, k: usize) -> Result<Vec<SemHit>> {
+        let pool = (k * 4).max(20);
+        let semantic = self.semantic_search_facts(query, pool).await?;
+        let keyword = self.warm.search(&keywords(query), pool as i64).await?;
+        let kw_hits: Vec<(String, String)> = keyword
+            .into_iter()
+            .map(|f| (f.id, format!("{} {} {}", f.subject, f.predicate, f.object)))
+            .collect();
+        Ok(rrf_fuse(semantic, kw_hits, k))
+    }
+
+    /// Búsqueda híbrida sobre Cold core memories (semántica + keyword vía RRF).
+    pub async fn hybrid_search_core(&self, query: &str, k: usize) -> Result<Vec<SemHit>> {
+        let pool = (k * 4).max(20);
+        let semantic = self.semantic_search_core(query, pool).await?;
+        let keyword = self.cold.search_core(&keywords(query), pool as i64).await?;
+        let kw_hits: Vec<(String, String)> = keyword
+            .into_iter()
+            .map(|c| (c.id, format!("[{}] {}", c.category, c.content)))
+            .collect();
+        Ok(rrf_fuse(semantic, kw_hits, k))
+    }
+}
+
+/// Tokenización mínima para keyword search (sin dependencias externas): minúsculas,
+/// palabras de >2 chars. El motor no depende de `agent-core`.
+fn keywords(query: &str) -> Vec<String> {
+    query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() > 2)
+        .map(|w| w.to_lowercase())
+        .collect()
+}
+
+/// Reciprocal Rank Fusion: combina la lista semántica (ya rankeada por coseno) y la lista
+/// keyword (ya rankeada por FTS) sumando 1/(K + rank) por aparición. K=60 (valor estándar).
+/// El `score` resultante es el RRF, no el coseno.
+fn rrf_fuse(semantic: Vec<SemHit>, keyword: Vec<(String, String)>, k: usize) -> Vec<SemHit> {
+    use std::collections::HashMap;
+    const RRF_K: f32 = 60.0;
+    let mut acc: HashMap<String, (f32, String, Option<String>)> = HashMap::new();
+    for (rank, h) in semantic.into_iter().enumerate() {
+        let e = acc.entry(h.id).or_insert((0.0, h.text, h.payload));
+        e.0 += 1.0 / (RRF_K + rank as f32 + 1.0);
+    }
+    for (rank, (id, text)) in keyword.into_iter().enumerate() {
+        let e = acc.entry(id).or_insert((0.0, text, None));
+        e.0 += 1.0 / (RRF_K + rank as f32 + 1.0);
+    }
+    let mut out: Vec<SemHit> = acc
+        .into_iter()
+        .map(|(id, (score, text, payload))| SemHit { id, text, payload, score })
+        .collect();
+    out.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    out.truncate(k);
+    out
 }
 
 /// Lightweight projection of a vector-search hit. Always available so callers

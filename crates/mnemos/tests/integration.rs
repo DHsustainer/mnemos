@@ -181,6 +181,33 @@ async fn semantic_search_roundtrip_with_embedder() {
 }
 
 #[tokio::test]
+async fn hybrid_search_fuses_and_ranks() {
+    // RRF combina semántica (coseno) + keyword (FTS). El fact que coincide exacto debe
+    // rankear #1 (lo refuerzan ambas señales). HashEmbedder es determinista.
+    use std::sync::Arc;
+    let dir = TempDir::new().unwrap();
+    let cfg = MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 64,
+        ..Default::default()
+    };
+    let embedder: Arc<dyn Embedder> = Arc::new(HashEmbedder::new(64));
+    let store = Mnemos::open_with_embedder(cfg, Some(embedder)).await.unwrap();
+
+    store.upsert_fact(Fact::new("user", "prefiere", "Rust")).await.unwrap();
+    store.upsert_fact(Fact::new("project", "usa", "SQLite")).await.unwrap();
+    store.upsert_fact(Fact::new("clima", "es", "soleado")).await.unwrap();
+
+    let hits = store.hybrid_search_facts("user prefiere Rust", 5).await.unwrap();
+    assert!(!hits.is_empty(), "híbrido no devolvió nada");
+    assert!(
+        hits[0].text.contains("Rust"),
+        "el #1 debería ser el fact de Rust (reforzado por semántica + keyword), fue: {:?}",
+        hits[0].text
+    );
+}
+
+#[tokio::test]
 async fn hash_embedder_is_deterministic_and_normalized() {
     let e = HashEmbedder::new(64);
     let a = e.embed("hello world").await.unwrap();
