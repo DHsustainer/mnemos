@@ -47,10 +47,11 @@ enum Cmd {
         #[command(subcommand)]
         op: SessionOp,
     },
-    /// MCP server (stdio JSON-RPC) — lets external agents read/write Mnemos memory
+    /// MCP server (stdio JSON-RPC) — lets external agents read/write Mnemos memory.
+    /// Omitting the subcommand defaults to `serve` for compatibility with external launchers.
     Mcp {
         #[command(subcommand)]
-        op: MnemosOp,
+        op: Option<MnemosOp>,
     },
     /// Write a default config file at the standard location.
     /// Also seeds identity from SOUL.md / USER.md in the current working dir if present.
@@ -391,10 +392,8 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::Mcp { op } => match op {
+        Cmd::Mcp { op } => match op.unwrap_or(MnemosOp::Serve) {
             MnemosOp::Serve => {
-                // Con embedder para que los agentes que consultan vía MCP obtengan
-                // búsqueda semántica (si está configurado).
                 let embedder = mnemos_core::build_embedder(&config.embedder);
                 let store =
                     mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
