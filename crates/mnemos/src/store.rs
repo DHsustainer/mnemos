@@ -1,6 +1,7 @@
 //! Top-level Mnemos facade — opens SQLite (+ a brute-force vector store) and exposes the
 //! three layers.
 
+use crate::brain::BrainStore;
 use crate::cold::ColdStore;
 use crate::config::MnemosConfig;
 use crate::embeddings::Embedder;
@@ -10,12 +11,14 @@ use crate::sessions::SessionStore;
 use crate::types::{CoreMemory, Fact};
 use crate::vec::{SearchHit, VecStore};
 use crate::warm::WarmStore;
+use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
 use std::str::FromStr;
 use std::sync::Arc;
 
 const MIGRATION_SQL: &str = include_str!("../migrations/001_initial.sql");
+const MIGRATION_SQL_2: &str = include_str!("../migrations/002_brain.sql");
 const FACTS_COLLECTION: &str = "facts";
 const CORE_COLLECTION: &str = "core";
 
@@ -29,6 +32,26 @@ pub struct Mnemos {
     sessions: SessionStore,
     embedder: Option<Arc<dyn Embedder>>,
     vectors: VecStore,
+    brain: BrainStore,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MnemosStats {
+    pub facts: i64,
+    pub core_memories: i64,
+    pub episodes: i64,
+    pub brain_notes: i64,
+    pub vector_items: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MnemosExport {
+    pub version: u32,
+    pub facts: Vec<Fact>,
+    pub core_memories: Vec<CoreMemory>,
+    pub notes: Vec<crate::brain::Note>,
+    pub edges: Vec<crate::brain::Edge>,
+    pub tasks: Vec<crate::brain::Task>,
 }
 
 impl Mnemos {
@@ -50,14 +73,15 @@ impl Mnemos {
             .connect_with(opts)
             .await?;
 
-        // The migration SQL bundles multiple CREATE TABLE IF NOT EXISTS statements,
-        // so it is safe to re-run on every boot.
+        // Both migration files use CREATE TABLE IF NOT EXISTS — safe to replay on every boot.
         sqlx::raw_sql(MIGRATION_SQL).execute(&pool).await?;
+        sqlx::raw_sql(MIGRATION_SQL_2).execute(&pool).await?;
 
         let hot = HotStore::new(pool.clone(), config.hot_ttl_days);
         let warm = WarmStore::new(pool.clone());
         let cold = ColdStore::new(pool.clone());
         let sessions = SessionStore::new(pool.clone());
+        let brain = BrainStore::new(pool.clone());
 
         // Brute-force vector store sharing the same SQLite pool. Always available;
         // semantic search activates whenever an embedder is configured.
@@ -72,6 +96,7 @@ impl Mnemos {
             sessions,
             embedder,
             vectors,
+            brain,
         })
     }
 
@@ -96,6 +121,9 @@ impl Mnemos {
     }
     pub fn vectors(&self) -> &VecStore {
         &self.vectors
+    }
+    pub fn brain(&self) -> &BrainStore {
+        &self.brain
     }
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
@@ -209,6 +237,87 @@ impl Mnemos {
         self.embedder.is_some()
     }
 
+    /// Insert or update a Warm fact by (subject, predicate). If one exists with the same
+    /// (subject, predicate), it is overwritten. Returns the stored Fact.
+    pub async fn learn_fact(&self, subject: &str, predicate: &str, object: &str) -> Result<Fact> {
+        let f = Fact::new(subject, predicate, object);
+        self.upsert_fact(f).await
+    }
+
+    /// Delete a Warm fact by id (also removes its embedding vector).
+    pub async fn forget_fact(&self, id: &str) -> Result<()> {
+        self.warm.delete(id).await?;
+        let _ = self.vectors.delete(FACTS_COLLECTION, id).await;
+        Ok(())
+    }
+
+    /// Delete a Cold core memory by id (also removes its embedding vector).
+    pub async fn forget_core(&self, id: &str) -> Result<()> {
+        self.cold.delete_core(id).await?;
+        let _ = self.vectors.delete(CORE_COLLECTION, id).await;
+        Ok(())
+    }
+
+    /// Purge expired Hot episodes. Returns the count of removed rows.
+    pub async fn prune(&self) -> Result<u64> {
+        self.hot.purge_expired().await
+    }
+
+    /// Aggregate counts across all layers.
+    pub async fn stats(&self) -> Result<MnemosStats> {
+        let facts = self.warm.count().await?;
+        let core_memories = self.cold.count_core(None).await?;
+        let brain_notes = self.brain.count_notes().await?;
+        let (episodes,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM episodes")
+            .fetch_one(&self.pool)
+            .await?;
+        let (vector_items,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM vec_items")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(MnemosStats { facts, core_memories, episodes, brain_notes, vector_items })
+    }
+
+    /// Dump all structured data as a portable JSON snapshot.
+    pub async fn export(&self) -> Result<MnemosExport> {
+        Ok(MnemosExport {
+            version: 1,
+            facts: self.warm.all().await?,
+            core_memories: self.cold.list_core(None).await?,
+            notes: self.brain.all_notes().await?,
+            edges: self.brain.all_edges().await?,
+            tasks: self.brain.list_tasks(None).await?,
+        })
+    }
+
+    /// Ingest a snapshot produced by `export`. Existing records with the same id are skipped.
+    pub async fn import(&self, dump: MnemosExport) -> Result<ImportReport> {
+        let mut facts_added = 0u64;
+        for f in dump.facts {
+            if self.warm.upsert(f).await.is_ok() {
+                facts_added += 1;
+            }
+        }
+        let mut core_added = 0u64;
+        for c in dump.core_memories {
+            if self.cold.put_core(&c.category, &c.content, c.importance).await.is_ok() {
+                core_added += 1;
+            }
+        }
+        let mut notes_added = 0u64;
+        for n in dump.notes {
+            if self.brain.create_note(&n.title, &n.content, n.tags).await.is_ok() {
+                notes_added += 1;
+            }
+        }
+        let mut edges_added = 0u64;
+        for e in dump.edges {
+            if self.brain.connect(&e.from_id, &e.to_id, &e.relation).await.is_ok() {
+                edges_added += 1;
+            }
+        }
+        Ok(ImportReport { facts_added, core_added, notes_added, edges_added })
+    }
+
     /// Búsqueda híbrida sobre Warm facts: fusiona ranking semántico (coseno) + keyword (FTS)
     /// con Reciprocal Rank Fusion. Si no hay embedder, equivale a keyword-solo.
     pub async fn hybrid_search_facts(&self, query: &str, k: usize) -> Result<Vec<SemHit>> {
@@ -267,6 +376,15 @@ fn rrf_fuse(semantic: Vec<SemHit>, keyword: Vec<(String, String)>, k: usize) -> 
     out.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
     out.truncate(k);
     out
+}
+
+/// Report returned by `import()`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportReport {
+    pub facts_added: u64,
+    pub core_added: u64,
+    pub notes_added: u64,
+    pub edges_added: u64,
 }
 
 /// Lightweight projection of a vector-search hit. Always available so callers

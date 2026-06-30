@@ -6,6 +6,7 @@
 //!
 //! Plus session bookkeeping and per-session skill activation.
 
+pub mod brain;
 pub mod config;
 pub mod consolidator;
 pub mod embeddings;
@@ -21,9 +22,10 @@ pub mod cold;
 pub mod lance;
 pub mod vec;
 
+pub use brain::{BrainStore, Edge, GraphResult, Note, Task};
 pub use config::MnemosConfig;
 pub use embeddings::{Embedder, HashEmbedder};
 pub use error::{Error, Result};
 pub use sessions::SessionStore;
-pub use store::{Mnemos, SemHit};
+pub use store::{ImportReport, Mnemos, MnemosExport, MnemosStats, SemHit};
 pub use types::{CoreMemory, Episode, Fact, Identity, Role, Session, SkillActivation, UserProfile};

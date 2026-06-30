@@ -30,3 +30,4 @@ mcp-client.workspace = true
 skills.workspace = true
 agent-core.workspace = true
 second-brain.workspace = true
+chrono.workspace = true

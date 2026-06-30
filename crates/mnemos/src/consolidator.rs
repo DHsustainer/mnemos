@@ -46,7 +46,7 @@ impl<S: Synthesizer> Consolidator<S> {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ConsolidationReport {
     pub episodes_processed: usize,
     pub facts_created: usize,

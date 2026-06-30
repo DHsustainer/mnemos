@@ -1,5 +1,5 @@
 use mnemos::consolidator::{Consolidator, HeuristicSynthesizer};
-use mnemos::{Episode, Fact, HashEmbedder, Mnemos, MnemosConfig, Role};
+use mnemos::{Episode, Fact, HashEmbedder, Mnemos, MnemosConfig, MnemosExport, Role};
 use mnemos::embeddings::Embedder;
 use tempfile::TempDir;
 
@@ -217,4 +217,100 @@ async fn hash_embedder_is_deterministic_and_normalized() {
     assert_ne!(a, c);
     let norm: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
     assert!((norm - 1.0).abs() < 1e-3);
+}
+
+#[tokio::test]
+async fn brain_notes_crud() {
+    let (_d, store) = fresh().await;
+
+    let note = store.brain().create_note("Rust async", "tokio runtime y futures", vec!["rust".into(), "async".into()]).await.unwrap();
+    assert_eq!(note.title, "Rust async");
+    assert!(note.tags.contains(&"rust".to_string()));
+
+    let updated = store.brain().update_note(&note.id, Some("Rust async runtime"), None, None).await.unwrap();
+    assert!(updated.is_some());
+    assert_eq!(updated.unwrap().title, "Rust async runtime");
+
+    let found = store.brain().search_notes("tokio", 5).await.unwrap();
+    assert!(!found.is_empty());
+    assert!(found[0].content.contains("tokio"));
+}
+
+#[tokio::test]
+async fn brain_graph_connections() {
+    let (_d, store) = fresh().await;
+
+    let a = store.brain().create_note("Mnemos", "motor de memoria", vec![]).await.unwrap();
+    let b = store.brain().create_note("SQLite", "base de datos embebida", vec![]).await.unwrap();
+    let c = store.brain().create_note("fastembed", "embeddings locales", vec![]).await.unwrap();
+
+    store.brain().connect(&a.id, &b.id, "uses").await.unwrap();
+    store.brain().connect(&a.id, &c.id, "uses").await.unwrap();
+
+    let graph = store.brain().graph(&a.id).await.unwrap();
+    assert_eq!(graph.edges.len(), 2);
+    assert_eq!(graph.nodes.len(), 2);
+
+    let blinks = store.brain().backlinks(&b.id).await.unwrap();
+    assert!(blinks.iter().any(|n| n.id == a.id));
+}
+
+#[tokio::test]
+async fn brain_tasks_lifecycle() {
+    let (_d, store) = fresh().await;
+
+    let task = store.brain().create_task("Implement RRF", 2, None, None).await.unwrap();
+    assert_eq!(task.status, "pending");
+
+    let updated = store.brain().update_task(&task.id, None, Some("in_progress"), None).await.unwrap();
+    assert_eq!(updated.unwrap().status, "in_progress");
+
+    let pending = store.brain().list_tasks(Some("in_progress")).await.unwrap();
+    assert!(pending.iter().any(|t| t.id == task.id));
+}
+
+#[tokio::test]
+async fn stats_and_export_import() {
+    let (_d, store) = fresh().await;
+
+    store.warm().upsert(Fact::new("user", "prefiere", "Rust")).await.unwrap();
+    store.cold().put_core("preferences", "usa Linux", 0.9).await.unwrap();
+    store.brain().create_note("Nota 1", "contenido", vec![]).await.unwrap();
+
+    let stats = store.stats().await.unwrap();
+    assert_eq!(stats.facts, 1);
+    assert_eq!(stats.core_memories, 1);
+    assert_eq!(stats.brain_notes, 1);
+
+    let dump = store.export().await.unwrap();
+    assert_eq!(dump.facts.len(), 1);
+    assert_eq!(dump.core_memories.len(), 1);
+    assert_eq!(dump.notes.len(), 1);
+    assert_eq!(dump.version, 1);
+
+    // Import into fresh store
+    let (_d2, store2) = fresh().await;
+    let report = store2.import(dump).await.unwrap();
+    assert_eq!(report.facts_added, 1);
+    assert_eq!(report.core_added, 1);
+    assert_eq!(report.notes_added, 1);
+
+    let stats2 = store2.stats().await.unwrap();
+    assert_eq!(stats2.facts, 1);
+}
+
+#[tokio::test]
+async fn learn_and_forget_fact() {
+    let (_d, store) = fresh().await;
+
+    let f = store.learn_fact("user", "usa", "Neovim").await.unwrap();
+    let id = f.id.clone();
+
+    let facts = store.warm().by_subject("user").await.unwrap();
+    assert!(facts.iter().any(|x| x.id == id));
+
+    store.forget_fact(&id).await.unwrap();
+
+    let facts = store.warm().by_subject("user").await.unwrap();
+    assert!(!facts.iter().any(|x| x.id == id));
 }

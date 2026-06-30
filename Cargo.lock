@@ -4423,6 +4423,7 @@ dependencies = [
  "agent-core",
  "anyhow",
  "async-trait",
+ "chrono",
  "dirs 5.0.1",
  "llm-router",
  "mcp-client",
