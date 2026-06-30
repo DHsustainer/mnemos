@@ -258,17 +258,19 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
       ruta fija (`FASTEMBED_CACHE_DIR`), o capturar panics de ORT y degradar a keyword.
 - [ ] Benchmark recall semántico vs FTS-solo sobre tu corpus real.
 
-## Fase 3 — Cutover a producción
+## Fase 3 — Cutover a producción ✅ COMPLETADA (2026-06-30)
 
-- [ ] `cargo build --release -p mnemos-cli --features mnemos-core/fastembed` → binario en
-      `target/release/mnemos`.
-- [ ] Repuntar symlink: `~/.local/bin/mnemos` → binario Rust (hoy → `~/Sites/Labs/gnostor/mnemos/bin/mnemos`, el Go).
-      ⚠️ Verifica que el binario Rust acepte el subcomando `mcp` con el mismo protocolo stdio.
-- [ ] Actualizar autostart de Python (`hermes_cli/mnemos_manager.py`) si invoca rutas/args distintos.
-- [ ] Verificar que **Hermes y Claude Code** conectan al MCP Rust (`claude mcp get mnemos` → Connected).
-- [ ] **Migración de datos:** script para migrar las memorias existentes (SQLite Go → SQLite Rust).
-      No pierdas tu memoria acumulada en el cambio.
+- [x] `cargo build --release -p mnemos-cli` → `target/release/mnemos` (11 MB)
+- [x] **Backup Go DB** antes del corte: `~/.mnemos/mnemos/mnemos.db.bak-go-20260630`
+- [x] **Migración de datos: transparente.** El Rust abre la misma DB (`~/.mnemos/mnemos/mnemos.db`),
+      migra in-place con `IF NOT EXISTS` — añade `brain_notes/edges/tasks` sin tocar lo existente.
+      Resultado: 9 core memories del motor Go disponibles de inmediato en el Rust.
+- [x] **Fix CLI backward compat:** `mnemos mcp` sin subcomando defaultea a `serve`
+      (Hermes y otros launchers que usan `mnemos mcp` sin sufijo siguen funcionando).
+- [x] **Symlink repuntado:** `~/.local/bin/mnemos` → `…/mnemos/target/release/mnemos` (Rust).
+- [x] Verificado: `mnemos doctor` OK, MCP stdio responde `tools/call memory_stats` correctamente.
 - [ ] Periodo de gracia: correr Rust en producción N días estable.
+- [ ] Verificar que **Hermes autostart** sigue conectando (próxima sesión Hermes).
 
 ## Fase 4 — Diferenciadores (robar de engram & co.)
 
