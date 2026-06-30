@@ -4,6 +4,11 @@ use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
+/// Deterministic UUID from content string for dedup (UUID v5, OID namespace).
+fn content_hash(content: &str) -> String {
+    Uuid::new_v5(&Uuid::NAMESPACE_OID, content.as_bytes()).to_string()
+}
+
 #[derive(Clone)]
 pub struct ColdStore {
     pool: SqlitePool,
@@ -14,18 +19,75 @@ impl ColdStore {
         Self { pool }
     }
 
+    /// Upsert a core memory. Dedup key is content_hash (deterministic from content):
+    /// writing the same text twice updates importance and provenance, not inserts a duplicate.
     pub async fn put_core(&self, category: &str, content: &str, importance: f32) -> Result<CoreMemory> {
+        self.put_core_with_source(category, content, importance, None, "unknown", 1.0).await
+    }
+
+    pub async fn put_core_with_source(
+        &self,
+        category: &str,
+        content: &str,
+        importance: f32,
+        source_session: Option<&str>,
+        source_agent: &str,
+        trust_level: f32,
+    ) -> Result<CoreMemory> {
         let now = Utc::now();
+        let hash = content_hash(content);
+        let importance = importance.clamp(0.0, 1.0);
+        let trust_level = trust_level.clamp(0.0, 1.0);
+
+        // Dedup by content_hash: if an identical-content row already exists, update it
+        // rather than inserting a duplicate. SQLite partial-index ON CONFLICT isn't portable,
+        // so we use a read-then-write pattern (safe given SQLite WAL single-writer semantics).
+        if let Some(existing_id) = self.find_by_content_hash(&hash).await? {
+            sqlx::query(
+                "UPDATE core_memories
+                 SET importance     = MAX(importance, ?1),
+                     source_session = ?2,
+                     source_agent   = ?3,
+                     trust_level    = ?4,
+                     updated_at     = ?5
+                 WHERE id = ?6",
+            )
+            .bind(importance)
+            .bind(source_session)
+            .bind(source_agent)
+            .bind(trust_level)
+            .bind(now)
+            .bind(&existing_id)
+            .execute(&self.pool)
+            .await?;
+            return Ok(CoreMemory {
+                id: existing_id,
+                category: category.into(),
+                content: content.into(),
+                importance,
+                created_at: now,
+                updated_at: now,
+                source_session: source_session.map(String::from),
+                source_agent: source_agent.into(),
+                trust_level,
+            });
+        }
+
         let id = Uuid::new_v4().to_string();
         sqlx::query(
-            "INSERT INTO core_memories (id, category, content, importance, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO core_memories
+               (id, category, content, importance, content_hash,
+                source_session, source_agent, trust_level, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
         )
         .bind(&id)
         .bind(category)
         .bind(content)
         .bind(importance)
-        .bind(now)
+        .bind(&hash)
+        .bind(source_session)
+        .bind(source_agent)
+        .bind(trust_level)
         .bind(now)
         .execute(&self.pool)
         .await?;
@@ -36,7 +98,19 @@ impl ColdStore {
             importance,
             created_at: now,
             updated_at: now,
+            source_session: source_session.map(String::from),
+            source_agent: source_agent.into(),
+            trust_level,
         })
+    }
+
+    async fn find_by_content_hash(&self, hash: &str) -> Result<Option<String>> {
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT id FROM core_memories WHERE content_hash = ?1")
+                .bind(hash)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|(id,)| id))
     }
 
     pub async fn delete_core(&self, id: &str) -> Result<()> {
@@ -59,7 +133,8 @@ impl ColdStore {
     ) -> Result<Vec<CoreMemory>> {
         let rows = if let Some(c) = category {
             sqlx::query_as::<_, CoreRow>(
-                "SELECT id, category, content, importance, created_at, updated_at
+                "SELECT id, category, content, importance,
+                        source_session, source_agent, trust_level, created_at, updated_at
                  FROM core_memories WHERE category = ?1
                  ORDER BY importance DESC, updated_at DESC
                  LIMIT ?2 OFFSET ?3",
@@ -71,7 +146,8 @@ impl ColdStore {
             .await?
         } else {
             sqlx::query_as::<_, CoreRow>(
-                "SELECT id, category, content, importance, created_at, updated_at
+                "SELECT id, category, content, importance,
+                        source_session, source_agent, trust_level, created_at, updated_at
                  FROM core_memories
                  ORDER BY importance DESC, updated_at DESC
                  LIMIT ?1 OFFSET ?2",
@@ -98,7 +174,7 @@ impl ColdStore {
         Ok(row.0)
     }
 
-    /// Keyword search across `content + category`, ranked by hit count.
+    /// Keyword search across `content + category`, ranked by hit count then importance.
     pub async fn search_core(&self, keywords: &[String], limit: i64) -> Result<Vec<CoreMemory>> {
         if keywords.is_empty() {
             return Ok(Vec::new());
@@ -112,7 +188,8 @@ impl ColdStore {
             return Ok(Vec::new());
         }
         let rows = sqlx::query_as::<_, CoreRow>(
-            "SELECT id, category, content, importance, created_at, updated_at
+            "SELECT id, category, content, importance,
+                    source_session, source_agent, trust_level, created_at, updated_at
              FROM core_memories ORDER BY importance DESC, updated_at DESC LIMIT 2000",
         )
         .fetch_all(&self.pool)
@@ -219,6 +296,9 @@ struct CoreRow {
     category: String,
     content: String,
     importance: f32,
+    source_session: Option<String>,
+    source_agent: String,
+    trust_level: f32,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -232,6 +312,9 @@ impl From<CoreRow> for CoreMemory {
             importance: r.importance,
             created_at: r.created_at,
             updated_at: r.updated_at,
+            source_session: r.source_session,
+            source_agent: r.source_agent,
+            trust_level: r.trust_level,
         }
     }
 }
@@ -247,13 +330,7 @@ struct IdentityRow {
 
 impl From<IdentityRow> for Identity {
     fn from(r: IdentityRow) -> Self {
-        Self {
-            id: r.id,
-            name: r.name,
-            soul: r.soul,
-            created_at: r.created_at,
-            updated_at: r.updated_at,
-        }
+        Self { id: r.id, name: r.name, soul: r.soul, created_at: r.created_at, updated_at: r.updated_at }
     }
 }
 

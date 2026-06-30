@@ -19,8 +19,73 @@ use std::sync::Arc;
 
 const MIGRATION_SQL: &str = include_str!("../migrations/001_initial.sql");
 const MIGRATION_SQL_2: &str = include_str!("../migrations/002_brain.sql");
+const MIGRATION_SQL_3: &str = include_str!("../migrations/003_provenance.sql");
 const FACTS_COLLECTION: &str = "facts";
 const CORE_COLLECTION: &str = "core";
+
+/// Add provenance columns if absent, dedup existing rows, then create UNIQUE indexes.
+/// Compatible with any SQLite version (no IF NOT EXISTS on ALTER TABLE).
+async fn apply_provenance_migration(pool: &SqlitePool) -> Result<()> {
+    // Read existing columns for each table.
+    let facts_cols = existing_columns(pool, "facts").await?;
+    let core_cols = existing_columns(pool, "core_memories").await?;
+
+    // ── facts: add missing provenance columns ────────────────────────────────
+    if !facts_cols.contains("source_session") {
+        sqlx::query("ALTER TABLE facts ADD COLUMN source_session TEXT")
+            .execute(pool).await?;
+    }
+    if !facts_cols.contains("source_agent") {
+        sqlx::query("ALTER TABLE facts ADD COLUMN source_agent TEXT NOT NULL DEFAULT 'unknown'")
+            .execute(pool).await?;
+    }
+    if !facts_cols.contains("trust_level") {
+        sqlx::query("ALTER TABLE facts ADD COLUMN trust_level REAL NOT NULL DEFAULT 1.0")
+            .execute(pool).await?;
+    }
+
+    // ── core_memories: add missing provenance + hash columns ─────────────────
+    if !core_cols.contains("source_session") {
+        sqlx::query("ALTER TABLE core_memories ADD COLUMN source_session TEXT")
+            .execute(pool).await?;
+    }
+    if !core_cols.contains("source_agent") {
+        sqlx::query("ALTER TABLE core_memories ADD COLUMN source_agent TEXT NOT NULL DEFAULT 'unknown'")
+            .execute(pool).await?;
+    }
+    if !core_cols.contains("trust_level") {
+        sqlx::query("ALTER TABLE core_memories ADD COLUMN trust_level REAL NOT NULL DEFAULT 1.0")
+            .execute(pool).await?;
+    }
+    if !core_cols.contains("content_hash") {
+        sqlx::query("ALTER TABLE core_memories ADD COLUMN content_hash TEXT")
+            .execute(pool).await?;
+    }
+
+    // ── dedup facts before creating UNIQUE(subject, predicate) ───────────────
+    // Keep the most recently updated row per (subject, predicate); delete the rest.
+    sqlx::query(
+        "DELETE FROM facts WHERE rowid NOT IN (
+             SELECT MAX(rowid) FROM facts GROUP BY subject, predicate
+         )",
+    )
+    .execute(pool)
+    .await?;
+
+    // ── create UNIQUE indexes (idempotent via IF NOT EXISTS) ─────────────────
+    sqlx::raw_sql(MIGRATION_SQL_3).execute(pool).await?;
+
+    Ok(())
+}
+
+async fn existing_columns(pool: &SqlitePool, table: &str) -> Result<std::collections::HashSet<String>> {
+    #[derive(sqlx::FromRow)]
+    struct ColInfo { name: String }
+    let rows = sqlx::query_as::<_, ColInfo>(&format!("PRAGMA table_info({table})"))
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().map(|r| r.name).collect())
+}
 
 #[derive(Clone)]
 pub struct Mnemos {
@@ -73,9 +138,11 @@ impl Mnemos {
             .connect_with(opts)
             .await?;
 
-        // Both migration files use CREATE TABLE IF NOT EXISTS — safe to replay on every boot.
+        // Migrations 1+2: CREATE TABLE IF NOT EXISTS — idempotent.
         sqlx::raw_sql(MIGRATION_SQL).execute(&pool).await?;
         sqlx::raw_sql(MIGRATION_SQL_2).execute(&pool).await?;
+        // Migration 3: column additions + unique indexes (handled idempotently in Rust).
+        apply_provenance_migration(&pool).await?;
 
         let hot = HotStore::new(pool.clone(), config.hot_ttl_days);
         let warm = WarmStore::new(pool.clone());
@@ -146,6 +213,20 @@ impl Mnemos {
     /// Add a Cold core memory + embedding (if available).
     pub async fn put_core(&self, category: &str, content: &str, importance: f32) -> Result<CoreMemory> {
         let stored = self.cold.put_core(category, content, importance).await?;
+        self.maybe_embed_core(&stored).await;
+        Ok(stored)
+    }
+
+    pub async fn put_core_with_source(
+        &self,
+        category: &str,
+        content: &str,
+        importance: f32,
+        session: Option<&str>,
+        agent: &str,
+        trust: f32,
+    ) -> Result<CoreMemory> {
+        let stored = self.cold.put_core_with_source(category, content, importance, session, agent, trust).await?;
         self.maybe_embed_core(&stored).await;
         Ok(stored)
     }

@@ -629,21 +629,15 @@ async fn call_tool(store: &Mnemos, name: &str, args: Value) -> anyhow::Result<St
             })?)
         }
         "mnemos_remember" => {
-            let cat = args
-                .get("category")
-                .and_then(|v| v.as_str())
-                .unwrap_or("general");
-            let content = args
-                .get("content")
-                .and_then(|v| v.as_str())
+            let cat = args.get("category").and_then(|v| v.as_str()).unwrap_or("general");
+            let content = args.get("content").and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow::anyhow!("missing content"))?;
-            let importance = args
-                .get("importance")
-                .and_then(|v| v.as_f64())
-                .map(|v| v as f32)
-                .unwrap_or(0.7)
-                .clamp(0.0, 1.0);
-            let cm = store.put_core(cat, content, importance).await?;
+            let importance = args.get("importance").and_then(|v| v.as_f64())
+                .map(|v| v as f32).unwrap_or(0.7).clamp(0.0, 1.0);
+            let session = args.get("source_session").and_then(|v| v.as_str());
+            let agent = args.get("source_agent").and_then(|v| v.as_str()).unwrap_or("mcp:remember");
+            let trust = args.get("trust_level").and_then(|v| v.as_f64()).map(|v| v as f32).unwrap_or(1.0);
+            let cm = store.put_core_with_source(cat, content, importance, session, agent, trust).await?;
             Ok(serde_json::to_string(&cm)?)
         }
         "mnemos_record_episode" => {
@@ -675,11 +669,19 @@ async fn call_tool(store: &Mnemos, name: &str, args: Value) -> anyhow::Result<St
         }
         // ── New memory tools ──────────────────────────────────────────────────
         "memory_learn" => {
-            let subject   = args.get("subject").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing subject"))?;
-            let predicate = args.get("predicate").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing predicate"))?;
-            let object    = args.get("object").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing object"))?;
-            let f = store.learn_fact(subject, predicate, object).await?;
-            Ok(serde_json::to_string(&f)?)
+            let subject     = args.get("subject").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing subject"))?;
+            let predicate   = args.get("predicate").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing predicate"))?;
+            let object      = args.get("object").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing object"))?;
+            let session     = args.get("source_session").and_then(|v| v.as_str());
+            let agent       = args.get("source_agent").and_then(|v| v.as_str()).unwrap_or("mcp:memory_learn");
+            let trust_level = args.get("trust_level").and_then(|v| v.as_f64()).map(|v| v as f32).unwrap_or(1.0);
+            use mnemos::types::Fact;
+            let mut f = Fact::new(subject, predicate, object);
+            f.source_session = session.map(String::from);
+            f.source_agent = agent.into();
+            f.trust_level = trust_level;
+            let stored = store.upsert_fact(f).await?;
+            Ok(serde_json::to_string(&stored)?)
         }
         "memory_forget" => {
             let id   = args.get("id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing id"))?;

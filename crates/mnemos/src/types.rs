@@ -66,6 +66,15 @@ pub struct Fact {
     pub source_episodes: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Session that produced this fact (None = unknown / pre-provenance).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_session: Option<String>,
+    /// Agent that wrote this: 'user', 'consolidator', 'mcp:{tool}'.
+    #[serde(default = "default_agent")]
+    pub source_agent: String,
+    /// Trust in the source: 1.0 = user-stated, 0.8 = agent-confirmed, 0.5 = inferred.
+    #[serde(default = "default_trust")]
+    pub trust_level: f32,
 }
 
 impl Fact {
@@ -80,9 +89,22 @@ impl Fact {
             source_episodes: Vec::new(),
             created_at: now,
             updated_at: now,
+            source_session: None,
+            source_agent: default_agent(),
+            trust_level: default_trust(),
         }
     }
+
+    pub fn with_source(mut self, session: impl Into<String>, agent: impl Into<String>, trust: f32) -> Self {
+        self.source_session = Some(session.into());
+        self.source_agent = agent.into();
+        self.trust_level = trust.clamp(0.0, 1.0);
+        self
+    }
 }
+
+fn default_agent() -> String { "unknown".into() }
+fn default_trust() -> f32 { 1.0 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoreMemory {
@@ -92,6 +114,12 @@ pub struct CoreMemory {
     pub importance: f32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_session: Option<String>,
+    #[serde(default = "default_agent")]
+    pub source_agent: String,
+    #[serde(default = "default_trust")]
+    pub trust_level: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
