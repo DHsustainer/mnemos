@@ -139,6 +139,7 @@ impl Mnemos {
                     .vectors
                     .upsert(
                         FACTS_COLLECTION,
+                        &embedder.model_id(),
                         vec![(f.id.clone(), text, Some(payload.to_string()), v)],
                     )
                     .await
@@ -165,6 +166,7 @@ impl Mnemos {
                     .vectors
                     .upsert(
                         CORE_COLLECTION,
+                        &embedder.model_id(),
                         vec![(c.id.clone(), text, Some(payload.to_string()), v)],
                     )
                     .await
@@ -191,7 +193,7 @@ impl Mnemos {
             return Ok(Vec::new());
         };
         let v = embedder.embed(query).await?;
-        let hits: Vec<SearchHit> = self.vectors.search(collection, v, k).await?;
+        let hits: Vec<SearchHit> = self.vectors.search(collection, &embedder.model_id(), v, k).await?;
         Ok(hits
             .into_iter()
             .map(|h| SemHit {

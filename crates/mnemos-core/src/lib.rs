@@ -7,7 +7,7 @@ pub mod config;
 pub mod error;
 pub mod mcp_server;
 
-pub use app::App;
+pub use app::{build_embedder, App};
 pub use background::{run_once as consolidate_once, SynthesizerKind};
 pub use config::AppConfig;
 pub use error::{Error, Result};

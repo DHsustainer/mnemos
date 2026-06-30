@@ -144,7 +144,9 @@ impl App {
     }
 }
 
-fn build_embedder(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
+/// Construye el embedder según la config (o `None` → búsqueda solo keyword).
+/// Público para que el CLI abra el store con el mismo embedder que la app.
+pub fn build_embedder(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
     match cfg {
         EmbedderConfig::None => None,
         EmbedderConfig::Fastembed => {

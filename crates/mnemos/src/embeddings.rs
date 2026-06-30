@@ -14,6 +14,13 @@ use async_trait::async_trait;
 pub trait Embedder: Send + Sync {
     fn dim(&self) -> usize;
 
+    /// Identificador del modelo (procedencia). Vectores de modelos distintos NO son
+    /// comparables, así que el almacén vectorial los segrega por este id. Default genérico
+    /// para implementaciones que no lo especifican.
+    fn model_id(&self) -> String {
+        "unknown".to_string()
+    }
+
     async fn embed(&self, text: &str) -> Result<Vec<f32>>;
 
     async fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
@@ -41,6 +48,10 @@ impl HashEmbedder {
 impl Embedder for HashEmbedder {
     fn dim(&self) -> usize {
         self.dim
+    }
+
+    fn model_id(&self) -> String {
+        format!("hash-{}", self.dim)
     }
 
     async fn embed(&self, text: &str) -> Result<Vec<f32>> {
@@ -89,6 +100,7 @@ pub mod fastembed_local {
     pub struct LocalEmbedder {
         inner: Mutex<fastembed::TextEmbedding>,
         dim: usize,
+        model_id: String,
     }
 
     impl LocalEmbedder {
@@ -111,16 +123,19 @@ pub mod fastembed_local {
             Ok(Self {
                 inner: Mutex::new(model),
                 dim: Self::DEFAULT_DIM,
+                model_id: Self::DEFAULT_MODEL_ID.to_string(),
             })
         }
 
         pub fn new_with(model: fastembed::EmbeddingModel, dim: usize) -> Result<Self> {
+            let model_id = format!("{model:?}");
             let opts = fastembed::InitOptions::new(model).with_show_download_progress(false);
             let m = fastembed::TextEmbedding::try_new(opts)
                 .map_err(|e| crate::error::Error::Other(format!("fastembed init: {e}")))?;
             Ok(Self {
                 inner: Mutex::new(m),
                 dim,
+                model_id,
             })
         }
     }
@@ -129,6 +144,9 @@ pub mod fastembed_local {
     impl Embedder for LocalEmbedder {
         fn dim(&self) -> usize {
             self.dim
+        }
+        fn model_id(&self) -> String {
+            self.model_id.clone()
         }
         async fn embed(&self, text: &str) -> Result<Vec<f32>> {
             let out = self.embed_batch(&[text.to_string()]).await?;
@@ -191,6 +209,9 @@ pub mod http {
     impl Embedder for HttpEmbedder {
         fn dim(&self) -> usize {
             self.dim
+        }
+        fn model_id(&self) -> String {
+            self.model.clone()
         }
         async fn embed(&self, text: &str) -> Result<Vec<f32>> {
             let v = self.embed_batch(&[text.to_string()]).await?;

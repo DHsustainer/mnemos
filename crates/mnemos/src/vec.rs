@@ -38,6 +38,7 @@ impl VecStore {
                 text       TEXT NOT NULL,
                 payload    TEXT,
                 embedding  BLOB NOT NULL,
+                model_id   TEXT NOT NULL DEFAULT 'unknown',
                 PRIMARY KEY (collection, id)
             )",
         )
@@ -47,35 +48,46 @@ impl VecStore {
     }
 
     /// Inserta o actualiza (id es único por colección). Idempotente por (collection, id).
+    /// `model_id` registra qué modelo produjo el vector (procedencia): vectores de modelos
+    /// distintos no son comparables y la búsqueda los segrega por este id.
     pub async fn upsert(
         &self,
         collection: &str,
+        model_id: &str,
         items: Vec<(String, String, Option<String>, Vec<f32>)>,
     ) -> Result<()> {
         for (id, text, payload, vec) in items {
             let blob = f32_vec_to_bytes(&vec);
             sqlx::query(
-                "INSERT INTO vec_items (collection, id, text, payload, embedding)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO vec_items (collection, id, text, payload, embedding, model_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(collection, id) DO UPDATE SET
                     text = excluded.text,
                     payload = excluded.payload,
-                    embedding = excluded.embedding",
+                    embedding = excluded.embedding,
+                    model_id = excluded.model_id",
             )
             .bind(collection)
             .bind(id)
             .bind(text)
             .bind(payload)
             .bind(blob)
+            .bind(model_id)
             .execute(&self.pool)
             .await?;
         }
         Ok(())
     }
 
-    /// Top-k por similitud coseno descendente. Vectores de dimensión distinta a la
-    /// consulta se ignoran (defensa ante cambios de modelo de embeddings).
-    pub async fn search(&self, collection: &str, query: Vec<f32>, k: usize) -> Result<Vec<SearchHit>> {
+    /// Top-k por similitud coseno descendente, restringido a vectores del mismo `model_id`
+    /// (vectores de otro modelo no son comparables). Dimensión distinta también se ignora.
+    pub async fn search(
+        &self,
+        collection: &str,
+        model_id: &str,
+        query: Vec<f32>,
+        k: usize,
+    ) -> Result<Vec<SearchHit>> {
         if query.is_empty() || k == 0 {
             return Ok(Vec::new());
         }
@@ -85,9 +97,11 @@ impl VecStore {
         }
 
         let rows = sqlx::query(
-            "SELECT id, text, payload, embedding FROM vec_items WHERE collection = ?1",
+            "SELECT id, text, payload, embedding FROM vec_items
+             WHERE collection = ?1 AND model_id = ?2",
         )
         .bind(collection)
+        .bind(model_id)
         .fetch_all(&self.pool)
         .await?;
 

@@ -233,7 +233,11 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Memory { op } => {
-            let store = mnemos::Mnemos::open(config.mnemos.clone()).await?;
+            // Abrir con embedder (si está configurado) para que `remember` embeba y
+            // `search` pueda hacer búsqueda semántica. Sin embedder → solo keyword.
+            let embedder = mnemos_core::build_embedder(&config.embedder);
+            let store =
+                mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
             match op {
                 MemoryOp::Recent { session, limit } => {
                     for ep in store.hot().recent(&session, limit).await? {
@@ -259,12 +263,22 @@ async fn main() -> Result<()> {
                     }
                 }
                 MemoryOp::Search { query } => {
+                    if store.semantic_search_available() {
+                        println!("# Semántica — facts (coseno)");
+                        for h in store.semantic_search_facts(&query, 10).await? {
+                            println!("{:.3}\t{}", h.score, h.text);
+                        }
+                        println!("# Semántica — core (coseno)");
+                        for h in store.semantic_search_core(&query, 10).await? {
+                            println!("{:.3}\t{}", h.score, h.text);
+                        }
+                    }
                     let kws = agent_core::context::extract_keywords(&query);
-                    println!("# Warm facts");
+                    println!("# Keyword — Warm facts");
                     for f in store.warm().search(&kws, 20).await? {
                         println!("{}\t{}\t{}", f.subject, f.predicate, f.object);
                     }
-                    println!("# Cold core memories");
+                    println!("# Keyword — Cold core memories");
                     for c in store.cold().search_core(&kws, 20).await? {
                         println!("[{}] {} (importance={:.2})", c.category, c.content, c.importance);
                     }
@@ -384,7 +398,11 @@ async fn main() -> Result<()> {
         }
         Cmd::Mcp { op } => match op {
             MnemosOp::Serve => {
-                let store = mnemos::Mnemos::open(config.mnemos.clone()).await?;
+                // Con embedder para que los agentes que consultan vía MCP obtengan
+                // búsqueda semántica (si está configurado).
+                let embedder = mnemos_core::build_embedder(&config.embedder);
+                let store =
+                    mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
                 mnemos_core::mcp_server::serve_stdio(store).await?;
             }
         },
