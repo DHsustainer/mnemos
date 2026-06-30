@@ -1,6 +1,7 @@
 //! Brain graph store — notes, connections, tasks.
 //! Lives in the same SQLite pool as the 3-layer memory.
 
+use crate::cipher::Cipher;
 use crate::error::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -48,23 +49,51 @@ pub struct GraphResult {
 #[derive(Clone)]
 pub struct BrainStore {
     pool: SqlitePool,
+    cipher: Option<Cipher>,
 }
 
 impl BrainStore {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: SqlitePool, cipher: Option<Cipher>) -> Self {
+        Self { pool, cipher }
+    }
+
+    fn enc(&self, s: &str) -> String {
+        match &self.cipher {
+            Some(c) => c.encrypt(s),
+            None => s.to_string(),
+        }
+    }
+
+    fn dec(&self, s: String) -> String {
+        match &self.cipher {
+            Some(c) => c.decrypt_maybe(&s),
+            None => s,
+        }
+    }
+
+    fn decrypt_note(&self, row: NoteRow) -> Note {
+        let tags = serde_json::from_str(&row.tags).unwrap_or_default();
+        Note {
+            id: row.id,
+            title: row.title,
+            content: self.dec(row.content),
+            tags,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
     }
 
     pub async fn create_note(&self, title: &str, content: &str, tags: Vec<String>) -> Result<Note> {
         let id = Uuid::new_v4().to_string();
         let tags_json = serde_json::to_string(&tags)?;
         let now = Utc::now();
+        let stored_content = self.enc(content);
         sqlx::query(
             "INSERT INTO brain_notes (id, title, content, tags, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
         )
         .bind(&id)
         .bind(title)
-        .bind(content)
+        .bind(&stored_content)
         .bind(&tags_json)
         .bind(now)
         .execute(&self.pool)
@@ -79,24 +108,25 @@ impl BrainStore {
         content: Option<&str>,
         tags: Option<Vec<String>>,
     ) -> Result<Option<Note>> {
-        let existing = self.get_note(id).await?;
+        let existing = self.get_note(id).await?; // decrypted
         let Some(mut note) = existing else { return Ok(None) };
         if let Some(t) = title { note.title = t.into(); }
-        if let Some(c) = content { note.content = c.into(); }
+        if let Some(c) = content { note.content = c.into(); } // plaintext from caller
         if let Some(tg) = tags { note.tags = tg; }
         note.updated_at = Utc::now();
         let tags_json = serde_json::to_string(&note.tags)?;
+        let stored_content = self.enc(&note.content);
         sqlx::query(
             "UPDATE brain_notes SET title=?1, content=?2, tags=?3, updated_at=?4 WHERE id=?5",
         )
         .bind(&note.title)
-        .bind(&note.content)
+        .bind(&stored_content)
         .bind(&tags_json)
         .bind(note.updated_at)
         .bind(id)
         .execute(&self.pool)
         .await?;
-        Ok(Some(note))
+        Ok(Some(note)) // return with plaintext content
     }
 
     pub async fn get_note(&self, id: &str) -> Result<Option<Note>> {
@@ -106,7 +136,7 @@ impl BrainStore {
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(NoteRow::into))
+        Ok(row.map(|r| self.decrypt_note(r)))
     }
 
     pub async fn search_notes(&self, query: &str, limit: i64) -> Result<Vec<Note>> {
@@ -116,17 +146,18 @@ impl BrainStore {
         )
         .fetch_all(&self.pool)
         .await?;
-        let mut scored: Vec<(usize, NoteRow)> = rows
+        let mut scored: Vec<(usize, Note)> = rows
             .into_iter()
-            .map(|r| {
-                let hay = format!("{} {} {}", r.title, r.content, r.tags).to_lowercase();
+            .map(|r| self.decrypt_note(r))
+            .map(|note| {
+                let hay = format!("{} {} {:?}", note.title, note.content, note.tags).to_lowercase();
                 let hits = q.split_whitespace().filter(|w| hay.contains(w)).count();
-                (hits, r)
+                (hits, note)
             })
             .filter(|(h, _)| *h > 0)
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0));
-        Ok(scored.into_iter().take(limit.max(1) as usize).map(|(_, r)| r.into()).collect())
+        Ok(scored.into_iter().take(limit.max(1) as usize).map(|(_, n)| n).collect())
     }
 
     pub async fn connect(&self, from_id: &str, to_id: &str, relation: &str) -> Result<Edge> {
@@ -157,7 +188,7 @@ impl BrainStore {
         .bind(to_id)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(NoteRow::into).collect())
+        Ok(rows.into_iter().map(|r| self.decrypt_note(r)).collect())
     }
 
     pub async fn graph(&self, root_id: &str) -> Result<GraphResult> {
@@ -284,7 +315,7 @@ impl BrainStore {
         )
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(NoteRow::into).collect())
+        Ok(rows.into_iter().map(|r| self.decrypt_note(r)).collect())
     }
 
     pub async fn all_edges(&self) -> Result<Vec<Edge>> {
@@ -305,13 +336,6 @@ struct NoteRow {
     tags: String,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
-}
-
-impl From<NoteRow> for Note {
-    fn from(r: NoteRow) -> Self {
-        let tags = serde_json::from_str(&r.tags).unwrap_or_default();
-        Self { id: r.id, title: r.title, content: r.content, tags, created_at: r.created_at, updated_at: r.updated_at }
-    }
 }
 
 #[derive(sqlx::FromRow)]

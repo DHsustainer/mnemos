@@ -14,6 +14,11 @@ pub struct MnemosConfig {
     /// or used as agent context — prevents context-window blowup from giant outputs.
     #[serde(default = "default_tool_truncate")]
     pub max_tool_output_chars: usize,
+    /// Optional 32-byte field-encryption key encoded as 64 lowercase hex chars.
+    /// Can also be set via the `MNEMOS_KEY` environment variable (env takes precedence).
+    /// When set, sensitive content fields are encrypted with XChaCha20-Poly1305 at rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption_key: Option<String>,
 }
 
 fn default_consolidation_batch() -> i64 {
@@ -37,6 +42,7 @@ impl Default for MnemosConfig {
             consolidation_interval_secs: 3600,
             consolidation_batch: default_consolidation_batch(),
             max_tool_output_chars: default_tool_truncate(),
+            encryption_key: None,
         }
     }
 }

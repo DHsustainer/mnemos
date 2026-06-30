@@ -1,3 +1,4 @@
+use crate::cipher::Cipher;
 use crate::error::Result;
 use crate::types::{Episode, Role};
 use chrono::{DateTime, Duration, Utc};
@@ -7,11 +8,31 @@ use sqlx::SqlitePool;
 pub struct HotStore {
     pool: SqlitePool,
     ttl_days: i64,
+    cipher: Option<Cipher>,
 }
 
 impl HotStore {
-    pub fn new(pool: SqlitePool, ttl_days: i64) -> Self {
-        Self { pool, ttl_days }
+    pub fn new(pool: SqlitePool, ttl_days: i64, cipher: Option<Cipher>) -> Self {
+        Self { pool, ttl_days, cipher }
+    }
+
+    fn enc(&self, s: &str) -> String {
+        match &self.cipher {
+            Some(c) => c.encrypt(s),
+            None => s.to_string(),
+        }
+    }
+
+    fn dec(&self, s: String) -> String {
+        match &self.cipher {
+            Some(c) => c.decrypt_maybe(&s),
+            None => s,
+        }
+    }
+
+    fn decrypt_episode(&self, row: EpisodeRow) -> Episode {
+        let content = self.dec(row.content.clone());
+        Episode { content, ..row.into() }
     }
 
     pub async fn append(&self, mut ep: Episode) -> Result<Episode> {
@@ -20,6 +41,7 @@ impl HotStore {
             .metadata
             .as_ref()
             .map(|v| serde_json::to_string(v).unwrap_or_default());
+        let stored_content = self.enc(&ep.content);
         sqlx::query(
             "INSERT INTO episodes (id, session_id, role, content, metadata, created_at, expires_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -27,7 +49,7 @@ impl HotStore {
         .bind(&ep.id)
         .bind(&ep.session_id)
         .bind(ep.role.as_str())
-        .bind(&ep.content)
+        .bind(&stored_content)
         .bind(metadata)
         .bind(ep.created_at)
         .bind(ep.expires_at)
@@ -58,7 +80,7 @@ impl HotStore {
         .bind(offset)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().rev().map(Into::into).collect())
+        Ok(rows.into_iter().rev().map(|r| self.decrypt_episode(r)).collect())
     }
 
     pub async fn count(&self, session_id: &str) -> Result<i64> {
@@ -84,7 +106,7 @@ impl HotStore {
         .bind(limit)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(Into::into).collect())
+        Ok(rows.into_iter().map(|r| self.decrypt_episode(r)).collect())
     }
 
     pub async fn purge_expired(&self) -> Result<u64> {
@@ -114,7 +136,7 @@ impl From<EpisodeRow> for Episode {
             id: r.id,
             session_id: r.session_id,
             role: Role::from_str(&r.role).unwrap_or(Role::User),
-            content: r.content,
+            content: r.content, // caller decrypts via decrypt_episode
             metadata: r.metadata.and_then(|m| serde_json::from_str(&m).ok()),
             created_at: r.created_at,
             expires_at: r.expires_at,

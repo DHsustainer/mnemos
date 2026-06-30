@@ -1,3 +1,4 @@
+use crate::cipher::Cipher;
 use crate::error::Result;
 use crate::types::Fact;
 use chrono::{DateTime, Utc};
@@ -6,17 +7,39 @@ use sqlx::SqlitePool;
 #[derive(Clone)]
 pub struct WarmStore {
     pool: SqlitePool,
+    cipher: Option<Cipher>,
 }
 
 impl WarmStore {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: SqlitePool, cipher: Option<Cipher>) -> Self {
+        Self { pool, cipher }
+    }
+
+    fn enc(&self, s: &str) -> String {
+        match &self.cipher {
+            Some(c) => c.encrypt(s),
+            None => s.to_string(),
+        }
+    }
+
+    fn dec(&self, s: String) -> String {
+        match &self.cipher {
+            Some(c) => c.decrypt_maybe(&s),
+            None => s,
+        }
+    }
+
+    fn decrypt_fact(&self, row: FactRow) -> Fact {
+        let mut f: Fact = row.into();
+        f.object = self.dec(f.object);
+        f
     }
 
     /// Upsert a fact. Dedup key is (subject, predicate): if a fact with the same semantic slot
     /// already exists, its object/confidence/provenance/updated_at are overwritten, not duplicated.
     pub async fn upsert(&self, f: Fact) -> Result<Fact> {
         let sources = serde_json::to_string(&f.source_episodes)?;
+        let stored_object = self.enc(&f.object);
         sqlx::query(
             "INSERT INTO facts
                (id, subject, predicate, object, confidence, source_episodes,
@@ -34,7 +57,7 @@ impl WarmStore {
         .bind(&f.id)
         .bind(&f.subject)
         .bind(&f.predicate)
-        .bind(&f.object)
+        .bind(&stored_object)
         .bind(f.confidence)
         .bind(&sources)
         .bind(&f.source_session)
@@ -44,7 +67,7 @@ impl WarmStore {
         .bind(f.updated_at)
         .execute(&self.pool)
         .await?;
-        Ok(f)
+        Ok(f) // return with original plaintext object
     }
 
     pub async fn delete(&self, id: &str) -> Result<()> {
@@ -64,7 +87,7 @@ impl WarmStore {
         .bind(subject)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(Into::into).collect())
+        Ok(rows.into_iter().map(|r| self.decrypt_fact(r)).collect())
     }
 
     pub async fn all(&self) -> Result<Vec<Fact>> {
@@ -81,7 +104,7 @@ impl WarmStore {
         .bind(offset)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(Into::into).collect())
+        Ok(rows.into_iter().map(|r| self.decrypt_fact(r)).collect())
     }
 
     pub async fn count(&self) -> Result<i64> {
@@ -91,7 +114,9 @@ impl WarmStore {
         Ok(row.0)
     }
 
-    /// Keyword search across subject + predicate + object, ranked by number of keyword hits.
+    /// Keyword search across subject + predicate + object.
+    /// When encryption is active, subject and predicate are always searchable;
+    /// object content is decrypted in-memory before matching.
     pub async fn search(&self, keywords: &[String], limit: i64) -> Result<Vec<Fact>> {
         if keywords.is_empty() {
             return Ok(Vec::new());
@@ -114,7 +139,8 @@ impl WarmStore {
         let mut scored: Vec<(usize, FactRow)> = rows
             .into_iter()
             .map(|r| {
-                let hay = format!("{} {} {}", r.subject, r.predicate, r.object).to_lowercase();
+                let obj_dec = self.dec(r.object.clone());
+                let hay = format!("{} {} {}", r.subject, r.predicate, obj_dec).to_lowercase();
                 let hits = lowered.iter().filter(|k| hay.contains(*k)).count();
                 (hits, r)
             })
@@ -124,7 +150,7 @@ impl WarmStore {
         Ok(scored
             .into_iter()
             .take(limit.max(1) as usize)
-            .map(|(_, r)| r.into())
+            .map(|(_, r)| self.decrypt_fact(r))
             .collect())
     }
 }
@@ -150,7 +176,7 @@ impl From<FactRow> for Fact {
             id: r.id,
             subject: r.subject,
             predicate: r.predicate,
-            object: r.object,
+            object: r.object, // caller decrypts via decrypt_fact
             confidence: r.confidence,
             source_episodes: serde_json::from_str(&r.source_episodes).unwrap_or_default(),
             created_at: r.created_at,

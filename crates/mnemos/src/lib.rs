@@ -7,6 +7,7 @@
 //! Plus session bookkeeping and per-session skill activation.
 
 pub mod brain;
+pub mod cipher;
 pub mod config;
 pub mod consolidator;
 pub mod embeddings;
@@ -23,6 +24,7 @@ pub mod lance;
 pub mod vec;
 
 pub use brain::{BrainStore, Edge, GraphResult, Note, Task};
+pub use cipher::Cipher;
 pub use config::MnemosConfig;
 pub use embeddings::{Embedder, HashEmbedder};
 pub use error::{Error, Result};

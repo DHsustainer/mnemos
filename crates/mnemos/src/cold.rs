@@ -1,3 +1,4 @@
+use crate::cipher::Cipher;
 use crate::error::Result;
 use crate::types::{CoreMemory, Identity, UserProfile};
 use chrono::{DateTime, Utc};
@@ -5,6 +6,7 @@ use sqlx::SqlitePool;
 use uuid::Uuid;
 
 /// Deterministic UUID from content string for dedup (UUID v5, OID namespace).
+/// Always computed from plaintext — independent of encryption state.
 fn content_hash(content: &str) -> String {
     Uuid::new_v5(&Uuid::NAMESPACE_OID, content.as_bytes()).to_string()
 }
@@ -12,14 +14,34 @@ fn content_hash(content: &str) -> String {
 #[derive(Clone)]
 pub struct ColdStore {
     pool: SqlitePool,
+    cipher: Option<Cipher>,
 }
 
 impl ColdStore {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: SqlitePool, cipher: Option<Cipher>) -> Self {
+        Self { pool, cipher }
     }
 
-    /// Upsert a core memory. Dedup key is content_hash (deterministic from content):
+    fn enc(&self, s: &str) -> String {
+        match &self.cipher {
+            Some(c) => c.encrypt(s),
+            None => s.to_string(),
+        }
+    }
+
+    fn dec(&self, s: String) -> String {
+        match &self.cipher {
+            Some(c) => c.decrypt_maybe(&s),
+            None => s,
+        }
+    }
+
+    fn decrypt_core(&self, row: CoreRow) -> CoreMemory {
+        let content = self.dec(row.content.clone());
+        CoreMemory { content, ..row.into() }
+    }
+
+    /// Upsert a core memory. Dedup key is content_hash (deterministic from plaintext):
     /// writing the same text twice updates importance and provenance, not inserts a duplicate.
     pub async fn put_core(&self, category: &str, content: &str, importance: f32) -> Result<CoreMemory> {
         self.put_core_with_source(category, content, importance, None, "unknown", 1.0).await
@@ -35,13 +57,13 @@ impl ColdStore {
         trust_level: f32,
     ) -> Result<CoreMemory> {
         let now = Utc::now();
+        // Hash is computed from PLAINTEXT so dedup is key-independent.
         let hash = content_hash(content);
         let importance = importance.clamp(0.0, 1.0);
         let trust_level = trust_level.clamp(0.0, 1.0);
 
-        // Dedup by content_hash: if an identical-content row already exists, update it
-        // rather than inserting a duplicate. SQLite partial-index ON CONFLICT isn't portable,
-        // so we use a read-then-write pattern (safe given SQLite WAL single-writer semantics).
+        // Dedup by content_hash: if an identical-content row already exists, update metadata.
+        // Content field is not re-encrypted on UPDATE (key stability assumption).
         if let Some(existing_id) = self.find_by_content_hash(&hash).await? {
             sqlx::query(
                 "UPDATE core_memories
@@ -74,6 +96,7 @@ impl ColdStore {
         }
 
         let id = Uuid::new_v4().to_string();
+        let stored_content = self.enc(content);
         sqlx::query(
             "INSERT INTO core_memories
                (id, category, content, importance, content_hash,
@@ -82,7 +105,7 @@ impl ColdStore {
         )
         .bind(&id)
         .bind(category)
-        .bind(content)
+        .bind(&stored_content)
         .bind(importance)
         .bind(&hash)
         .bind(source_session)
@@ -94,7 +117,7 @@ impl ColdStore {
         Ok(CoreMemory {
             id,
             category: category.into(),
-            content: content.into(),
+            content: content.into(), // return plaintext
             importance,
             created_at: now,
             updated_at: now,
@@ -157,7 +180,7 @@ impl ColdStore {
             .fetch_all(&self.pool)
             .await?
         };
-        Ok(rows.into_iter().map(Into::into).collect())
+        Ok(rows.into_iter().map(|r| self.decrypt_core(r)).collect())
     }
 
     pub async fn count_core(&self, category: Option<&str>) -> Result<i64> {
@@ -174,7 +197,8 @@ impl ColdStore {
         Ok(row.0)
     }
 
-    /// Keyword search across `content + category`, ranked by hit count then importance.
+    /// Keyword search across `content + category`.
+    /// When encryption is active, content is decrypted in-memory before matching.
     pub async fn search_core(&self, keywords: &[String], limit: i64) -> Result<Vec<CoreMemory>> {
         if keywords.is_empty() {
             return Ok(Vec::new());
@@ -197,7 +221,8 @@ impl ColdStore {
         let mut scored: Vec<(usize, CoreRow)> = rows
             .into_iter()
             .map(|r| {
-                let hay = format!("{} {}", r.category, r.content).to_lowercase();
+                let content_dec = self.dec(r.content.clone());
+                let hay = format!("{} {}", r.category, content_dec).to_lowercase();
                 let hits = lowered.iter().filter(|k| hay.contains(*k)).count();
                 (hits, r)
             })
@@ -210,7 +235,7 @@ impl ColdStore {
         Ok(scored
             .into_iter()
             .take(limit.max(1) as usize)
-            .map(|(_, r)| r.into())
+            .map(|(_, r)| self.decrypt_core(r))
             .collect())
     }
 
@@ -308,7 +333,7 @@ impl From<CoreRow> for CoreMemory {
         Self {
             id: r.id,
             category: r.category,
-            content: r.content,
+            content: r.content, // caller decrypts via decrypt_core
             importance: r.importance,
             created_at: r.created_at,
             updated_at: r.updated_at,

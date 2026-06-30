@@ -72,6 +72,11 @@ enum Cmd {
         #[arg(short, long)]
         to: Option<PathBuf>,
     },
+    /// Manage encryption keys
+    Key {
+        #[command(subcommand)]
+        op: KeyOp,
+    },
 }
 
 #[derive(Subcommand)]
@@ -150,6 +155,14 @@ enum SessionOp {
 enum MnemosOp {
     /// Start the MCP server on stdio
     Serve,
+}
+
+#[derive(Subcommand)]
+enum KeyOp {
+    /// Generate a new random 32-byte encryption key (64 hex chars).
+    /// Add the output to ~/.mnemos/config.yaml under mnemos.encryption_key,
+    /// or export it as MNEMOS_KEY in your shell environment.
+    Generate,
 }
 
 #[tokio::main]
@@ -402,6 +415,16 @@ async fn main() -> Result<()> {
         },
         Cmd::Doctor => doctor(&config).await?,
         Cmd::Backup { to } => backup(&config, to).await?,
+        Cmd::Key { op } => match op {
+            KeyOp::Generate => {
+                let key = mnemos::Cipher::generate_key();
+                println!("{key}");
+                eprintln!("# Add to ~/.mnemos/config.yaml:");
+                eprintln!("# mnemos:");
+                eprintln!("#   encryption_key: \"{key}\"");
+                eprintln!("# Or export in your shell: export MNEMOS_KEY={key}");
+            }
+        },
     }
     Ok(())
 }
@@ -439,6 +462,15 @@ async fn doctor(config: &AppConfig) -> Result<()> {
     if !any_ready {
         println!("warning: no provider has an API key resolved");
     }
+
+    // Encryption status
+    let enc_key = std::env::var("MNEMOS_KEY")
+        .ok()
+        .or_else(|| config.mnemos.encryption_key.clone());
+    println!(
+        "encryption:    {}",
+        if enc_key.is_some() { "enabled (XChaCha20-Poly1305)" } else { "disabled" }
+    );
 
     // DB open + counts
     match mnemos::Mnemos::open(config.mnemos.clone()).await {

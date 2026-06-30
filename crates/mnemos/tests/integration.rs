@@ -1,3 +1,4 @@
+use mnemos::cipher::Cipher;
 use mnemos::consolidator::{Consolidator, HeuristicSynthesizer};
 use mnemos::{Episode, Fact, HashEmbedder, Mnemos, MnemosConfig, MnemosExport, Role};
 use mnemos::embeddings::Embedder;
@@ -297,6 +298,142 @@ async fn stats_and_export_import() {
 
     let stats2 = store2.stats().await.unwrap();
     assert_eq!(stats2.facts, 1);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Cipher unit tests
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn cipher_roundtrip() {
+    let key = Cipher::generate_key();
+    assert_eq!(key.len(), 64, "key should be 64 hex chars");
+    let cipher = Cipher::from_hex(&key).expect("parse key");
+
+    let plain = "El usuario prefiere Rust sobre Python";
+    let enc = cipher.encrypt(plain);
+    assert!(enc.starts_with("enc:"), "encrypted value must carry 'enc:' prefix");
+    assert_ne!(enc, plain, "ciphertext should differ from plaintext");
+
+    let dec = cipher.decrypt(&enc).expect("decrypt");
+    assert_eq!(dec, plain);
+}
+
+#[test]
+fn cipher_decrypt_maybe_passthrough() {
+    let key = Cipher::generate_key();
+    let cipher = Cipher::from_hex(&key).unwrap();
+
+    // Unencrypted values pass through untouched
+    assert_eq!(cipher.decrypt_maybe("hello world"), "hello world");
+    // Encrypted values are decrypted
+    let enc = cipher.encrypt("hello world");
+    assert_eq!(cipher.decrypt_maybe(&enc), "hello world");
+}
+
+#[test]
+fn cipher_wrong_key_fails() {
+    let key_a = Cipher::generate_key();
+    let key_b = Cipher::generate_key();
+    let cipher_a = Cipher::from_hex(&key_a).unwrap();
+    let cipher_b = Cipher::from_hex(&key_b).unwrap();
+
+    let enc = cipher_a.encrypt("secret data");
+    assert!(cipher_b.decrypt(&enc).is_err(), "decryption with wrong key should fail");
+}
+
+async fn fresh_encrypted() -> (TempDir, Mnemos) {
+    let key = Cipher::generate_key();
+    let dir = TempDir::new().unwrap();
+    let cfg = MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 64,
+        encryption_key: Some(key),
+        ..Default::default()
+    };
+    let store = Mnemos::open(cfg).await.expect("open encrypted mnemos");
+    (dir, store)
+}
+
+#[tokio::test]
+async fn encrypted_store_fact_roundtrip() {
+    let (_d, store) = fresh_encrypted().await;
+    assert!(store.is_encrypted());
+
+    let f = Fact::new("user", "likes", "Rust — el lenguaje de sistemas");
+    store.warm().upsert(f.clone()).await.unwrap();
+
+    // Reading back via the API returns plaintext
+    let facts = store.warm().by_subject("user").await.unwrap();
+    let stored = facts.iter().find(|x| x.predicate == "likes").unwrap();
+    assert_eq!(stored.object, "Rust — el lenguaje de sistemas");
+
+    // Raw SQLite value should be encrypted (starts with "enc:")
+    let raw: (String,) = sqlx::query_as("SELECT object FROM facts WHERE subject='user' AND predicate='likes'")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert!(raw.0.starts_with("enc:"), "raw DB value should be encrypted, got: {}", &raw.0[..raw.0.len().min(30)]);
+}
+
+#[tokio::test]
+async fn encrypted_store_core_memory_roundtrip() {
+    let (_d, store) = fresh_encrypted().await;
+
+    store.put_core("identity", "Me llamo Daniel, vivo en Colombia", 0.9).await.unwrap();
+
+    // Reading back returns plaintext
+    let cores = store.cold().list_core(Some("identity")).await.unwrap();
+    assert_eq!(cores.len(), 1);
+    assert_eq!(cores[0].content, "Me llamo Daniel, vivo en Colombia");
+
+    // Raw DB value should be encrypted
+    let raw: (String,) = sqlx::query_as("SELECT content FROM core_memories WHERE category='identity'")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert!(raw.0.starts_with("enc:"), "raw DB content should be encrypted");
+}
+
+#[tokio::test]
+async fn encrypted_store_brain_note_roundtrip() {
+    let (_d, store) = fresh_encrypted().await;
+
+    let note = store.brain().create_note(
+        "Arquitectura Mnemos",
+        "Motor de memoria de 3 capas: Hot, Warm, Cold",
+        vec!["mnemos".into()],
+    ).await.unwrap();
+
+    // get_note returns plaintext
+    let fetched = store.brain().get_note(&note.id).await.unwrap().unwrap();
+    assert_eq!(fetched.content, "Motor de memoria de 3 capas: Hot, Warm, Cold");
+
+    // Raw DB value should be encrypted
+    let raw: (String,) = sqlx::query_as("SELECT content FROM brain_notes WHERE id=?1")
+        .bind(&note.id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert!(raw.0.starts_with("enc:"), "raw DB content should be encrypted");
+}
+
+#[tokio::test]
+async fn encrypted_store_keyword_search_works() {
+    let (_d, store) = fresh_encrypted().await;
+
+    store.warm().upsert(Fact::new("user", "usa", "SQLite como base de datos")).await.unwrap();
+    store.warm().upsert(Fact::new("user", "prefiere", "Rust sobre Python")).await.unwrap();
+
+    // Keyword search works through in-memory decryption
+    let results = store
+        .hybrid_search_facts("SQLite base datos", 5)
+        .await
+        .unwrap();
+    assert!(
+        results.iter().any(|h| h.text.contains("SQLite")),
+        "SQLite fact should be found via keyword search: {:?}", results
+    );
 }
 
 #[tokio::test]

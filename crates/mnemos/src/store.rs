@@ -2,6 +2,7 @@
 //! three layers.
 
 use crate::brain::BrainStore;
+use crate::cipher::Cipher;
 use crate::cold::ColdStore;
 use crate::config::MnemosConfig;
 use crate::embeddings::Embedder;
@@ -73,7 +74,19 @@ async fn apply_provenance_migration(pool: &SqlitePool) -> Result<()> {
     .await?;
 
     // ── create UNIQUE indexes (idempotent via IF NOT EXISTS) ─────────────────
-    sqlx::raw_sql(MIGRATION_SQL_3).execute(pool).await?;
+    // Execute each statement individually: raw_sql with multiple statements can be
+    // unreliable under concurrent test execution with the sqlx SQLite driver.
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_facts_subj_pred ON facts(subject, predicate)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_core_content_hash \
+         ON core_memories(content_hash) WHERE content_hash IS NOT NULL",
+    )
+    .execute(pool)
+    .await?;
 
     Ok(())
 }
@@ -98,6 +111,7 @@ pub struct Mnemos {
     embedder: Option<Arc<dyn Embedder>>,
     vectors: VecStore,
     brain: BrainStore,
+    cipher: Option<Cipher>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,11 +158,23 @@ impl Mnemos {
         // Migration 3: column additions + unique indexes (handled idempotently in Rust).
         apply_provenance_migration(&pool).await?;
 
-        let hot = HotStore::new(pool.clone(), config.hot_ttl_days);
-        let warm = WarmStore::new(pool.clone());
-        let cold = ColdStore::new(pool.clone());
+        // Build cipher: MNEMOS_KEY env var takes precedence over config field.
+        let cipher_key = std::env::var("MNEMOS_KEY")
+            .ok()
+            .or_else(|| config.encryption_key.clone());
+        let cipher = cipher_key
+            .map(|k| Cipher::from_hex(&k))
+            .transpose()?;
+
+        if cipher.is_some() {
+            tracing::info!("mnemos: field encryption enabled (XChaCha20-Poly1305)");
+        }
+
+        let hot = HotStore::new(pool.clone(), config.hot_ttl_days, cipher.clone());
+        let warm = WarmStore::new(pool.clone(), cipher.clone());
+        let cold = ColdStore::new(pool.clone(), cipher.clone());
         let sessions = SessionStore::new(pool.clone());
-        let brain = BrainStore::new(pool.clone());
+        let brain = BrainStore::new(pool.clone(), cipher.clone());
 
         // Brute-force vector store sharing the same SQLite pool. Always available;
         // semantic search activates whenever an embedder is configured.
@@ -164,7 +190,13 @@ impl Mnemos {
             embedder,
             vectors,
             brain,
+            cipher,
         })
+    }
+
+    /// Returns true if field encryption is active.
+    pub fn is_encrypted(&self) -> bool {
+        self.cipher.is_some()
     }
 
     pub fn embedder(&self) -> Option<&Arc<dyn Embedder>> {
