@@ -1,12 +1,12 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use futures::StreamExt;
-use gnostor_core::{App, GnostorConfig};
+use mnemos_core::{App, AppConfig};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "gnostor", version, about = "Gnostor — AI life & code partner with persistent memory")]
+#[command(name = "mnemos", version, about = "Mnemos — AI life & code partner with persistent memory")]
 struct Cli {
     #[arg(short, long, global = true)]
     config: Option<PathBuf>,
@@ -47,15 +47,15 @@ enum Cmd {
         #[command(subcommand)]
         op: SessionOp,
     },
-    /// Mnemos MCP server (stdio JSON-RPC) — lets external agents read/write Gnostor memory
-    Mnemos {
+    /// MCP server (stdio JSON-RPC) — lets external agents read/write Mnemos memory
+    Mcp {
         #[command(subcommand)]
         op: MnemosOp,
     },
     /// Write a default config file at the standard location.
     /// Also seeds identity from SOUL.md / USER.md in the current working dir if present.
     Init {
-        /// Override identity name (default: gnostor)
+        /// Override identity name (default: mnemos)
         #[arg(long)]
         identity: Option<String>,
     },
@@ -67,7 +67,7 @@ enum Cmd {
     Doctor,
     /// Copy the Mnemos DB to a backup file
     Backup {
-        /// Destination path (default: ~/.gnostor/backups/mnemos-YYYY-MM-DD.db)
+        /// Destination path (default: ~/.mnemos/backups/mnemos-YYYY-MM-DD.db)
         #[arg(short, long)]
         to: Option<PathBuf>,
     },
@@ -156,7 +156,7 @@ async fn main() -> Result<()> {
     let _log_guard = init_logging();
 
     let cli = Cli::parse();
-    let config = GnostorConfig::load_or_default(cli.config.as_deref())
+    let config = AppConfig::load_or_default(cli.config.as_deref())
         .context("load config")?;
 
     match cli.cmd.unwrap_or(Cmd::Chat {
@@ -164,7 +164,7 @@ async fn main() -> Result<()> {
         no_stream: false,
     }) {
         Cmd::Init { identity } => {
-            let mut cfg = GnostorConfig::default();
+            let mut cfg = AppConfig::default();
             if let Some(id) = identity {
                 cfg.identity = id;
             }
@@ -190,7 +190,7 @@ async fn main() -> Result<()> {
             let app = App::boot(config).await?;
             // ensure the session exists in the SessionStore
             app.store.sessions().upsert(&session, None).await.ok();
-            println!("gnostor — session: {} (Ctrl-D to exit)", session);
+            println!("mnemos — session: {} (Ctrl-D to exit)", session);
             let stdin = std::io::stdin();
             let mut stdout = std::io::stdout();
             loop {
@@ -296,7 +296,7 @@ async fn main() -> Result<()> {
             let _consol = app.spawn_consolidator();
             let _sb = app.spawn_second_brain().await?;
             println!(
-                "gnostor daemon running (consolidator + second-brain) — Ctrl-C to stop"
+                "mnemos daemon running (consolidator + second-brain) — Ctrl-C to stop"
             );
             tokio::signal::ctrl_c().await?;
             println!("\nshutting down");
@@ -325,7 +325,7 @@ async fn main() -> Result<()> {
             let url = config
                 .skills_registry
                 .clone()
-                .unwrap_or_else(|| "https://github.com/gnostor/skills-registry".into());
+                .unwrap_or_else(|| "https://github.com/mnemos/skills-registry".into());
             let client = skills::RegistryClient::new(url, cache, install);
             match op {
                 SkillsOp::Sync => {
@@ -362,7 +362,7 @@ async fn main() -> Result<()> {
                 }
                 SkillsOp::Use { session, id } => {
                     if !client.is_installed(&id) {
-                        anyhow::bail!("skill {id} is not installed (run `gnostor skills install {id}`)");
+                        anyhow::bail!("skill {id} is not installed (run `mnemos skills install {id}`)");
                     }
                     let store = mnemos::Mnemos::open(config.mnemos.clone()).await?;
                     store.sessions().upsert(&session, None).await?;
@@ -382,10 +382,10 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::Mnemos { op } => match op {
+        Cmd::Mcp { op } => match op {
             MnemosOp::Serve => {
                 let store = mnemos::Mnemos::open(config.mnemos.clone()).await?;
-                gnostor_core::mcp_server::serve_stdio(store).await?;
+                mnemos_core::mcp_server::serve_stdio(store).await?;
             }
         },
         Cmd::Doctor => doctor(&config).await?,
@@ -394,10 +394,10 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn doctor(config: &GnostorConfig) -> Result<()> {
+async fn doctor(config: &AppConfig) -> Result<()> {
     use std::env;
-    println!("# Gnostor doctor");
-    println!("config:        {}", GnostorConfig::default_path().display());
+    println!("# Mnemos doctor");
+    println!("config:        {}", AppConfig::default_path().display());
     println!("data dir:      {}", config.mnemos.data_dir.display());
     println!("sqlite path:   {}", config.mnemos.sqlite_path().display());
     println!("identity:      {}", config.identity);
@@ -459,7 +459,7 @@ async fn doctor(config: &GnostorConfig) -> Result<()> {
     Ok(())
 }
 
-async fn backup(config: &GnostorConfig, to: Option<PathBuf>) -> Result<()> {
+async fn backup(config: &AppConfig, to: Option<PathBuf>) -> Result<()> {
     let src = config.mnemos.sqlite_path();
     if !src.exists() {
         anyhow::bail!("source db not found: {}", src.display());
@@ -468,7 +468,7 @@ async fn backup(config: &GnostorConfig, to: Option<PathBuf>) -> Result<()> {
         let date = chrono_now_date();
         let dir = dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join(".gnostor")
+            .join(".mnemos")
             .join("backups");
         std::fs::create_dir_all(&dir).ok();
         dir.join(format!("mnemos-{date}.db"))
@@ -514,7 +514,7 @@ fn chrono_now_date() -> String {
     format!("{:04}-{:02}-{:02}", y, m + 1, d + 1)
 }
 
-/// Initialize logging: stderr (human) + rotating file at `~/.gnostor/logs/gnostor.log`.
+/// Initialize logging: stderr (human) + rotating file at `~/.mnemos/logs/mnemos.log`.
 fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
@@ -526,10 +526,10 @@ fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
         .with_target(false);
 
     let log_dir = dirs::home_dir()
-        .map(|h| h.join(".gnostor").join("logs"))
-        .unwrap_or_else(|| std::path::PathBuf::from("./gnostor-logs"));
+        .map(|h| h.join(".mnemos").join("logs"))
+        .unwrap_or_else(|| std::path::PathBuf::from("./mnemos-logs"));
     if std::fs::create_dir_all(&log_dir).is_ok() {
-        let appender = tracing_appender::rolling::daily(&log_dir, "gnostor.log");
+        let appender = tracing_appender::rolling::daily(&log_dir, "mnemos.log");
         let (nb, guard) = tracing_appender::non_blocking(appender);
         let file_layer = tracing_subscriber::fmt::layer()
             .with_writer(nb)

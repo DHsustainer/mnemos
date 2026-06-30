@@ -154,19 +154,21 @@ El modelo de datos debe nacer con estos campos aunque la lógica se implemente d
 | Sintetizador/consolidador | ✅ | ✅ (`consolidator.rs`) | verificar paridad |
 | Servidor MCP | ✅ 27 tools | ✅ ~12 tools | **portar capacidades** |
 | Grafo de conocimiento `brain_*` (8 tools) | ✅ | ❌ **ausente** | **construir (trozo grande)** |
-| Embeddings | ❌ stub (ceros) | ✅ fastembed compila y corre | — |
-| Almacén vectorial | ❌ | ⚠️ LanceDB (no compila) → **migrar a `sqlite-vec`** | reemplazar `lance.rs` |
+| Embeddings | ❌ stub (ceros) | ✅ fastembed multilingüe, verificado | — |
+| Almacén vectorial / búsqueda semántica | ❌ | ✅ brute-force coseno en SQLite (`vec.rs`) | — |
 | En producción | ✅ (symlink) | ❌ | cutover |
 
 ---
 
 ## Fase 0 — Comprometerse (1 día)
 
-- [ ] Marcar `gnostor-rs/` como canónico en README; `mnemos/` Go → "maintenance only".
-- [ ] Fijar fecha de corte (sugerido 2026-08-31) y milestones abajo.
-- [ ] Limpiar identidad: `gnostor-rs/Cargo.toml` versión `0.1.0` y `repository` apunta a
-      `github.com/gnostor/gnostor` (¿correcto?). Alinear con el repo real.
-- [ ] Recuperar contexto: llevas sin tocar gnostor-rs desde el 22-may; releer crates.
+- [x] **Proyecto independiente** en `~/Sites/Labs/mnemos/`, repo `github.com/DHsustainer/mnemos`.
+- [x] **Rename gnostor → mnemos en todo el código** (2026-06-30): crate `gnostor-core`→`mnemos-core`,
+      binario y comando `gnostor`→`mnemos`, paquete `mnemos-cli`, data dir `~/.gnostor`→`~/.mnemos`,
+      `Cargo.toml repository`→`DHsustainer/mnemos`, subcomando MCP → `mnemos mcp serve`. Build verde.
+- [x] README enfocado solo en Mnemos.
+- [ ] Fijar fecha de corte (sugerido 2026-08-31).
+- [ ] `mnemos/` Go (en `~/Sites/Labs/gnostor/`) → marcar "maintenance only".
 
 ## Fase 1 — Paridad de capacidades MCP (el grunt work acotado)
 
@@ -216,36 +218,35 @@ opera en el binario Rust.
 > Nota toolchain: hubo que resolver `openssl-sys` (lo arrastra `hf-hub`, el descargador
 > de modelos de fastembed, vía native-tls) → de ahí `OPENSSL_DIR`/`PKG_CONFIG_PATH`.
 
-### 🔴 BLOQUEO: `lance` (almacenamiento vectorial) no compila
+### ✅ Almacén vectorial RESUELTO sin LanceDB (2026-06-30)
 
-`lancedb = "0.10"` fija **`lance = 0.17.0` exactamente**, que con el rustc actual da
-`error: queries overflow the depth limit` (regresión de versión). No hay parche
-semver-compatible (`cargo update -p lance` no mueve; lance ya va por 7.0.0).
-**Sin `lance`, la búsqueda semántica cae a keyword (FTS)** — el embedder se compila pero
-no hay dónde indexar/consultar los vectores.
+LanceDB no compilaba (`lancedb 0.10` fija `lance 0.17.0`, que revienta el rustc actual con
+`queries overflow the depth limit`; sin parche semver). En vez de pelear con el bump,
+**se reemplazó por un almacén vectorial brute-force sobre SQLite** (`crates/mnemos/src/vec.rs`):
+embeddings como BLOB en el mismo archivo SQLite + KNN coseno en Rust. Cero FFI, cero
+dependencia nueva, portable hasta una Pi. Cumple la Arquitectura Norte (un store ACID, un
+binario) y a esta escala la fuerza bruta sobra. `sqlite-vec` o ANN quedan como optimización
+futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
 
-**Decisión (ver Arquitectura Norte): reemplazar LanceDB por `sqlite-vec`.** No se sube
-LanceDB. Razón: Pi-viabilidad, un solo store ACID (fidelidad), y "escalable" se resuelve
-con el `trait StorageBackend` (SQLite→Postgres), no con Lance.
-
-- [ ] Reemplazar `crates/mnemos/src/lance.rs` por un módulo `sqlite-vec`: cargar la
-      extensión vía `sqlx` (`.extension()` / load_extension), tabla virtual `vec0` con la
-      dimensión del modelo, KNN por fuerza bruta (sobra a tu escala).
-- [ ] Guardar provenance: `model_id` + `dim` + `embedding_version` por vector.
-- [x] **Modelo multilingüe (2026-06-30):** cambiado de `BGESmallEN` →
-      `paraphrase-multilingual-MiniLM-L12-v2` (384-dim, simétrico, ES/EN). Verificado con
-      `tests/embeddings_eval.rs`: ES↔EN ≈ 0.98/0.90 vs distractor ≈ 0.15/-0.09. ✅
-- [ ] Embeber **Warm + Cold, NO Hot** (decisión ya correcta en el código actual).
-- [ ] Búsqueda híbrida: fusión FTS + similitud coseno; degrada a FTS si no hay embeddings.
+- [x] **Almacén vectorial brute-force** (`vec.rs`): tabla `vec_items`, coseno en Rust,
+      siempre activo (sin feature). `store.rs` cableado; `lance.rs` queda como legacy gated.
+- [x] **Búsqueda semántica activa** cuando hay embedder; degrada a keyword (FTS) si no.
+      Verificado end-to-end con `semantic_search_roundtrip_with_embedder` (coseno ≈ 1.0). ✅
+- [x] **Modelo multilingüe:** `BGESmallEN` → `paraphrase-multilingual-MiniLM-L12-v2`
+      (384-dim, simétrico, ES/EN). Verificado: ES↔EN ≈ 0.98/0.90 vs distractor ≈ 0.15. ✅
+- [x] Embeber **Warm + Cold, NO Hot** (decisión ya correcta en el código).
+- [ ] **Provenance:** `model_id` + `dim` + `embedding_version` por vector (constantes ya
+      definidas en `embeddings.rs`; falta persistirlas en `vec_items`).
+- [ ] Búsqueda **híbrida** real: fusionar ranking FTS + coseno (hoy son rutas separadas).
+- [ ] Cablear el embedder en los comandos CLI de `memory` (hoy la app vía `App::boot` sí lo
+      usa, pero `mnemos memory search` abre sin embedder → solo keyword).
 - [ ] Benchmark recall semántico vs FTS-solo sobre tu corpus real.
-- [ ] `fastembed` ON por defecto en máquinas capaces; `Fts5Only` como fallback universal.
-- [ ] *(Descartado)* ~~Subir `lancedb` / migrar API de `lance.rs`~~ — ver Arquitectura Norte.
 
 ## Fase 3 — Cutover a producción
 
-- [ ] `cargo build --release -p gnostor-cli --features gnostor-core/fastembed` (+ el feature
-      de `sqlite-vec` cuando exista) → binario en `gnostor-rs/target/release/gnostor`.
-- [ ] Repuntar symlink: `~/.local/bin/mnemos` → binario Rust (hoy → `mnemos/bin/mnemos` Go).
+- [ ] `cargo build --release -p mnemos-cli --features mnemos-core/fastembed` → binario en
+      `target/release/mnemos`.
+- [ ] Repuntar symlink: `~/.local/bin/mnemos` → binario Rust (hoy → `~/Sites/Labs/gnostor/mnemos/bin/mnemos`, el Go).
       ⚠️ Verifica que el binario Rust acepte el subcomando `mcp` con el mismo protocolo stdio.
 - [ ] Actualizar autostart de Python (`hermes_cli/mnemos_manager.py`) si invoca rutas/args distintos.
 - [ ] Verificar que **Hermes y Claude Code** conectan al MCP Rust (`claude mcp get mnemos` → Connected).

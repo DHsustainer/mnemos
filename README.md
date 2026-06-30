@@ -45,7 +45,7 @@ combina **keyword (FTS)** + **semántica (embeddings)**, degradando a keyword cu
 
 ## Estado
 
-Proyecto en migración desde el workspace `gnostor-rs` hacia un motor de memoria enfocado.
+Proyecto en migración desde el workspace `mnemos-rs` hacia un motor de memoria enfocado.
 Honesto sobre qué funciona hoy:
 
 | Pieza | Estado |
@@ -55,13 +55,14 @@ Honesto sobre qué funciona hoy:
 | Servidor MCP (stdio JSON-RPC) | ✅ ~12 tools |
 | Búsqueda keyword (FTS) | ✅ funciona |
 | **Embeddings multilingües** (`paraphrase-multilingual-MiniLM-L12-v2`, 384-dim) | ✅ verificado (ES↔EN) |
-| **Almacén vectorial / búsqueda semántica** | 🚧 migrando de LanceDB → `sqlite-vec` |
+| **Búsqueda semántica** (embeddings + KNN coseno en SQLite) | ✅ funciona (probado end-to-end) |
 | API HTTP REST | 🔜 planeado |
 | Grafo de conocimiento, modelo de usuario evolutivo | 🔜 ver roadmap |
 
-> El embedder local funciona y está probado; falta cablear el almacén vectorial
-> (`sqlite-vec`) para que la búsqueda semántica end-to-end quede activa. Mientras tanto, la
-> búsqueda cae a keyword. Ver [`MNEMOS_ROADMAP.md`](MNEMOS_ROADMAP.md) Fase 2.
+> La búsqueda semántica se activa cuando hay un embedder configurado (p. ej. `fastembed`):
+> los embeddings se guardan como BLOB en el mismo SQLite y la búsqueda hace KNN coseno por
+> fuerza bruta — sin LanceDB, sin extensión, sin FFI; portable hasta una Raspberry Pi. Si no
+> hay embedder, degrada a keyword (FTS). Ver [`MNEMOS_ROADMAP.md`](MNEMOS_ROADMAP.md) Fase 2.
 
 ## Build
 
@@ -78,8 +79,8 @@ export PROTOC=$(brew --prefix)/bin/protoc
 export OPENSSL_DIR=$(brew --prefix openssl@3)
 export PKG_CONFIG_PATH=$OPENSSL_DIR/lib/pkgconfig
 
-cargo build --release -p gnostor-cli --features gnostor-core/fastembed
-# binario: target/release/gnostor   (renombre a `mnemos` pendiente — ver roadmap Fase 0)
+cargo build --release -p mnemos-cli --features mnemos-core/fastembed
+# binario: target/release/mnemos
 ```
 
 Modos de embeddings (feature-gated, degradación elegante):
@@ -91,7 +92,7 @@ Modos de embeddings (feature-gated, degradación elegante):
 ## Uso
 
 ```bash
-BIN=target/release/gnostor
+BIN=target/release/mnemos
 
 # Estado
 $BIN doctor
@@ -107,13 +108,13 @@ $BIN consolidate     # one-shot Hot → Warm
 $BIN backup          # copia la DB
 
 # Servidor MCP (otros agentes leen/escriben tu memoria)
-$BIN mnemos serve    # JSON-RPC sobre stdio
+$BIN mcp serve       # JSON-RPC sobre stdio
 ```
 
 ### Conectar a un agente (ej. Claude Code)
 
 ```bash
-claude mcp add mnemos -s user -- /ruta/a/target/release/gnostor mnemos serve
+claude mcp add mnemos -s user -- /ruta/a/target/release/mnemos mcp serve
 ```
 
 Cualquier cliente MCP (Claude Code, Hermes, etc.) puede entonces leer y escribir tu memoria
@@ -127,7 +128,7 @@ persistente y compartida.
 | Async | tokio |
 | SQL | sqlx (SQLite) |
 | Embeddings | fastembed (ONNX local) · HTTP (OpenAI-compat) |
-| Vector store | `sqlite-vec` (en migración; antes LanceDB) |
+| Vector store | SQLite (BLOB) + KNN coseno brute-force en Rust |
 | Protocolo | MCP (stdio JSON-RPC) |
 
 ## Licencia

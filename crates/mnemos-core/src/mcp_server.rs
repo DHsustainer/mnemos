@@ -185,7 +185,7 @@ async fn read_resource(store: &Mnemos, uri: &str) -> anyhow::Result<String> {
     let rest = uri.strip_prefix("mnemos://").unwrap_or(uri);
     match rest {
         "identity" => {
-            let id = store.cold().get_identity("gnostor").await?;
+            let id = store.cold().get_identity("mnemos").await?;
             Ok(serde_json::to_string(&id)?)
         }
         "user/profile" => {
@@ -213,7 +213,7 @@ fn prompt_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "recall",
-            "description": "Recall everything Gnostor knows about a topic before responding.",
+            "description": "Recall everything Mnemos knows about a topic before responding.",
             "arguments": [{
                 "name": "topic", "description": "What to recall about", "required": true
             }]
@@ -368,7 +368,7 @@ fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string", "default": "gnostor" }
+                    "name": { "type": "string", "default": "mnemos" }
                 }
             }
         }),
@@ -453,7 +453,7 @@ async fn call_tool(store: &Mnemos, name: &str, args: Value) -> anyhow::Result<St
             Ok(serde_json::to_string(&skills)?)
         }
         "mnemos_identity" => {
-            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("gnostor");
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("mnemos");
             let id = store.cold().get_identity(name).await?;
             Ok(serde_json::to_string(&id)?)
         }

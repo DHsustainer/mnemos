@@ -36,8 +36,10 @@ fn default_true() -> bool {
     true
 }
 
+/// Configuración de la aplicación/agente (distinta de `mnemos::MnemosConfig`, que es la
+/// del motor de memoria y va anidada en el campo `mnemos`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GnostorConfig {
+pub struct AppConfig {
     #[serde(default)]
     pub identity: String,
     #[serde(default)]
@@ -56,26 +58,26 @@ pub struct GnostorConfig {
     pub tool_policy: ToolPolicyConfig,
 }
 
-impl Default for GnostorConfig {
+impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            identity: "gnostor".into(),
+            identity: "mnemos".into(),
             mnemos: MnemosConfig::default(),
             llm: llm_router::RouterConfig::default(),
             mcp_servers: HashMap::new(),
             second_brain_roots: Vec::new(),
-            skills_registry: Some("https://github.com/gnostor/skills-registry".into()),
+            skills_registry: Some("https://github.com/mnemos/skills-registry".into()),
             embedder: EmbedderConfig::default(),
             tool_policy: ToolPolicyConfig::default(),
         }
     }
 }
 
-impl GnostorConfig {
+impl AppConfig {
     pub fn default_path() -> PathBuf {
         dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join(".gnostor")
+            .join(".mnemos")
             .join("config.yaml")
     }
 

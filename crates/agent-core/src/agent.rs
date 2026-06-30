@@ -62,7 +62,7 @@ pub struct AgentConfig {
     pub max_hot_episodes: i64,
     pub max_tool_iterations: usize,
     pub temperature: Option<f32>,
-    /// Where installed skills live; if `None`, falls back to `~/.gnostor/skills/installed`.
+    /// Where installed skills live; if `None`, falls back to `~/.mnemos/skills/installed`.
     #[serde(default)]
     pub skills_install_dir: Option<PathBuf>,
 }
@@ -70,7 +70,7 @@ pub struct AgentConfig {
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
-            identity: "gnostor".into(),
+            identity: "mnemos".into(),
             max_hot_episodes: 40,
             max_tool_iterations: 6,
             temperature: Some(0.7),

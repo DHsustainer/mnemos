@@ -48,7 +48,7 @@ pub async fn build_system_prompt(
         }
     } else {
         parts.push(
-            "# Identity (gnostor)\nYou are Gnostor — an autonomous AI partner with persistent memory across sessions. Be honest, concise, and useful."
+            "# Identity (mnemos)\nYou are Mnemos — an autonomous AI partner with persistent memory across sessions. Be honest, concise, and useful."
                 .to_string(),
         );
     }
@@ -139,7 +139,7 @@ pub async fn build_system_prompt(
     parts.push(format!("# Session\n{}", session_id));
 
     if parts.is_empty() {
-        parts.push("You are Gnostor, an autonomous AI partner with persistent memory.".into());
+        parts.push("You are Mnemos, an autonomous AI partner with persistent memory.".into());
     }
     Ok(parts.join("\n\n"))
 }
@@ -183,10 +183,10 @@ mod tests {
 
     #[test]
     fn extracts_meaningful_keywords() {
-        let kws = extract_keywords("How do I optimize the Rust build for my Gnostor project?");
+        let kws = extract_keywords("How do I optimize the Rust build for my Mnemos project?");
         assert!(kws.contains(&"optimize".to_string()));
         assert!(kws.contains(&"rust".to_string()));
-        assert!(kws.contains(&"gnostor".to_string()));
+        assert!(kws.contains(&"mnemos".to_string()));
         assert!(kws.contains(&"project".to_string()));
         assert!(!kws.contains(&"the".to_string()));
         assert!(!kws.contains(&"do".to_string()));

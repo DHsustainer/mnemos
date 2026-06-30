@@ -24,7 +24,7 @@ export default function Sidebar({
   return (
     <aside className="w-60 border-r border-border bg-panel flex flex-col">
       <div className="p-4">
-        <div className="text-lg font-semibold text-accent">Gnostor</div>
+        <div className="text-lg font-semibold text-accent">Mnemos</div>
         <div className="text-xs text-muted">life &amp; code partner</div>
       </div>
       <nav className="flex-1 px-2">

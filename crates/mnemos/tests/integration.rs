@@ -54,7 +54,7 @@ async fn warm_keyword_search() {
         .unwrap();
     store
         .warm()
-        .upsert(Fact::new("project", "is", "Gnostor"))
+        .upsert(Fact::new("project", "is", "Mnemos"))
         .await
         .unwrap();
 
@@ -70,8 +70,8 @@ async fn warm_keyword_search() {
 #[tokio::test]
 async fn cold_identity_and_core() {
     let (_d, store) = fresh().await;
-    store.cold().set_identity("gnostor", Some("be useful")).await.unwrap();
-    let got = store.cold().get_identity("gnostor").await.unwrap().unwrap();
+    store.cold().set_identity("mnemos", Some("be useful")).await.unwrap();
+    let got = store.cold().get_identity("mnemos").await.unwrap().unwrap();
     assert_eq!(got.soul.as_deref(), Some("be useful"));
     let cm = store.cold().put_core("preferences", "uses Rust", 0.9).await.unwrap();
     assert_eq!(cm.category, "preferences");
@@ -141,6 +141,43 @@ async fn consolidator_extracts_heuristic_fact() {
     let report = c.run_once().await.unwrap();
     assert_eq!(report.facts_created, 1);
     assert!(report.episodes_purged >= 1);
+}
+
+#[tokio::test]
+async fn semantic_search_roundtrip_with_embedder() {
+    // Plumbing end-to-end del almacén vectorial (vec.rs): upsert_fact/put_core embeben y
+    // guardan; semantic_search recupera por coseno. HashEmbedder es determinista (sin red):
+    // el mismo texto produce el mismo vector, así que la coincidencia exacta debe rankear #1.
+    use std::sync::Arc;
+    let dir = TempDir::new().unwrap();
+    let cfg = MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 64,
+        ..Default::default()
+    };
+    let embedder: Arc<dyn Embedder> = Arc::new(HashEmbedder::new(64));
+    let store = Mnemos::open_with_embedder(cfg, Some(embedder))
+        .await
+        .expect("open with embedder");
+
+    assert!(store.semantic_search_available());
+
+    store.upsert_fact(Fact::new("user", "prefiere", "Rust")).await.unwrap();
+    store.upsert_fact(Fact::new("project", "es", "Mnemos")).await.unwrap();
+    store.put_core("preferences", "usa Linux", 0.9).await.unwrap();
+
+    // Buscar el texto exacto de un fact embebido: debe volver como mejor hit.
+    let hits = store.semantic_search_facts("user prefiere Rust", 5).await.unwrap();
+    assert!(!hits.is_empty(), "la búsqueda semántica no devolvió nada");
+    assert!(
+        hits[0].text.contains("Rust"),
+        "el mejor hit debería ser el fact de Rust, fue: {:?}",
+        hits[0].text
+    );
+    assert!(hits[0].score > 0.99, "coseno de coincidencia exacta debería ~1.0, fue {}", hits[0].score);
+
+    let core_hits = store.semantic_search_core("[preferences] usa Linux", 5).await.unwrap();
+    assert!(core_hits.iter().any(|h| h.text.contains("Linux")));
 }
 
 #[tokio::test]

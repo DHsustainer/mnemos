@@ -7,7 +7,7 @@ members = [
     "crates/skills",
     "crates/agent-core",
     "crates/second-brain",
-    "crates/gnostor-core",
+    "crates/mnemos-core",
     "crates/voice",
     "cli",
 ]
@@ -57,7 +57,7 @@ mcp-client = { path = "crates/mcp-client" }
 skills = { path = "crates/skills" }
 agent-core = { path = "crates/agent-core" }
 second-brain = { path = "crates/second-brain" }
-gnostor-core = { path = "crates/gnostor-core" }
+mnemos-core = { path = "crates/mnemos-core" }
 
 [profile.release]
 lto = "thin"

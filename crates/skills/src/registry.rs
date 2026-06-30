@@ -47,7 +47,7 @@ impl RegistryClient {
     pub fn default_paths() -> (PathBuf, PathBuf) {
         let base = dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join(".gnostor")
+            .join(".mnemos")
             .join("skills");
         (base.join("registry-cache"), base.join("installed"))
     }

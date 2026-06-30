@@ -2746,47 +2746,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0cc23270f6e1808e30a928bdc84dea0b9b4136a8bc82338574f23baf47bbd280"
 
 [[package]]
-name = "gnostor-cli"
-version = "0.1.0"
-dependencies = [
- "agent-core",
- "anyhow",
- "clap",
- "dirs 5.0.1",
- "futures",
- "gnostor-core",
- "mnemos",
- "serde_json",
- "skills",
- "tokio",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "gnostor-core"
-version = "0.1.0"
-dependencies = [
- "agent-core",
- "anyhow",
- "async-trait",
- "dirs 5.0.1",
- "llm-router",
- "mcp-client",
- "mnemos",
- "second-brain",
- "serde",
- "serde_json",
- "serde_yaml",
- "skills",
- "tempfile",
- "thiserror 1.0.69",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "gray_matter"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4436,6 +4395,47 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "mnemos-cli"
+version = "0.1.0"
+dependencies = [
+ "agent-core",
+ "anyhow",
+ "clap",
+ "dirs 5.0.1",
+ "futures",
+ "mnemos",
+ "mnemos-core",
+ "serde_json",
+ "skills",
+ "tokio",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "mnemos-core"
+version = "0.1.0"
+dependencies = [
+ "agent-core",
+ "anyhow",
+ "async-trait",
+ "dirs 5.0.1",
+ "llm-router",
+ "mcp-client",
+ "mnemos",
+ "second-brain",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "skills",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

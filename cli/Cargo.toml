@@ -1,11 +1,11 @@
 [package]
-name = "gnostor-cli"
+name = "mnemos-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "gnostor"
+name = "mnemos"
 path = "src/main.rs"
 
 [dependencies]
@@ -18,7 +18,7 @@ tracing-appender.workspace = true
 serde_json.workspace = true
 futures.workspace = true
 dirs.workspace = true
-gnostor-core.workspace = true
+mnemos-core.workspace = true
 mnemos.workspace = true
 skills.workspace = true
 agent-core.workspace = true

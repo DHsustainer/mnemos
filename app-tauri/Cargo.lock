@@ -1434,7 +1434,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0cc23270f6e1808e30a928bdc84dea0b9b4136a8bc82338574f23baf47bbd280"
 
 [[package]]
-name = "gnostor-core"
+name = "mnemos-core"
 version = "0.1.0"
 dependencies = [
  "agent-core",
@@ -1455,13 +1455,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "gnostor-tauri"
+name = "mnemos-tauri"
 version = "0.1.0"
 dependencies = [
  "agent-core",
  "anyhow",
  "futures",
- "gnostor-core",
+ "mnemos-core",
  "mnemos",
  "serde",
  "serde_json",

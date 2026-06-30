@@ -1,7 +1,7 @@
 //! Voice IO — transcription (STT) and synthesis (TTS).
 //!
 //! - STT: Whisper-rs local model (feature `whisper`, requires GGUF file path).
-//! - TTS: Piper bridge — Gnostor shells out to the `piper` CLI binary because
+//! - TTS: Piper bridge — Mnemos shells out to the `piper` CLI binary because
 //!   building Piper from source pulls heavyweight C++ deps.
 //!
 //! The scaffolding gives you typed traits + a Piper process wrapper that
@@ -123,7 +123,7 @@ impl TextToSpeech for PiperCli {
     }
 }
 
-/// Config carried in GnostorConfig.voice.
+/// Config carried in MnemosConfig.voice.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VoiceConfig {
     /// Path to a whisper.cpp GGUF model. Required when `whisper` feature on.

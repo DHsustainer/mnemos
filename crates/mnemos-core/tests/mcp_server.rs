@@ -1,7 +1,7 @@
 //! End-to-end-ish test for the Mnemos MCP server. Drives the dispatch fn
 //! directly so we don't need to spawn the binary.
 
-use gnostor_core::mcp_server::dispatch;
+use mnemos_core::mcp_server::dispatch;
 use mnemos::{Mnemos, MnemosConfig};
 use serde_json::json;
 use tempfile::TempDir;

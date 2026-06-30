@@ -58,7 +58,7 @@ export default function ChatPane({
     ]);
 
     const requestId = crypto.randomUUID();
-    const topic = `gnostor://chat/${requestId}`;
+    const topic = `mnemos://chat/${requestId}`;
     let unlisten: UnlistenFn | null = null;
     try {
       unlisten = await listen<ChatStreamPayload>(topic, (ev) => {
@@ -205,7 +205,7 @@ export default function ChatPane({
             placeholder={
               disabled
                 ? "booting…"
-                : "Message Gnostor…  (Enter to send, Shift+Enter for newline)"
+                : "Message Mnemos…  (Enter to send, Shift+Enter for newline)"
             }
             disabled={disabled || busy}
           />

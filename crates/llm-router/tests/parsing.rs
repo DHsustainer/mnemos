@@ -10,7 +10,7 @@ fn chat_request_serializes() {
 
 #[test]
 fn role_round_trip() {
-    let m = Message::system("you are gnostor");
+    let m = Message::system("you are mnemos");
     let j = serde_json::to_string(&m).unwrap();
     let back: Message = serde_json::from_str(&j).unwrap();
     let _ = back;

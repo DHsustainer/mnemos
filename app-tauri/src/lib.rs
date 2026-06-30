@@ -1,10 +1,10 @@
-//! Gnostor desktop app — Tauri 2 backend.
+//! Mnemos desktop app — Tauri 2 backend.
 //!
 //! Exposes the agent + memory + skills via IPC and emits streaming chat events.
 
 use agent_core::AgentStreamEvent;
 use futures::StreamExt;
-use gnostor_core::{App, GnostorConfig};
+use mnemos_core::{App, MnemosConfig};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,7 +27,7 @@ async fn boot(state: State<'_, AppState>) -> Result<String, String> {
     if guard.is_some() {
         return Ok("already booted".into());
     }
-    let cfg = GnostorConfig::load_or_default(None).map_err(|e| e.to_string())?;
+    let cfg = MnemosConfig::load_or_default(None).map_err(|e| e.to_string())?;
     let app = App::boot(cfg).await.map_err(|e| e.to_string())?;
     let app = Arc::new(app);
     // Best-effort background daemons
@@ -77,7 +77,7 @@ async fn chat_stream(
         .chat_stream(&session, &message)
         .await
         .map_err(|e| e.to_string())?;
-    let topic = format!("gnostor://chat/{}", request_id);
+    let topic = format!("mnemos://chat/{}", request_id);
     while let Some(ev) = s.next().await {
         let payload = match ev {
             AgentStreamEvent::Text(text) => ChatEvent::Text { text },
@@ -243,7 +243,7 @@ async fn skills_search(
         .config
         .skills_registry
         .clone()
-        .unwrap_or_else(|| "https://github.com/gnostor/skills-registry".into());
+        .unwrap_or_else(|| "https://github.com/mnemos/skills-registry".into());
     let (cache, install) = skills::RegistryClient::default_paths();
     let client = skills::RegistryClient::new(url, cache, install);
     let hits = client.search(&query).unwrap_or_default();
@@ -257,7 +257,7 @@ async fn skills_sync(state: State<'_, AppState>) -> Result<(), String> {
         .config
         .skills_registry
         .clone()
-        .unwrap_or_else(|| "https://github.com/gnostor/skills-registry".into());
+        .unwrap_or_else(|| "https://github.com/mnemos/skills-registry".into());
     let (cache, install) = skills::RegistryClient::default_paths();
     let client = skills::RegistryClient::new(url, cache, install);
     client.fetch_or_clone().map_err(|e| e.to_string())
@@ -270,7 +270,7 @@ async fn skills_install(state: State<'_, AppState>, id: String) -> Result<PathBu
         .config
         .skills_registry
         .clone()
-        .unwrap_or_else(|| "https://github.com/gnostor/skills-registry".into());
+        .unwrap_or_else(|| "https://github.com/mnemos/skills-registry".into());
     let (cache, install) = skills::RegistryClient::default_paths();
     let client = skills::RegistryClient::new(url, cache, install);
     client.install(&id).map_err(|e| e.to_string())
@@ -335,7 +335,7 @@ async fn save_config(
     state: State<'_, AppState>,
     config: serde_json::Value,
 ) -> Result<(), String> {
-    let cfg: GnostorConfig = serde_json::from_value(config).map_err(|e| e.to_string())?;
+    let cfg: MnemosConfig = serde_json::from_value(config).map_err(|e| e.to_string())?;
     cfg.save(None).map_err(|e| e.to_string())?;
     let new_app = App::boot(cfg).await.map_err(|e| e.to_string())?;
     new_app.spawn_consolidator();
@@ -407,5 +407,5 @@ pub fn run() {
             save_config,
         ])
         .run(tauri::generate_context!())
-        .expect("error running gnostor desktop");
+        .expect("error running mnemos desktop");
 }

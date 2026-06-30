@@ -41,14 +41,14 @@ async fn system_prompt_includes_identity_and_skill() {
     let (_d, store) = store().await;
     store
         .cold()
-        .set_identity("gnostor", Some("Be honest, concise, useful."))
+        .set_identity("mnemos", Some("Be honest, concise, useful."))
         .await
         .unwrap();
     let skill = fake_skill();
-    let prompt = build_system_prompt(&store, "gnostor", "s1", std::slice::from_ref(&skill), "")
+    let prompt = build_system_prompt(&store, "mnemos", "s1", std::slice::from_ref(&skill), "")
         .await
         .unwrap();
-    assert!(prompt.contains("# Identity (gnostor)"));
+    assert!(prompt.contains("# Identity (mnemos)"));
     assert!(prompt.contains("Be honest"));
     assert!(prompt.contains("# Active skills"));
     assert!(prompt.contains("Always ask 3 questions"));
@@ -72,7 +72,7 @@ async fn system_prompt_does_rag() {
 
     let prompt = build_system_prompt(
         &store,
-        "gnostor",
+        "mnemos",
         "s1",
         &[],
         "Daniel, what do you remember about my Rust workflow on Linux?",
@@ -88,7 +88,7 @@ async fn system_prompt_does_rag() {
 #[tokio::test]
 async fn empty_state_falls_back_to_default_identity() {
     let (_d, store) = store().await;
-    let prompt = build_system_prompt(&store, "gnostor", "s1", &[], "hi")
+    let prompt = build_system_prompt(&store, "mnemos", "s1", &[], "hi")
         .await
         .unwrap();
     assert!(prompt.contains("autonomous AI partner"));
@@ -96,9 +96,9 @@ async fn empty_state_falls_back_to_default_identity() {
 
 #[test]
 fn keywords_drop_stopwords() {
-    let kws = extract_keywords("¿Cómo va el proyecto Gnostor en Rust?");
+    let kws = extract_keywords("¿Cómo va el proyecto Mnemos en Rust?");
     assert!(kws.contains(&"proyecto".into()));
-    assert!(kws.contains(&"gnostor".into()));
+    assert!(kws.contains(&"mnemos".into()));
     assert!(kws.contains(&"rust".into()));
     assert!(!kws.contains(&"como".into()));
     assert!(!kws.contains(&"el".into()));

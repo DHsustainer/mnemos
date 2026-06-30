@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install OS-level dependencies required to build the Gnostor desktop app.
+# Install OS-level dependencies required to build the Mnemos desktop app.
 #
 # Run once per machine. Requires sudo (Linux) or admin (macOS via brew).
 

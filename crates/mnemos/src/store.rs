@@ -1,14 +1,14 @@
-//! Top-level Mnemos facade — opens SQLite + LanceDB and exposes the three layers.
+//! Top-level Mnemos facade — opens SQLite (+ a brute-force vector store) and exposes the
+//! three layers.
 
 use crate::cold::ColdStore;
 use crate::config::MnemosConfig;
 use crate::embeddings::Embedder;
 use crate::error::Result;
 use crate::hot::HotStore;
-#[cfg(feature = "lance")]
-use crate::lance::{LanceStore, SearchHit};
 use crate::sessions::SessionStore;
 use crate::types::{CoreMemory, Fact};
+use crate::vec::{SearchHit, VecStore};
 use crate::warm::WarmStore;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
@@ -16,9 +16,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 const MIGRATION_SQL: &str = include_str!("../migrations/001_initial.sql");
-#[cfg(feature = "lance")]
 const FACTS_COLLECTION: &str = "facts";
-#[cfg(feature = "lance")]
 const CORE_COLLECTION: &str = "core";
 
 #[derive(Clone)]
@@ -30,8 +28,7 @@ pub struct Mnemos {
     cold: ColdStore,
     sessions: SessionStore,
     embedder: Option<Arc<dyn Embedder>>,
-    #[cfg(feature = "lance")]
-    lance: Option<LanceStore>,
+    vectors: VecStore,
 }
 
 impl Mnemos {
@@ -62,14 +59,9 @@ impl Mnemos {
         let cold = ColdStore::new(pool.clone());
         let sessions = SessionStore::new(pool.clone());
 
-        #[cfg(feature = "lance")]
-        let lance = match LanceStore::open(&config.lance_path(), config.embedding_dim).await {
-            Ok(l) => Some(l),
-            Err(e) => {
-                tracing::warn!("lance unavailable, semantic search disabled: {}", e);
-                None
-            }
-        };
+        // Brute-force vector store sharing the same SQLite pool. Always available;
+        // semantic search activates whenever an embedder is configured.
+        let vectors = VecStore::open(pool.clone(), config.embedding_dim).await?;
 
         Ok(Self {
             config,
@@ -79,8 +71,7 @@ impl Mnemos {
             cold,
             sessions,
             embedder,
-            #[cfg(feature = "lance")]
-            lance,
+            vectors,
         })
     }
 
@@ -103,9 +94,8 @@ impl Mnemos {
     pub fn sessions(&self) -> &SessionStore {
         &self.sessions
     }
-    #[cfg(feature = "lance")]
-    pub fn lance(&self) -> Option<&LanceStore> {
-        self.lance.as_ref()
+    pub fn vectors(&self) -> &VecStore {
+        &self.vectors
     }
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
@@ -132,111 +122,89 @@ impl Mnemos {
         Ok(stored)
     }
 
-    async fn maybe_embed_fact(&self, _f: &Fact) {
-        #[cfg(feature = "lance")]
-        {
-            if let (Some(embedder), Some(lance)) = (self.embedder.as_ref(), self.lance.as_ref()) {
-                let text = format!("{} {} {}", _f.subject, _f.predicate, _f.object);
-                match embedder.embed(&text).await {
-                    Ok(v) => {
-                        let payload = serde_json::json!({
-                            "subject": _f.subject,
-                            "predicate": _f.predicate,
-                            "object": _f.object,
-                            "confidence": _f.confidence,
-                        });
-                        if let Err(e) = lance
-                            .upsert(
-                                FACTS_COLLECTION,
-                                vec![(_f.id.clone(), text, Some(payload.to_string()), v)],
-                            )
-                            .await
-                        {
-                            tracing::warn!("lance upsert fact failed: {e}");
-                        }
-                    }
-                    Err(e) => tracing::warn!("embedding fact failed: {e}"),
+    async fn maybe_embed_fact(&self, f: &Fact) {
+        let Some(embedder) = self.embedder.as_ref() else {
+            return;
+        };
+        let text = format!("{} {} {}", f.subject, f.predicate, f.object);
+        match embedder.embed(&text).await {
+            Ok(v) => {
+                let payload = serde_json::json!({
+                    "subject": f.subject,
+                    "predicate": f.predicate,
+                    "object": f.object,
+                    "confidence": f.confidence,
+                });
+                if let Err(e) = self
+                    .vectors
+                    .upsert(
+                        FACTS_COLLECTION,
+                        vec![(f.id.clone(), text, Some(payload.to_string()), v)],
+                    )
+                    .await
+                {
+                    tracing::warn!("vector upsert fact failed: {e}");
                 }
             }
+            Err(e) => tracing::warn!("embedding fact failed: {e}"),
         }
     }
 
-    async fn maybe_embed_core(&self, _c: &CoreMemory) {
-        #[cfg(feature = "lance")]
-        {
-            if let (Some(embedder), Some(lance)) = (self.embedder.as_ref(), self.lance.as_ref()) {
-                let text = format!("[{}] {}", _c.category, _c.content);
-                match embedder.embed(&text).await {
-                    Ok(v) => {
-                        let payload = serde_json::json!({
-                            "category": _c.category,
-                            "importance": _c.importance,
-                        });
-                        if let Err(e) = lance
-                            .upsert(
-                                CORE_COLLECTION,
-                                vec![(_c.id.clone(), text, Some(payload.to_string()), v)],
-                            )
-                            .await
-                        {
-                            tracing::warn!("lance upsert core failed: {e}");
-                        }
-                    }
-                    Err(e) => tracing::warn!("embedding core failed: {e}"),
+    async fn maybe_embed_core(&self, c: &CoreMemory) {
+        let Some(embedder) = self.embedder.as_ref() else {
+            return;
+        };
+        let text = format!("[{}] {}", c.category, c.content);
+        match embedder.embed(&text).await {
+            Ok(v) => {
+                let payload = serde_json::json!({
+                    "category": c.category,
+                    "importance": c.importance,
+                });
+                if let Err(e) = self
+                    .vectors
+                    .upsert(
+                        CORE_COLLECTION,
+                        vec![(c.id.clone(), text, Some(payload.to_string()), v)],
+                    )
+                    .await
+                {
+                    tracing::warn!("vector upsert core failed: {e}");
                 }
             }
+            Err(e) => tracing::warn!("embedding core failed: {e}"),
         }
     }
 
-    /// Semantic search over Warm facts. Returns ids+texts ranked by vector
-    /// distance. Empty when no embedder / no lance / feature off.
-    pub async fn semantic_search_facts(&self, _query: &str, _k: usize) -> Result<Vec<SemHit>> {
-        #[cfg(feature = "lance")]
-        {
-            if let (Some(embedder), Some(lance)) = (self.embedder.as_ref(), self.lance.as_ref()) {
-                let v = embedder.embed(_query).await?;
-                let hits: Vec<SearchHit> = lance.search(FACTS_COLLECTION, v, _k).await?;
-                return Ok(hits
-                    .into_iter()
-                    .map(|h| SemHit {
-                        id: h.id,
-                        text: h.text,
-                        payload: h.payload,
-                        score: h.score,
-                    })
-                    .collect());
-            }
-        }
-        Ok(Vec::new())
+    /// Semantic search over Warm facts, ranked by cosine similarity.
+    /// Empty when no embedder is configured (caller falls back to keyword search).
+    pub async fn semantic_search_facts(&self, query: &str, k: usize) -> Result<Vec<SemHit>> {
+        self.semantic_search(FACTS_COLLECTION, query, k).await
     }
 
-    pub async fn semantic_search_core(&self, _query: &str, _k: usize) -> Result<Vec<SemHit>> {
-        #[cfg(feature = "lance")]
-        {
-            if let (Some(embedder), Some(lance)) = (self.embedder.as_ref(), self.lance.as_ref()) {
-                let v = embedder.embed(_query).await?;
-                let hits: Vec<SearchHit> = lance.search(CORE_COLLECTION, v, _k).await?;
-                return Ok(hits
-                    .into_iter()
-                    .map(|h| SemHit {
-                        id: h.id,
-                        text: h.text,
-                        payload: h.payload,
-                        score: h.score,
-                    })
-                    .collect());
-            }
-        }
-        Ok(Vec::new())
+    pub async fn semantic_search_core(&self, query: &str, k: usize) -> Result<Vec<SemHit>> {
+        self.semantic_search(CORE_COLLECTION, query, k).await
+    }
+
+    async fn semantic_search(&self, collection: &str, query: &str, k: usize) -> Result<Vec<SemHit>> {
+        let Some(embedder) = self.embedder.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let v = embedder.embed(query).await?;
+        let hits: Vec<SearchHit> = self.vectors.search(collection, v, k).await?;
+        Ok(hits
+            .into_iter()
+            .map(|h| SemHit {
+                id: h.id,
+                text: h.text,
+                payload: h.payload,
+                score: h.score,
+            })
+            .collect())
     }
 
     pub fn semantic_search_available(&self) -> bool {
-        #[cfg(feature = "lance")]
-        {
-            return self.embedder.is_some() && self.lance.is_some();
-        }
-        #[allow(unreachable_code)]
-        false
+        self.embedder.is_some()
     }
 }
 

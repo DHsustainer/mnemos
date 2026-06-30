@@ -28,7 +28,7 @@ impl Default for MnemosConfig {
     fn default() -> Self {
         let data_dir = dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join(".gnostor")
+            .join(".mnemos")
             .join("mnemos");
         Self {
             data_dir,

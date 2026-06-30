@@ -1,7 +1,7 @@
 //! Skills — loader + marketplace client.
 //!
 //! A skill is a directory containing `SKILL.md` (YAML frontmatter + body) plus
-//! optional assets. Skills are discovered from `~/.gnostor/skills/installed/`
+//! optional assets. Skills are discovered from `~/.mnemos/skills/installed/`
 //! and from a Git-based registry.
 
 pub mod error;

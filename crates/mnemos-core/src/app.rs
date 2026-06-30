@@ -1,5 +1,5 @@
 use crate::background::{self, SynthesizerKind};
-use crate::config::{EmbedderConfig, GnostorConfig, ToolPolicyConfig};
+use crate::config::{AppConfig, EmbedderConfig, ToolPolicyConfig};
 use crate::error::Result;
 use agent_core::{Agent, AgentConfig, AgentTurn, AllowAllPolicy, AllowListPolicy, ToolPolicy};
 use llm_router::Router;
@@ -11,7 +11,7 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 pub struct App {
-    pub config: GnostorConfig,
+    pub config: AppConfig,
     pub store: Mnemos,
     pub router: Arc<Router>,
     pub agent: Arc<Agent>,
@@ -19,7 +19,7 @@ pub struct App {
 }
 
 impl App {
-    pub async fn boot(config: GnostorConfig) -> Result<Self> {
+    pub async fn boot(config: AppConfig) -> Result<Self> {
         let embedder = build_embedder(&config.embedder);
         let store = Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
         let router = Arc::new(Router::from_config(config.llm.clone())?);

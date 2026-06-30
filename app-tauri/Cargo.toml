@@ -1,14 +1,14 @@
 [package]
-name = "gnostor-tauri"
+name = "mnemos-tauri"
 version = "0.1.0"
 edition = "2021"
 
 [lib]
-name = "gnostor_tauri_lib"
+name = "mnemos_tauri_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "gnostor-desktop"
+name = "mnemos-desktop"
 path = "src/main.rs"
 
 [build-dependencies]
@@ -24,7 +24,7 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures = "0.3"
-gnostor-core = { path = "../crates/gnostor-core" }
+mnemos-core = { path = "../crates/mnemos-core" }
 mnemos = { path = "../crates/mnemos" }
 agent-core = { path = "../crates/agent-core" }
 skills = { path = "../crates/skills" }

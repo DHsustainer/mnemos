@@ -9,7 +9,7 @@ fn parses_valid_skill_md() {
     let mut f = std::fs::File::create(&path).unwrap();
     writeln!(
         f,
-        "---\nid: test/example\nversion: 1.0.0\nauthor: gnostor\nlicense: MIT\ntrust: verified\ndescription: example\n---\n\n# Body\n\nHello.\n"
+        "---\nid: test/example\nversion: 1.0.0\nauthor: mnemos\nlicense: MIT\ntrust: verified\ndescription: example\n---\n\n# Body\n\nHello.\n"
     )
     .unwrap();
     let s = load_skill(&path).unwrap();

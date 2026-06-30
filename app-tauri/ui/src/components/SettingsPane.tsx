@@ -214,7 +214,7 @@ export default function SettingsPane({ disabled }: { disabled: boolean }) {
           <section className="space-y-3">
             <h2 className="text-sm font-medium">Second brain roots</h2>
             <div className="text-xs text-muted">
-              Folders Gnostor watches and indexes into Warm memory.
+              Folders Mnemos watches and indexes into Warm memory.
             </div>
             {(cfg.second_brain_roots || []).map((p: string, i: number) => (
               <div key={i} className="flex gap-2 items-center">
@@ -261,7 +261,7 @@ export default function SettingsPane({ disabled }: { disabled: boolean }) {
                 setCfg({ ...cfg, skills_registry: e.target.value })
               }
               className="w-full max-w-xl bg-panel border border-border rounded px-2 py-1 text-sm"
-              placeholder="https://github.com/gnostor/skills-registry"
+              placeholder="https://github.com/mnemos/skills-registry"
             />
           </section>
         </>

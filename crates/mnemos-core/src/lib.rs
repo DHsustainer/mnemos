@@ -1,4 +1,4 @@
-//! gnostor-core — top-level facade. Loads config, opens Mnemos, builds the
+//! mnemos-core — top-level facade. Loads config, opens Mnemos, builds the
 //! LLM router, spawns configured MCP servers, wires Agent + second-brain.
 
 pub mod app;
@@ -9,5 +9,5 @@ pub mod mcp_server;
 
 pub use app::App;
 pub use background::{run_once as consolidate_once, SynthesizerKind};
-pub use config::GnostorConfig;
+pub use config::AppConfig;
 pub use error::{Error, Result};

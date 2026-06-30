@@ -49,7 +49,7 @@ impl McpClient {
             protocol_version: MCP_PROTOCOL_VERSION.into(),
             capabilities: json!({}),
             client_info: ClientInfo {
-                name: "gnostor".into(),
+                name: "mnemos".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
             },
         };
