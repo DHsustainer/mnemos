@@ -35,8 +35,7 @@ impl App {
         };
         let policy = build_policy(&config.tool_policy);
         let agent = Arc::new(
-            Agent::new(agent_cfg, store.clone(), (*router).clone(), mcp)
-                .with_policy(policy),
+            Agent::new(agent_cfg, store.clone(), (*router).clone(), mcp).with_policy(policy),
         );
 
         let indexer = if config.second_brain_roots.is_empty() {
@@ -178,7 +177,12 @@ pub async fn build_embedder(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
                 None
             }
         }
-        EmbedderConfig::Http { url, model, api_key_env, dim } => {
+        EmbedderConfig::Http {
+            url,
+            model,
+            api_key_env,
+            dim,
+        } => {
             #[cfg(feature = "http-embeddings")]
             {
                 let key = api_key_env.as_ref().and_then(|k| std::env::var(k).ok());

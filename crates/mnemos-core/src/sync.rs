@@ -73,11 +73,15 @@ pub async fn push(
 
     // Pull with rebase before writing so we don't conflict.
     let _ = Command::new("git")
-        .arg("-C").arg(sync_dir)
+        .arg("-C")
+        .arg(sync_dir)
         .args(["pull", "--rebase", "--autostash"])
         .status();
 
-    let export = store.export().await.map_err(|e| Error::Other(e.to_string()))?;
+    let export = store
+        .export()
+        .await
+        .map_err(|e| Error::Other(e.to_string()))?;
 
     let stats = SyncReport {
         facts: export.facts.len() as u64,
@@ -97,13 +101,17 @@ pub async fn push(
 
     // Is there anything staged?
     let porcelain = Command::new("git")
-        .arg("-C").arg(sync_dir)
+        .arg("-C")
+        .arg(sync_dir)
         .args(["status", "--porcelain"])
         .output()
         .map_err(|e| Error::Other(e.to_string()))?;
 
     if porcelain.stdout.is_empty() {
-        return Ok(SyncReport { message: "nothing changed — already up to date".into(), ..stats });
+        return Ok(SyncReport {
+            message: "nothing changed — already up to date".into(),
+            ..stats
+        });
     }
 
     let host = hostname();
@@ -115,7 +123,8 @@ pub async fn push(
 
     // Push (best-effort — may fail on local-only repos)
     let pushed = Command::new("git")
-        .arg("-C").arg(sync_dir)
+        .arg("-C")
+        .arg(sync_dir)
         .args(["push"])
         .status()
         .map(|s| s.success())
@@ -129,7 +138,11 @@ pub async fn push(
         committed: true,
         pushed,
         commit_sha: sha,
-        message: if pushed { "committed and pushed".into() } else { "committed (no remote push)".into() },
+        message: if pushed {
+            "committed and pushed".into()
+        } else {
+            "committed (no remote push)".into()
+        },
         ..stats
     })
 }
@@ -148,7 +161,8 @@ pub async fn pull(store: &mnemos::Mnemos, sync_dir: &Path) -> Result<SyncReport>
     }
 
     let pull_out = Command::new("git")
-        .arg("-C").arg(sync_dir)
+        .arg("-C")
+        .arg(sync_dir)
         .args(["pull"])
         .output()
         .map_err(|e| Error::Other(e.to_string()))?;
@@ -161,15 +175,23 @@ pub async fn pull(store: &mnemos::Mnemos, sync_dir: &Path) -> Result<SyncReport>
     let export_path = sync_dir.join(EXPORT_FILE);
     if !export_path.exists() {
         return Ok(SyncReport {
-            facts: 0, core: 0, notes: 0, edges: 0,
-            committed: false, pushed: false, commit_sha: short_sha(sync_dir),
+            facts: 0,
+            core: 0,
+            notes: 0,
+            edges: 0,
+            committed: false,
+            pushed: false,
+            commit_sha: short_sha(sync_dir),
             message: "no export file on remote yet".into(),
         });
     }
 
     let json = std::fs::read_to_string(&export_path)?;
     let export: mnemos::MnemosExport = serde_json::from_str(&json)?;
-    let report = store.import(export).await.map_err(|e| Error::Other(e.to_string()))?;
+    let report = store
+        .import(export)
+        .await
+        .map_err(|e| Error::Other(e.to_string()))?;
 
     Ok(SyncReport {
         facts: report.facts_added,
@@ -188,10 +210,14 @@ pub async fn pull(store: &mnemos::Mnemos, sync_dir: &Path) -> Result<SyncReport>
 /// Returns the git status output of the sync directory.
 pub fn status(sync_dir: &Path) -> Result<String> {
     if !sync_dir.join(".git").exists() {
-        return Ok(format!("(not initialised — run `mnemos sync init`) — {}", sync_dir.display()));
+        return Ok(format!(
+            "(not initialised — run `mnemos sync init`) — {}",
+            sync_dir.display()
+        ));
     }
     let out = Command::new("git")
-        .arg("-C").arg(sync_dir)
+        .arg("-C")
+        .arg(sync_dir)
         .args(["status", "--short", "--branch"])
         .output()
         .map_err(|e| Error::Other(e.to_string()))?;
@@ -210,7 +236,8 @@ pub fn default_sync_dir() -> PathBuf {
 
 fn git_in(dir: &Path, args: &[&str]) -> Result<()> {
     let status = Command::new("git")
-        .arg("-C").arg(dir)
+        .arg("-C")
+        .arg(dir)
         .args(args)
         .status()
         .map_err(|e| Error::Other(e.to_string()))?;
@@ -242,7 +269,8 @@ fn git(args: &[&str]) -> Result<()> {
 
 fn short_sha(dir: &Path) -> Option<String> {
     Command::new("git")
-        .arg("-C").arg(dir)
+        .arg("-C")
+        .arg(dir)
         .args(["rev-parse", "--short", "HEAD"])
         .output()
         .ok()

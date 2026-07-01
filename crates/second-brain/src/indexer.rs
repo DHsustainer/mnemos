@@ -106,7 +106,10 @@ impl Indexer {
         }
         let content = String::from_utf8_lossy(&bytes);
         let truncated = if content.chars().count() > self.config.max_content_chars {
-            content.chars().take(self.config.max_content_chars).collect()
+            content
+                .chars()
+                .take(self.config.max_content_chars)
+                .collect()
         } else {
             content.to_string()
         };

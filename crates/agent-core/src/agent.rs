@@ -106,9 +106,20 @@ pub struct ToolInvocation {
 #[derive(Debug, Clone, Serialize)]
 pub enum AgentStreamEvent {
     Text(String),
-    ToolCallStart { server: String, tool: String, input: serde_json::Value },
-    ToolCallEnd { server: String, tool: String, is_error: bool, output_preview: String },
-    Done { invocations: Vec<ToolInvocation> },
+    ToolCallStart {
+        server: String,
+        tool: String,
+        input: serde_json::Value,
+    },
+    ToolCallEnd {
+        server: String,
+        tool: String,
+        is_error: bool,
+        output_preview: String,
+    },
+    Done {
+        invocations: Vec<ToolInvocation>,
+    },
     Error(String),
 }
 
@@ -149,7 +160,12 @@ impl Agent {
         let installed = client.installed_skills().unwrap_or_default();
         activations
             .into_iter()
-            .filter_map(|a| installed.iter().find(|s| s.manifest.id == a.skill_id).cloned())
+            .filter_map(|a| {
+                installed
+                    .iter()
+                    .find(|s| s.manifest.id == a.skill_id)
+                    .cloned()
+            })
             .collect()
     }
 
@@ -162,8 +178,14 @@ impl Agent {
             .await?;
 
         let skills = self.active_skills(session_id).await;
-        let system_prompt =
-            build_system_prompt(&self.store, &self.config.identity, session_id, &skills, user_input).await?;
+        let system_prompt = build_system_prompt(
+            &self.store,
+            &self.config.identity,
+            session_id,
+            &skills,
+            user_input,
+        )
+        .await?;
         let mut messages =
             build_messages(&self.store, session_id, self.config.max_hot_episodes).await?;
 
@@ -315,8 +337,14 @@ impl Agent {
             .await?;
 
         let skills = self.active_skills(session_id).await;
-        let system_prompt =
-            build_system_prompt(&self.store, &self.config.identity, session_id, &skills, user_input).await?;
+        let system_prompt = build_system_prompt(
+            &self.store,
+            &self.config.identity,
+            session_id,
+            &skills,
+            user_input,
+        )
+        .await?;
         let messages =
             build_messages(&self.store, session_id, self.config.max_hot_episodes).await?;
 

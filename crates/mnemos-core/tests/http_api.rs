@@ -97,7 +97,10 @@ async fn v1_rejects_wrong_api_key() {
     let store = fresh_store(&dir).await;
     let app = build_router(build_state(store, Some("mykey".into()), None));
 
-    let resp = app.oneshot(get_auth("/v1/stats", "wrongkey")).await.unwrap();
+    let resp = app
+        .oneshot(get_auth("/v1/stats", "wrongkey"))
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -229,7 +232,10 @@ async fn tasks_crud_and_get_by_id() {
     // Create
     let resp = app
         .clone()
-        .oneshot(post_json("/v1/tasks", serde_json::json!({ "title": "Write tests" })))
+        .oneshot(post_json(
+            "/v1/tasks",
+            serde_json::json!({ "title": "Write tests" }),
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
@@ -237,13 +243,21 @@ async fn tasks_crud_and_get_by_id() {
     let id = task["id"].as_str().unwrap().to_string();
 
     // GET by id
-    let resp = app.clone().oneshot(get(&format!("/v1/tasks/{id}"))).await.unwrap();
+    let resp = app
+        .clone()
+        .oneshot(get(&format!("/v1/tasks/{id}")))
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let fetched = body_json(resp.into_body()).await;
     assert_eq!(fetched["title"], "Write tests");
 
     // List with status filter
-    let resp = app.clone().oneshot(get("/v1/tasks?status=pending")).await.unwrap();
+    let resp = app
+        .clone()
+        .oneshot(get("/v1/tasks?status=pending"))
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let tasks = body_json(resp.into_body()).await;
     assert!(!tasks.as_array().unwrap().is_empty());
@@ -274,7 +288,10 @@ async fn notes_connect_backlinks_graph() {
     // Create two notes
     let resp = app
         .clone()
-        .oneshot(post_json("/v1/notes", serde_json::json!({ "title": "A", "content": "Note A" })))
+        .oneshot(post_json(
+            "/v1/notes",
+            serde_json::json!({ "title": "A", "content": "Note A" }),
+        ))
         .await
         .unwrap();
     let note_a = body_json(resp.into_body()).await;
@@ -282,7 +299,10 @@ async fn notes_connect_backlinks_graph() {
 
     let resp = app
         .clone()
-        .oneshot(post_json("/v1/notes", serde_json::json!({ "title": "B", "content": "Note B" })))
+        .oneshot(post_json(
+            "/v1/notes",
+            serde_json::json!({ "title": "B", "content": "Note B" }),
+        ))
         .await
         .unwrap();
     let note_b = body_json(resp.into_body()).await;
@@ -368,7 +388,11 @@ async fn consolidate_endpoint_runs() {
 async fn search_includes_notes() {
     let dir = TempDir::new().unwrap();
     let store = fresh_store(&dir).await;
-    store.brain().create_note("Rust memory model", "Ownership and borrowing rules", vec![]).await.unwrap();
+    store
+        .brain()
+        .create_note("Rust memory model", "Ownership and borrowing rules", vec![])
+        .await
+        .unwrap();
     let app = build_router(build_state(store, None, None));
 
     let resp = app.oneshot(get("/v1/search?q=rust&k=5")).await.unwrap();

@@ -13,7 +13,11 @@ use mnemos::{Mnemos, Role as MemRole};
 use skills::Skill;
 
 /// Build the LLM message list for the LLM call.
-pub async fn build_messages(store: &Mnemos, session_id: &str, max_hot: i64) -> Result<Vec<Message>> {
+pub async fn build_messages(
+    store: &Mnemos,
+    session_id: &str,
+    max_hot: i64,
+) -> Result<Vec<Message>> {
     let episodes = store.hot().recent(session_id, max_hot).await?;
     let mut out = Vec::new();
     for ep in episodes {
@@ -149,13 +153,13 @@ pub async fn build_system_prompt(
 pub fn extract_keywords(text: &str) -> Vec<String> {
     const STOP: &[&str] = &[
         "the", "and", "for", "with", "that", "this", "from", "have", "has", "had", "are", "was",
-        "were", "is", "be", "been", "being", "you", "your", "yours", "i", "me", "my", "mine",
-        "we", "us", "our", "ours", "they", "them", "their", "to", "of", "in", "on", "at", "by",
-        "as", "an", "a", "or", "but", "if", "then", "than", "so", "do", "does", "did", "can",
-        "could", "would", "should", "will", "shall", "may", "might", "must", "what", "when",
-        "where", "who", "why", "how", "not", "no", "yes", "it", "its", "el", "la", "los", "las",
-        "un", "una", "unos", "unas", "de", "del", "en", "y", "o", "que", "para", "por", "como",
-        "es", "son", "ser", "estar", "esta", "este", "esto", "ese", "esa", "eso",
+        "were", "is", "be", "been", "being", "you", "your", "yours", "i", "me", "my", "mine", "we",
+        "us", "our", "ours", "they", "them", "their", "to", "of", "in", "on", "at", "by", "as",
+        "an", "a", "or", "but", "if", "then", "than", "so", "do", "does", "did", "can", "could",
+        "would", "should", "will", "shall", "may", "might", "must", "what", "when", "where", "who",
+        "why", "how", "not", "no", "yes", "it", "its", "el", "la", "los", "las", "un", "una",
+        "unos", "unas", "de", "del", "en", "y", "o", "que", "para", "por", "como", "es", "son",
+        "ser", "estar", "esta", "este", "esto", "ese", "esa", "eso",
     ];
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();

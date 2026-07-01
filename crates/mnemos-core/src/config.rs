@@ -125,9 +125,7 @@ impl AppConfig {
     }
 
     pub fn load_or_default(path: Option<&std::path::Path>) -> super::Result<Self> {
-        let path = path
-            .map(PathBuf::from)
-            .unwrap_or_else(Self::default_path);
+        let path = path.map(PathBuf::from).unwrap_or_else(Self::default_path);
         if path.exists() {
             let text = std::fs::read_to_string(&path)?;
             Ok(serde_yaml::from_str(&text)?)
@@ -137,9 +135,7 @@ impl AppConfig {
     }
 
     pub fn save(&self, path: Option<&std::path::Path>) -> super::Result<PathBuf> {
-        let path = path
-            .map(PathBuf::from)
-            .unwrap_or_else(Self::default_path);
+        let path = path.map(PathBuf::from).unwrap_or_else(Self::default_path);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }

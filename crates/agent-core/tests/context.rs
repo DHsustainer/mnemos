@@ -2,7 +2,7 @@
 //! show up correctly in the system prompt.
 
 use agent_core::context::{build_system_prompt, extract_keywords};
-use mnemos::{Mnemos, MnemosConfig, Fact};
+use mnemos::{Fact, Mnemos, MnemosConfig};
 use skills::{Skill, SkillManifest, SkillRequires, Trust};
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -58,7 +58,11 @@ async fn system_prompt_includes_identity_and_skill() {
 #[tokio::test]
 async fn system_prompt_does_rag() {
     let (_d, store) = store().await;
-    store.warm().upsert(Fact::new("user", "name", "Daniel")).await.unwrap();
+    store
+        .warm()
+        .upsert(Fact::new("user", "name", "Daniel"))
+        .await
+        .unwrap();
     store
         .warm()
         .upsert(Fact::new("user", "prefers", "Rust over Python"))

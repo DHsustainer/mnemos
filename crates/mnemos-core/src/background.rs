@@ -45,9 +45,7 @@ pub fn spawn(
             }
 
             // Decay — once per 24 h, only when decay is enabled in config
-            if last_decay.elapsed() >= DECAY_INTERVAL
-                && store.config().decay_half_life_days > 0.0
-            {
+            if last_decay.elapsed() >= DECAY_INTERVAL && store.config().decay_half_life_days > 0.0 {
                 match store.decay_facts(false).await {
                     Ok(r) if r.facts_decayed > 0 || r.facts_pruned > 0 => {
                         tracing::info!(
@@ -91,4 +89,3 @@ pub async fn run_once(
     }
     Ok(report)
 }
-

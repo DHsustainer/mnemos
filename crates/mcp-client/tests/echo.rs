@@ -41,9 +41,10 @@ done
 #[tokio::test]
 async fn round_trip() {
     let f = make_fake_server();
-    let mut client = McpClient::spawn_stdio("bash", &[f.path().to_string_lossy().into()], HashMap::new())
-        .await
-        .expect("spawn");
+    let mut client =
+        McpClient::spawn_stdio("bash", &[f.path().to_string_lossy().into()], HashMap::new())
+            .await
+            .expect("spawn");
     client.initialize().await.expect("initialize");
     let tools = client.list_tools().await.expect("list_tools");
     assert!(tools.iter().any(|t| t.name == "echo"));

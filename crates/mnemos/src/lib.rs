@@ -8,6 +8,7 @@
 
 pub mod brain;
 pub mod cipher;
+pub mod cold;
 pub mod config;
 pub mod consolidator;
 pub mod embeddings;
@@ -17,7 +18,6 @@ pub mod sessions;
 pub mod store;
 pub mod types;
 pub mod warm;
-pub mod cold;
 
 #[cfg(feature = "lance")]
 pub mod lance;

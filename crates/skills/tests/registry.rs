@@ -6,7 +6,12 @@ use tempfile::TempDir;
 
 fn sample_registry_path() -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest.parent().unwrap().parent().unwrap().join("skills-registry")
+    manifest
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("skills-registry")
 }
 
 #[test]

@@ -5,15 +5,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-pub async fn watch(indexer: Arc<Indexer>, roots: Vec<PathBuf>) -> Result<mpsc::Receiver<IndexerEvent>> {
+pub async fn watch(
+    indexer: Arc<Indexer>,
+    roots: Vec<PathBuf>,
+) -> Result<mpsc::Receiver<IndexerEvent>> {
     let (event_tx, event_rx) = mpsc::channel::<IndexerEvent>(256);
     let (raw_tx, mut raw_rx) = mpsc::channel::<Event>(256);
 
-    let mut watcher: RecommendedWatcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-        if let Ok(ev) = res {
-            let _ = raw_tx.blocking_send(ev);
-        }
-    })?;
+    let mut watcher: RecommendedWatcher =
+        notify::recommended_watcher(move |res: notify::Result<Event>| {
+            if let Ok(ev) = res {
+                let _ = raw_tx.blocking_send(ev);
+            }
+        })?;
     let watcher_cfg = Config::default();
     watcher.configure(watcher_cfg)?;
 
@@ -33,12 +37,14 @@ pub async fn watch(indexer: Arc<Indexer>, roots: Vec<PathBuf>) -> Result<mpsc::R
                 }
                 match ev.kind {
                     EventKind::Create(_) => {
-                        if indexer.index_file(&path).await.is_ok() {
+                        let ok = indexer.index_file(&path).await.is_ok();
+                        if ok {
                             let _ = event_tx.send(IndexerEvent::Added(path)).await;
                         }
                     }
                     EventKind::Modify(_) => {
-                        if indexer.index_file(&path).await.is_ok() {
+                        let ok = indexer.index_file(&path).await.is_ok();
+                        if ok {
                             let _ = event_tx.send(IndexerEvent::Updated(path)).await;
                         }
                     }

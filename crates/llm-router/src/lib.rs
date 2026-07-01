@@ -12,6 +12,8 @@ pub mod router;
 
 pub use config::{ProviderConfig, RouterConfig};
 pub use error::{Error, Result};
-pub use message::{ChatRequest, ChatResponse, ContentBlock, Message, Role, Tool, ToolCall, ToolChoice};
+pub use message::{
+    ChatRequest, ChatResponse, ContentBlock, Message, Role, Tool, ToolCall, ToolChoice,
+};
 pub use provider::{ChatStream, LlmProvider, StreamEvent};
 pub use router::Router;

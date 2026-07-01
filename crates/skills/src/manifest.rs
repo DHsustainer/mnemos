@@ -1,18 +1,13 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Trust {
     Verified,
     Community,
+    #[default]
     Local,
-}
-
-impl Default for Trust {
-    fn default() -> Self {
-        Trust::Local
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

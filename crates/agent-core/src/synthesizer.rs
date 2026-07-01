@@ -92,7 +92,9 @@ struct ExtractedFact {
     confidence: f32,
 }
 
-fn default_confidence() -> f32 { 0.8 }
+fn default_confidence() -> f32 {
+    0.8
+}
 
 #[derive(Debug, Deserialize)]
 struct ExtractedFacts {
@@ -111,7 +113,8 @@ impl Synthesizer for LlmSynthesizer {
         let mut current_chars = 0usize;
         for ep in episodes {
             let ep_chars = ep.content.len() + ep.role.as_str().len() + 4;
-            if current_chars + ep_chars > MAX_CHARS_PER_CHUNK && !chunks.last().unwrap().is_empty() {
+            if current_chars + ep_chars > MAX_CHARS_PER_CHUNK && !chunks.last().unwrap().is_empty()
+            {
                 chunks.push(vec![]);
                 current_chars = 0;
             }

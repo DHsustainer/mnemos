@@ -77,9 +77,9 @@ impl McpManager {
             return Ok(());
         }
         let mut client = match cfg {
-            McpServerConfig::Stdio { command, args, env, .. } => {
-                McpClient::spawn_stdio(&command, &args, env).await?
-            }
+            McpServerConfig::Stdio {
+                command, args, env, ..
+            } => McpClient::spawn_stdio(&command, &args, env).await?,
             McpServerConfig::Remote {
                 url,
                 transport,
@@ -97,7 +97,10 @@ impl McpManager {
             },
         };
         client.initialize().await?;
-        self.clients.write().await.insert(name.into(), Arc::new(client));
+        self.clients
+            .write()
+            .await
+            .insert(name.into(), Arc::new(client));
         Ok(())
     }
 
@@ -139,15 +142,28 @@ impl McpManager {
         Ok(out)
     }
 
-    pub async fn call(&self, server: &str, tool: &str, args: serde_json::Value) -> Result<ToolCallResult> {
+    pub async fn call(
+        &self,
+        server: &str,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<ToolCallResult> {
         let clients = self.clients.read().await;
-        let c = clients.get(server).ok_or_else(|| Error::ServerNotFound(server.into()))?;
+        let c = clients
+            .get(server)
+            .ok_or_else(|| Error::ServerNotFound(server.into()))?;
         c.call_tool(tool, args).await
     }
 
-    pub async fn read_resource(&self, server: &str, uri: &str) -> Result<crate::protocol::ReadResourceResult> {
+    pub async fn read_resource(
+        &self,
+        server: &str,
+        uri: &str,
+    ) -> Result<crate::protocol::ReadResourceResult> {
         let clients = self.clients.read().await;
-        let c = clients.get(server).ok_or_else(|| Error::ServerNotFound(server.into()))?;
+        let c = clients
+            .get(server)
+            .ok_or_else(|| Error::ServerNotFound(server.into()))?;
         c.read_resource(uri).await
     }
 
@@ -158,7 +174,9 @@ impl McpManager {
         args: serde_json::Value,
     ) -> Result<crate::protocol::GetPromptResult> {
         let clients = self.clients.read().await;
-        let c = clients.get(server).ok_or_else(|| Error::ServerNotFound(server.into()))?;
+        let c = clients
+            .get(server)
+            .ok_or_else(|| Error::ServerNotFound(server.into()))?;
         c.get_prompt(name, args).await
     }
 }

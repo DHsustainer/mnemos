@@ -63,10 +63,12 @@ impl Cipher {
         let hex_data = encoded
             .strip_prefix(ENC_PREFIX)
             .ok_or_else(|| Error::Other("missing 'enc:' prefix".into()))?;
-        let bytes = hex::decode(hex_data)
-            .map_err(|e| Error::Other(format!("hex decode: {e}")))?;
+        let bytes = hex::decode(hex_data).map_err(|e| Error::Other(format!("hex decode: {e}")))?;
         if bytes.len() < NONCE_LEN + 16 {
-            return Err(Error::Other(format!("ciphertext too short ({} bytes)", bytes.len())));
+            return Err(Error::Other(format!(
+                "ciphertext too short ({} bytes)",
+                bytes.len()
+            )));
         }
         let nonce = XNonce::from_slice(&bytes[..NONCE_LEN]);
         let plaintext = self

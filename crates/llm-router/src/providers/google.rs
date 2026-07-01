@@ -91,8 +91,8 @@ impl LlmProvider for GoogleProvider {
             .content
             .parts
             .into_iter()
-            .filter_map(|p| match p {
-                GPart::Text { text } => Some(text),
+            .map(|p| match p {
+                GPart::Text { text } => text,
             })
             .collect::<Vec<_>>()
             .join("\n");

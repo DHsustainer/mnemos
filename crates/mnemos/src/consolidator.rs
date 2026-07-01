@@ -42,7 +42,10 @@ impl<S: Synthesizer> Consolidator<S> {
         // Stage 1: group by session so each LLM call sees one coherent conversation.
         let mut by_session: HashMap<String, Vec<Episode>> = HashMap::new();
         for ep in &expired {
-            by_session.entry(ep.session_id.clone()).or_default().push(ep.clone());
+            by_session
+                .entry(ep.session_id.clone())
+                .or_default()
+                .push(ep.clone());
         }
 
         // Stage 2: synthesize facts per session, stamping provenance.
@@ -123,7 +126,10 @@ impl Synthesizer for HeuristicSynthesizer {
         for ep in episodes {
             let lower = ep.content.to_lowercase();
             if let Some(rest) = lower.strip_prefix("my name is ") {
-                let name = rest.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
+                let name = rest
+                    .split(|c: char| !c.is_alphanumeric())
+                    .next()
+                    .unwrap_or("");
                 if !name.is_empty() {
                     let mut f = Fact::new("user", "name", name);
                     f.source_episodes.push(ep.id.clone());

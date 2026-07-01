@@ -35,10 +35,13 @@ use axum::{
     http::{HeaderMap, StatusCode},
     middleware::Next,
     response::{IntoResponse, Json, Response},
-    routing::{delete, get, post, put},
+    routing::{delete, get, post},
     Router,
 };
-use mnemos::{CoreMemory, Edge, Episode, Fact, GraphResult, ImportReport, MnemosExport, MnemosStats, Note, Role, SemHit, Task};
+use mnemos::{
+    CoreMemory, Edge, Episode, Fact, GraphResult, ImportReport, MnemosExport, MnemosStats, Note,
+    Role, SemHit, Task,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -138,7 +141,10 @@ fn check_auth(state: &S, headers: &HeaderMap) -> Result<(), ApiErr> {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         if given != key.as_str() {
-            return Err(api_err(StatusCode::UNAUTHORIZED, "invalid or missing X-Api-Key"));
+            return Err(api_err(
+                StatusCode::UNAUTHORIZED,
+                "invalid or missing X-Api-Key",
+            ));
         }
     }
     Ok(())
@@ -158,7 +164,11 @@ pub async fn serve(
     rate_limit_rpm: Option<u32>,
 ) -> crate::Result<()> {
     let rate_limiter = rate_limit_rpm.map(|n| Arc::new(RateLimiter::new(n)));
-    let state = S(Arc::new(Inner { store, api_key, rate_limiter }));
+    let state = S(Arc::new(Inner {
+        store,
+        api_key,
+        rate_limiter,
+    }));
 
     let app = build_router(state);
 
@@ -215,9 +225,17 @@ pub fn build_router(state: S) -> axum::Router {
         .route("/v1/episodes", get(list_episodes).post(append_episode))
         .route("/v1/search", get(search))
         .route("/v1/notes", get(list_notes).post(create_note))
-        .route("/v1/notes/:id", get(get_note_handler).put(update_note).delete(delete_note))
+        .route(
+            "/v1/notes/:id",
+            get(get_note_handler).put(update_note).delete(delete_note),
+        )
         .route("/v1/tasks", get(list_tasks).post(create_task))
-        .route("/v1/tasks/:id", get(get_task_handler).put(update_task_handler).delete(delete_task_handler))
+        .route(
+            "/v1/tasks/:id",
+            get(get_task_handler)
+                .put(update_task_handler)
+                .delete(delete_task_handler),
+        )
         .route("/v1/notes/:id/connect", post(connect_notes))
         .route("/v1/notes/:id/backlinks", get(get_backlinks))
         .route("/v1/notes/:id/graph", get(get_graph))
@@ -225,7 +243,10 @@ pub fn build_router(state: S) -> axum::Router {
         .route("/v1/consolidate", post(consolidate_handler))
         .route("/v1/export", get(export))
         .route("/v1/import", post(import))
-        .route_layer(axum::middleware::from_fn_with_state(state.clone(), rate_limit_mw));
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            rate_limit_mw,
+        ));
 
     Router::new()
         .route("/health", get(health))
@@ -242,7 +263,11 @@ pub fn build_state(
     rate_limit_rpm: Option<u32>,
 ) -> S {
     let rate_limiter = rate_limit_rpm.map(|n| Arc::new(RateLimiter::new(n)));
-    S(Arc::new(Inner { store, api_key, rate_limiter }))
+    S(Arc::new(Inner {
+        store,
+        api_key,
+        rate_limiter,
+    }))
 }
 
 // ── /health ──────────────────────────────────────────────────────────────────
@@ -280,7 +305,11 @@ async fn list_facts(
     let facts = if let Some(subj) = &q.subject {
         s.0.store.warm().by_subject(subj).await.map_err(internal)?
     } else {
-        s.0.store.warm().page(q.limit.clamp(1, 1000), 0).await.map_err(internal)?
+        s.0.store
+            .warm()
+            .page(q.limit.clamp(1, 1000), 0)
+            .await
+            .map_err(internal)?
     };
     Ok(Json(facts))
 }
@@ -338,7 +367,8 @@ async fn list_core(
     Query(q): Query<CoreQuery>,
 ) -> ApiResult<Vec<CoreMemory>> {
     check_auth(&s, &headers)?;
-    s.0.store.cold()
+    s.0.store
+        .cold()
         .list_core_page(q.category.as_deref(), q.limit.clamp(1, 1000), 0)
         .await
         .map(Json)
@@ -427,7 +457,7 @@ async fn append_episode(
     Json(b): Json<EpisodeBody>,
 ) -> ApiResult<Episode> {
     check_auth(&s, &headers)?;
-    let role = Role::from_str(&b.role).unwrap_or(Role::User);
+    let role = Role::parse_role(&b.role).unwrap_or(Role::User);
     let ep = Episode::new(&b.session_id, role, b.content);
     s.0.store.hot().append(ep).await.map(Json).map_err(internal)
 }
@@ -455,9 +485,22 @@ async fn search(
 ) -> ApiResult<SearchResults> {
     check_auth(&s, &headers)?;
     let k = q.k.clamp(1, 50);
-    let facts = s.0.store.hybrid_search_facts(&q.q, k).await.map_err(internal)?;
-    let core = s.0.store.hybrid_search_core(&q.q, k).await.map_err(internal)?;
-    let notes = s.0.store.brain().search_notes(&q.q, k as i64).await.map_err(internal)?;
+    let facts =
+        s.0.store
+            .hybrid_search_facts(&q.q, k)
+            .await
+            .map_err(internal)?;
+    let core =
+        s.0.store
+            .hybrid_search_core(&q.q, k)
+            .await
+            .map_err(internal)?;
+    let notes =
+        s.0.store
+            .brain()
+            .search_notes(&q.q, k as i64)
+            .await
+            .map_err(internal)?;
     Ok(Json(SearchResults { facts, core, notes }))
 }
 
@@ -477,7 +520,11 @@ async fn list_notes(
 ) -> ApiResult<Vec<Note>> {
     check_auth(&s, &headers)?;
     let notes = if let Some(query) = &q.q {
-        s.0.store.brain().search_notes(query, q.limit.clamp(1, 500)).await.map_err(internal)?
+        s.0.store
+            .brain()
+            .search_notes(query, q.limit.clamp(1, 500))
+            .await
+            .map_err(internal)?
     } else {
         s.0.store.brain().all_notes().await.map_err(internal)?
     };
@@ -498,7 +545,8 @@ async fn create_note(
     Json(b): Json<NoteBody>,
 ) -> ApiResult<Note> {
     check_auth(&s, &headers)?;
-    s.0.store.brain()
+    s.0.store
+        .brain()
         .create_note(&b.title, &b.content, b.tags)
         .await
         .map(Json)
@@ -511,7 +559,8 @@ async fn get_note_handler(
     Path(id): Path<String>,
 ) -> ApiResult<Note> {
     check_auth(&s, &headers)?;
-    s.0.store.brain()
+    s.0.store
+        .brain()
         .get_note(&id)
         .await
         .map_err(internal)?
@@ -533,7 +582,8 @@ async fn update_note(
     Json(b): Json<NoteUpdate>,
 ) -> ApiResult<Note> {
     check_auth(&s, &headers)?;
-    s.0.store.brain()
+    s.0.store
+        .brain()
         .update_note(&id, b.title.as_deref(), b.content.as_deref(), b.tags)
         .await
         .map_err(internal)?
@@ -564,7 +614,12 @@ async fn list_tasks(
     Query(q): Query<TasksQuery>,
 ) -> ApiResult<Vec<Task>> {
     check_auth(&s, &headers)?;
-    s.0.store.brain().list_tasks(q.status.as_deref()).await.map(Json).map_err(internal)
+    s.0.store
+        .brain()
+        .list_tasks(q.status.as_deref())
+        .await
+        .map(Json)
+        .map_err(internal)
 }
 
 #[derive(Deserialize)]
@@ -576,7 +631,9 @@ struct NewTask {
     due_at: Option<String>,
 }
 
-fn default_priority() -> i64 { 1 }
+fn default_priority() -> i64 {
+    1
+}
 
 async fn create_task(
     State(s): State<S>,
@@ -584,10 +641,12 @@ async fn create_task(
     Json(b): Json<NewTask>,
 ) -> ApiResult<Task> {
     check_auth(&s, &headers)?;
-    let due_at = b.due_at
+    let due_at = b
+        .due_at
         .as_deref()
         .and_then(|s| s.parse::<chrono::DateTime<chrono::Utc>>().ok());
-    s.0.store.brain()
+    s.0.store
+        .brain()
         .create_task(&b.title, b.priority, b.note_id.as_deref(), due_at)
         .await
         .map(Json)
@@ -607,7 +666,8 @@ async fn update_task_handler(
     Json(b): Json<TaskUpdate>,
 ) -> ApiResult<Task> {
     check_auth(&s, &headers)?;
-    s.0.store.brain()
+    s.0.store
+        .brain()
         .update_task(&id, b.title.as_deref(), b.status.as_deref(), None)
         .await
         .map_err(internal)?
@@ -621,7 +681,8 @@ async fn get_task_handler(
     Path(id): Path<String>,
 ) -> ApiResult<Task> {
     check_auth(&s, &headers)?;
-    s.0.store.brain()
+    s.0.store
+        .brain()
         .list_tasks(None)
         .await
         .map_err(internal)?
@@ -650,7 +711,9 @@ struct ConnectBody {
     relation: String,
 }
 
-fn default_relation() -> String { "related".into() }
+fn default_relation() -> String {
+    "related".into()
+}
 
 async fn connect_notes(
     State(s): State<S>,
@@ -659,7 +722,8 @@ async fn connect_notes(
     Json(b): Json<ConnectBody>,
 ) -> ApiResult<Edge> {
     check_auth(&s, &headers)?;
-    s.0.store.brain()
+    s.0.store
+        .brain()
         .connect(&from_id, &b.to_id, &b.relation)
         .await
         .map(Json)
@@ -672,7 +736,12 @@ async fn get_backlinks(
     Path(id): Path<String>,
 ) -> ApiResult<Vec<Note>> {
     check_auth(&s, &headers)?;
-    s.0.store.brain().backlinks(&id).await.map(Json).map_err(internal)
+    s.0.store
+        .brain()
+        .backlinks(&id)
+        .await
+        .map(Json)
+        .map_err(internal)
 }
 
 async fn get_graph(
@@ -681,7 +750,12 @@ async fn get_graph(
     Path(id): Path<String>,
 ) -> ApiResult<GraphResult> {
     check_auth(&s, &headers)?;
-    s.0.store.brain().graph(&id).await.map(Json).map_err(internal)
+    s.0.store
+        .brain()
+        .graph(&id)
+        .await
+        .map(Json)
+        .map_err(internal)
 }
 
 // ── /v1/edges/:id ────────────────────────────────────────────────────────────
@@ -698,10 +772,7 @@ async fn delete_edge_handler(
 
 // ── /v1/consolidate ───────────────────────────────────────────────────────────
 
-async fn consolidate_handler(
-    State(s): State<S>,
-    headers: HeaderMap,
-) -> ApiResult<Value> {
+async fn consolidate_handler(State(s): State<S>, headers: HeaderMap) -> ApiResult<Value> {
     check_auth(&s, &headers)?;
     use mnemos::consolidator::{Consolidator, HeuristicSynthesizer};
     let c = Consolidator::new(s.0.store.clone(), HeuristicSynthesizer);
@@ -732,10 +803,24 @@ async fn import(
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
-fn default_limit() -> i64 { 100 }
-fn default_k() -> usize { 10 }
-fn default_session() -> String { "default".into() }
-fn default_role_str() -> String { "user".into() }
-fn default_importance() -> f32 { 0.7 }
-fn one_f32() -> f32 { 1.0 }
-fn http_agent() -> String { "http".into() }
+fn default_limit() -> i64 {
+    100
+}
+fn default_k() -> usize {
+    10
+}
+fn default_session() -> String {
+    "default".into()
+}
+fn default_role_str() -> String {
+    "user".into()
+}
+fn default_importance() -> f32 {
+    0.7
+}
+fn one_f32() -> f32 {
+    1.0
+}
+fn http_agent() -> String {
+    "http".into()
+}

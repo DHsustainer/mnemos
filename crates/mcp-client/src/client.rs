@@ -30,7 +30,10 @@ impl McpClient {
         Ok(Self::new(Arc::new(t)))
     }
 
-    pub fn new_http(url: String, headers: std::collections::HashMap<String, String>) -> Result<Self> {
+    pub fn new_http(
+        url: String,
+        headers: std::collections::HashMap<String, String>,
+    ) -> Result<Self> {
         let t = crate::transport::HttpTransport::new(url, headers)?;
         Ok(Self::new(Arc::new(t)))
     }
@@ -57,7 +60,9 @@ impl McpClient {
             .transport
             .request("initialize", Some(serde_json::to_value(params)?))
             .await?;
-        self.transport.notify("notifications/initialized", None).await?;
+        self.transport
+            .notify("notifications/initialized", None)
+            .await?;
         self.initialized = true;
         Ok(())
     }
@@ -68,7 +73,11 @@ impl McpClient {
         Ok(result.tools)
     }
 
-    pub async fn call_tool(&self, name: &str, arguments: serde_json::Value) -> Result<ToolCallResult> {
+    pub async fn call_tool(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<ToolCallResult> {
         let params = CallToolParams {
             name: name.into(),
             arguments,

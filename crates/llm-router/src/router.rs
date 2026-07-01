@@ -19,11 +19,13 @@ impl Router {
             let provider: Arc<dyn LlmProvider> = match name.as_str() {
                 "anthropic" => Arc::new(providers::anthropic::AnthropicProvider::new(cfg.clone())?),
                 "openai" => Arc::new(providers::openai::OpenAiProvider::new(cfg.clone())?),
-                "google" | "gemini" => Arc::new(providers::google::GoogleProvider::new(cfg.clone())?),
-                "ollama" => Arc::new(providers::ollama::OllamaProvider::new(cfg.clone())?),
-                "openai-compat" | "openai_compatible" => {
-                    Arc::new(providers::openai_compat::OpenAiCompatProvider::new(cfg.clone())?)
+                "google" | "gemini" => {
+                    Arc::new(providers::google::GoogleProvider::new(cfg.clone())?)
                 }
+                "ollama" => Arc::new(providers::ollama::OllamaProvider::new(cfg.clone())?),
+                "openai-compat" | "openai_compatible" => Arc::new(
+                    providers::openai_compat::OpenAiCompatProvider::new(cfg.clone())?,
+                ),
                 other => return Err(Error::UnknownProvider(other.into())),
             };
             providers.insert(name.clone(), provider);
@@ -55,7 +57,11 @@ impl Router {
             Ok(r) => Ok(r),
             Err(e) => {
                 if let Some(fallback) = &self.config.fallback {
-                    tracing::warn!("primary provider failed ({}); falling back to {}", e, fallback);
+                    tracing::warn!(
+                        "primary provider failed ({}); falling back to {}",
+                        e,
+                        fallback
+                    );
                     let (fp, fm) = parse_model_id(fallback)?;
                     let p = self
                         .providers

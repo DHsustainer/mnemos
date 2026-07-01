@@ -132,10 +132,7 @@ fn parse_anthropic_event(event: &str, data: &str) -> Option<StreamEvent> {
                 }
                 "input_json_delta" => {
                     let partial = delta.get("partial_json")?.as_str()?.to_string();
-                    let id = v
-                        .get("index")
-                        .map(|i| i.to_string())
-                        .unwrap_or_default();
+                    let id = v.get("index").map(|i| i.to_string()).unwrap_or_default();
                     Some(StreamEvent::ToolUseDelta {
                         id,
                         partial_input: partial,
@@ -224,11 +221,13 @@ fn content_block_to_anthropic(b: &ContentBlock) -> AnthropicBlock {
             name: name.clone(),
             input: input.clone(),
         },
-        ContentBlock::ToolResult { tool_use_id, content, is_error: _ } => {
-            AnthropicBlock::Text {
-                text: format!("[tool_result {}] {}", tool_use_id, content),
-            }
-        }
+        ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error: _,
+        } => AnthropicBlock::Text {
+            text: format!("[tool_result {}] {}", tool_use_id, content),
+        },
     }
 }
 
@@ -274,8 +273,14 @@ struct AnthropicMessage {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum AnthropicBlock {
-    Text { text: String },
-    ToolUse { id: String, name: String, input: Value },
+    Text {
+        text: String,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
 }
 
 #[derive(Deserialize)]

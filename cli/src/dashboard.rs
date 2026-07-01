@@ -35,7 +35,7 @@ struct DashData {
 struct App {
     data: Option<DashData>,
     session: String,
-    focus: usize,              // 0=facts 1=core 2=episodes
+    focus: usize, // 0=facts 1=core 2=episodes
     states: [ListState; 3],
     error: Option<String>,
     last_refresh: Instant,
@@ -47,7 +47,11 @@ impl App {
             data: None,
             session,
             focus: 0,
-            states: [ListState::default(), ListState::default(), ListState::default()],
+            states: [
+                ListState::default(),
+                ListState::default(),
+                ListState::default(),
+            ],
             error: None,
             last_refresh: Instant::now() - Duration::from_secs(REFRESH_SECS + 1),
         }
@@ -64,7 +68,9 @@ impl App {
 
     fn scroll_down(&mut self) {
         let len = self.focused_len();
-        if len == 0 { return; }
+        if len == 0 {
+            return;
+        }
         let st = &mut self.states[self.focus];
         let next = st.selected().map(|i| (i + 1).min(len - 1)).unwrap_or(0);
         st.select(Some(next));
@@ -108,9 +114,22 @@ fn load(store: &mnemos::Mnemos, session: &str, rt: &Handle) -> Result<DashData, 
         let stats = store.stats().await.map_err(|e| e.to_string())?;
         // Cap lists to keep the UI responsive
         let facts = store.warm().all().await.map_err(|e| e.to_string())?;
-        let core = store.cold().list_core(None).await.map_err(|e| e.to_string())?;
-        let episodes = store.hot().recent(session, 100).await.map_err(|e| e.to_string())?;
-        Ok::<_, String>(DashData { stats, facts, core, episodes })
+        let core = store
+            .cold()
+            .list_core(None)
+            .await
+            .map_err(|e| e.to_string())?;
+        let episodes = store
+            .hot()
+            .recent(session, 100)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>(DashData {
+            stats,
+            facts,
+            core,
+            episodes,
+        })
     })
 }
 
@@ -126,7 +145,7 @@ fn run_loop(
 
     // Initial load
     match load(&store, &session, rt) {
-        Ok(d)  => app.data = Some(d),
+        Ok(d) => app.data = Some(d),
         Err(e) => app.error = Some(e),
     }
     app.last_refresh = Instant::now();
@@ -137,7 +156,10 @@ fn run_loop(
         // Auto-refresh
         if app.last_refresh.elapsed() >= Duration::from_secs(REFRESH_SECS) {
             match load(&store, &session, rt) {
-                Ok(d)  => { app.data = Some(d); app.error = None; }
+                Ok(d) => {
+                    app.data = Some(d);
+                    app.error = None;
+                }
                 Err(e) => app.error = Some(e),
             }
             app.last_refresh = Instant::now();
@@ -146,15 +168,22 @@ fn run_loop(
         if !event::poll(Duration::from_millis(POLL_MS))? {
             continue;
         }
-        let Event::Key(key) = event::read()? else { continue };
-        if key.kind != KeyEventKind::Press { continue; }
+        let Event::Key(key) = event::read()? else {
+            continue;
+        };
+        if key.kind != KeyEventKind::Press {
+            continue;
+        }
 
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => break,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
             KeyCode::Char('r') => {
                 match load(&store, &session, rt) {
-                    Ok(d)  => { app.data = Some(d); app.error = None; }
+                    Ok(d) => {
+                        app.data = Some(d);
+                        app.error = None;
+                    }
                     Err(e) => app.error = Some(e),
                 }
                 app.last_refresh = Instant::now();
@@ -162,7 +191,7 @@ fn run_loop(
             KeyCode::Tab => app.focus = (app.focus + 1) % 3,
             KeyCode::BackTab => app.focus = (app.focus + 2) % 3,
             KeyCode::Down | KeyCode::Char('j') => app.scroll_down(),
-            KeyCode::Up   | KeyCode::Char('k') => app.scroll_up(),
+            KeyCode::Up | KeyCode::Char('k') => app.scroll_up(),
             _ => {}
         }
     }
@@ -179,7 +208,11 @@ fn panel_block(title: &str, count: usize, focused: bool) -> Block<'static> {
     };
     Block::default()
         .borders(Borders::ALL)
-        .border_type(if focused { BorderType::Double } else { BorderType::Rounded })
+        .border_type(if focused {
+            BorderType::Double
+        } else {
+            BorderType::Rounded
+        })
         .border_style(border_style)
         .title(format!(" {title} ({count}) "))
 }
@@ -190,9 +223,9 @@ fn render(f: &mut Frame, app: &mut App) {
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),  // header
-            Constraint::Min(0),     // main
-            Constraint::Length(1),  // footer
+            Constraint::Length(3), // header
+            Constraint::Min(0),    // main
+            Constraint::Length(1), // footer
         ])
         .split(area);
 
@@ -218,16 +251,19 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
     };
 
     let secs_ago = app.last_refresh.elapsed().as_secs();
-    let refresh_label = if secs_ago < 2 { "just now".to_string() } else { format!("{secs_ago}s ago") };
+    let refresh_label = if secs_ago < 2 {
+        "just now".to_string()
+    } else {
+        format!("{secs_ago}s ago")
+    };
 
-    let header = Paragraph::new(stats_line)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .title(format!(" Mnemos — session: {} ", app.session))
-                .title_bottom(format!(" refreshed {refresh_label}  ")),
-        );
+    let header = Paragraph::new(stats_line).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .title(format!(" Mnemos — session: {} ", app.session))
+            .title_bottom(format!(" refreshed {refresh_label}  ")),
+    );
     f.render_widget(header, area);
 }
 
@@ -255,7 +291,10 @@ fn render_facts(f: &mut Frame, app: &mut App, area: Rect) {
                 .iter()
                 .map(|fact| {
                     let conf = format!("{:.2}", fact.confidence);
-                    ListItem::new(format!("{} {} {}  ({})", fact.subject, fact.predicate, fact.object, conf))
+                    ListItem::new(format!(
+                        "{} {} {}  ({})",
+                        fact.subject, fact.predicate, fact.object, conf
+                    ))
                 })
                 .collect()
         })
@@ -278,7 +317,14 @@ fn render_core(f: &mut Frame, app: &mut App, area: Rect) {
             d.core
                 .iter()
                 .map(|c| {
-                    let first_line: String = c.content.lines().next().unwrap_or("").chars().take(50).collect();
+                    let first_line: String = c
+                        .content
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(50)
+                        .collect();
                     ListItem::new(format!("[{}] {}", c.category, first_line))
                 })
                 .collect()
@@ -304,7 +350,14 @@ fn render_episodes(f: &mut Frame, app: &mut App, area: Rect) {
                 .rev()
                 .map(|ep| {
                     let role = ep.role.as_str();
-                    let first: String = ep.content.lines().next().unwrap_or("").chars().take(55).collect();
+                    let first: String = ep
+                        .content
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(55)
+                        .collect();
                     let ts = ep.created_at.format("%H:%M:%S");
                     ListItem::new(format!("[{ts}] {role}: {first}"))
                 })

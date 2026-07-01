@@ -98,7 +98,14 @@ impl BrainStore {
         .bind(now)
         .execute(&self.pool)
         .await?;
-        Ok(Note { id, title: title.into(), content: content.into(), tags, created_at: now, updated_at: now })
+        Ok(Note {
+            id,
+            title: title.into(),
+            content: content.into(),
+            tags,
+            created_at: now,
+            updated_at: now,
+        })
     }
 
     pub async fn update_note(
@@ -109,10 +116,18 @@ impl BrainStore {
         tags: Option<Vec<String>>,
     ) -> Result<Option<Note>> {
         let existing = self.get_note(id).await?; // decrypted
-        let Some(mut note) = existing else { return Ok(None) };
-        if let Some(t) = title { note.title = t.into(); }
-        if let Some(c) = content { note.content = c.into(); } // plaintext from caller
-        if let Some(tg) = tags { note.tags = tg; }
+        let Some(mut note) = existing else {
+            return Ok(None);
+        };
+        if let Some(t) = title {
+            note.title = t.into();
+        }
+        if let Some(c) = content {
+            note.content = c.into();
+        } // plaintext from caller
+        if let Some(tg) = tags {
+            note.tags = tg;
+        }
         note.updated_at = Utc::now();
         let tags_json = serde_json::to_string(&note.tags)?;
         let stored_content = self.enc(&note.content);
@@ -156,8 +171,12 @@ impl BrainStore {
             })
             .filter(|(h, _)| *h > 0)
             .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0));
-        Ok(scored.into_iter().take(limit.max(1) as usize).map(|(_, n)| n).collect())
+        scored.sort_by_key(|b| std::cmp::Reverse(b.0));
+        Ok(scored
+            .into_iter()
+            .take(limit.max(1) as usize)
+            .map(|(_, n)| n)
+            .collect())
     }
 
     pub async fn connect(&self, from_id: &str, to_id: &str, relation: &str) -> Result<Edge> {
@@ -175,7 +194,13 @@ impl BrainStore {
         .bind(now)
         .execute(&self.pool)
         .await?;
-        Ok(Edge { id, from_id: from_id.into(), to_id: to_id.into(), relation: relation.into(), created_at: now })
+        Ok(Edge {
+            id,
+            from_id: from_id.into(),
+            to_id: to_id.into(),
+            relation: relation.into(),
+            created_at: now,
+        })
     }
 
     pub async fn backlinks(&self, to_id: &str) -> Result<Vec<Note>> {
@@ -264,10 +289,18 @@ impl BrainStore {
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
-        let Some(mut t): Option<Task> = row.map(TaskRow::into) else { return Ok(None) };
-        if let Some(v) = title { t.title = v.into(); }
-        if let Some(v) = status { t.status = v.into(); }
-        if let Some(v) = priority { t.priority = v; }
+        let Some(mut t): Option<Task> = row.map(TaskRow::into) else {
+            return Ok(None);
+        };
+        if let Some(v) = title {
+            t.title = v.into();
+        }
+        if let Some(v) = status {
+            t.status = v.into();
+        }
+        if let Some(v) = priority {
+            t.priority = v;
+        }
         t.updated_at = Utc::now();
         sqlx::query(
             "UPDATE brain_tasks SET title=?1, status=?2, priority=?3, updated_at=?4 WHERE id=?5",
@@ -408,7 +441,13 @@ struct EdgeRow {
 
 impl From<EdgeRow> for Edge {
     fn from(r: EdgeRow) -> Self {
-        Self { id: r.id, from_id: r.from_id, to_id: r.to_id, relation: r.relation, created_at: r.created_at }
+        Self {
+            id: r.id,
+            from_id: r.from_id,
+            to_id: r.to_id,
+            relation: r.relation,
+            created_at: r.created_at,
+        }
     }
 }
 

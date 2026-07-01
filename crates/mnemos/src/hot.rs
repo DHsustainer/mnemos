@@ -13,7 +13,11 @@ pub struct HotStore {
 
 impl HotStore {
     pub fn new(pool: SqlitePool, ttl_days: i64, cipher: Option<Cipher>) -> Self {
-        Self { pool, ttl_days, cipher }
+        Self {
+            pool,
+            ttl_days,
+            cipher,
+        }
     }
 
     fn enc(&self, s: &str) -> String {
@@ -32,7 +36,10 @@ impl HotStore {
 
     fn decrypt_episode(&self, row: EpisodeRow) -> Episode {
         let content = self.dec(row.content.clone());
-        Episode { content, ..row.into() }
+        Episode {
+            content,
+            ..row.into()
+        }
     }
 
     pub async fn append(&self, mut ep: Episode) -> Result<Episode> {
@@ -80,7 +87,11 @@ impl HotStore {
         .bind(offset)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().rev().map(|r| self.decrypt_episode(r)).collect())
+        Ok(rows
+            .into_iter()
+            .rev()
+            .map(|r| self.decrypt_episode(r))
+            .collect())
     }
 
     pub async fn count(&self, session_id: &str) -> Result<i64> {
@@ -111,10 +122,11 @@ impl HotStore {
 
     pub async fn purge_expired(&self) -> Result<u64> {
         let now = Utc::now();
-        let r = sqlx::query("DELETE FROM episodes WHERE expires_at IS NOT NULL AND expires_at < ?1")
-            .bind(now)
-            .execute(&self.pool)
-            .await?;
+        let r =
+            sqlx::query("DELETE FROM episodes WHERE expires_at IS NOT NULL AND expires_at < ?1")
+                .bind(now)
+                .execute(&self.pool)
+                .await?;
         Ok(r.rows_affected())
     }
 }
@@ -135,7 +147,7 @@ impl From<EpisodeRow> for Episode {
         Self {
             id: r.id,
             session_id: r.session_id,
-            role: Role::from_str(&r.role).unwrap_or(Role::User),
+            role: Role::parse_role(&r.role).unwrap_or(Role::User),
             content: r.content, // caller decrypts via decrypt_episode
             metadata: r.metadata.and_then(|m| serde_json::from_str(&m).ok()),
             created_at: r.created_at,

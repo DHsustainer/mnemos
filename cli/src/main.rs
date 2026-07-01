@@ -8,7 +8,11 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "mnemos", version, about = "Mnemos — AI life & code partner with persistent memory")]
+#[command(
+    name = "mnemos",
+    version,
+    about = "Mnemos — AI life & code partner with persistent memory"
+)]
 struct Cli {
     #[arg(short, long, global = true)]
     config: Option<PathBuf>,
@@ -352,8 +356,7 @@ async fn main() -> Result<()> {
     let _log_guard = init_logging();
 
     let cli = Cli::parse();
-    let config = AppConfig::load_or_default(cli.config.as_deref())
-        .context("load config")?;
+    let config = AppConfig::load_or_default(cli.config.as_deref()).context("load config")?;
 
     match cli.cmd.unwrap_or(Cmd::Chat {
         session: "default".into(),
@@ -365,7 +368,10 @@ async fn main() -> Result<()> {
                 cfg.identity = id.clone();
             }
             // Write a full annotated config instead of bare defaults
-            let path = cli.config.as_deref().map(PathBuf::from)
+            let path = cli
+                .config
+                .as_deref()
+                .map(PathBuf::from)
                 .unwrap_or_else(AppConfig::default_path);
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -384,8 +390,12 @@ async fn main() -> Result<()> {
                 "initialised memory at {}",
                 app.config.mnemos.data_dir.display()
             );
-            if soul.exists() { println!("seeded identity from SOUL.md"); }
-            if user.exists() { println!("seeded user profile from USER.md"); }
+            if soul.exists() {
+                println!("seeded identity from SOUL.md");
+            }
+            if user.exists() {
+                println!("seeded user profile from USER.md");
+            }
         }
         Cmd::Chat { session, no_stream } => {
             let app = App::boot(config).await?;
@@ -437,8 +447,7 @@ async fn main() -> Result<()> {
             // Abrir con embedder (si está configurado) para que `remember` embeba y
             // `search` pueda hacer búsqueda semántica. Sin embedder → solo keyword.
             let embedder = mnemos_core::build_embedder(&config.embedder).await;
-            let store =
-                mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
+            let store = mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
             match op {
                 MemoryOp::Recent { session, limit } => {
                     for ep in store.hot().recent(&session, limit).await? {
@@ -525,9 +534,7 @@ async fn main() -> Result<()> {
             let app = App::boot(config).await?;
             let _consol = app.spawn_consolidator();
             let _sb = app.spawn_second_brain().await?;
-            println!(
-                "mnemos daemon running (consolidator + second-brain) — Ctrl-C to stop"
-            );
+            println!("mnemos daemon running (consolidator + second-brain) — Ctrl-C to stop");
             #[cfg(unix)]
             {
                 use tokio::signal::unix::{signal, SignalKind};
@@ -602,7 +609,9 @@ async fn main() -> Result<()> {
                 }
                 SkillsOp::Use { session, id } => {
                     if !client.is_installed(&id) {
-                        anyhow::bail!("skill {id} is not installed (run `mnemos skills install {id}`)");
+                        anyhow::bail!(
+                            "skill {id} is not installed (run `mnemos skills install {id}`)"
+                        );
                     }
                     let store = mnemos::Mnemos::open(config.mnemos.clone()).await?;
                     store.sessions().upsert(&session, None).await?;
@@ -668,8 +677,7 @@ async fn main() -> Result<()> {
                     let sync_dir = dir.unwrap_or(default_sync_dir);
                     let embedder = mnemos_core::build_embedder(&config.embedder).await;
                     let store =
-                        mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder)
-                            .await?;
+                        mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
                     let report =
                         mnemos_core::sync::push(&store, &sync_dir, message.as_deref()).await?;
                     println!("{}", report.message);
@@ -685,8 +693,7 @@ async fn main() -> Result<()> {
                     let sync_dir = dir.unwrap_or(default_sync_dir);
                     let embedder = mnemos_core::build_embedder(&config.embedder).await;
                     let store =
-                        mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder)
-                            .await?;
+                        mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
                     let report = mnemos_core::sync::pull(&store, &sync_dir).await?;
                     println!("{}", report.message);
                     println!(
@@ -704,7 +711,11 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::Serve { host, port, rate_limit } => {
+        Cmd::Serve {
+            host,
+            port,
+            rate_limit,
+        } => {
             let app = App::boot(config.clone()).await?;
             let _consol = app.spawn_consolidator();
             let api_key = std::env::var("MNEMOS_HTTP_KEY")
@@ -720,8 +731,7 @@ async fn main() -> Result<()> {
         }
         Cmd::Dashboard { session } => {
             let embedder = mnemos_core::build_embedder(&config.embedder).await;
-            let store =
-                mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
+            let store = mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
             dashboard::run(store, session).await?;
         }
         Cmd::Reindex => {
@@ -729,9 +739,11 @@ async fn main() -> Result<()> {
             if embedder.is_none() {
                 anyhow::bail!("no embedder configured — set embedder.kind in config or use --features fastembed");
             }
-            let store =
-                mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
-            println!("reindexing with model: {}", store.embedder_model_id().unwrap_or_default());
+            let store = mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
+            println!(
+                "reindexing with model: {}",
+                store.embedder_model_id().unwrap_or_default()
+            );
             match store.reindex().await {
                 Some(r) => {
                     println!(
@@ -749,7 +761,11 @@ async fn main() -> Result<()> {
             let store = mnemos::Mnemos::open(config.mnemos.clone()).await?;
             match op {
                 BrainOp::Note { op } => match op {
-                    NoteOp::Add { title, content, tags } => {
+                    NoteOp::Add {
+                        title,
+                        content,
+                        tags,
+                    } => {
                         let note = store.brain().create_note(&title, &content, tags).await?;
                         println!("{}", note.id);
                         println!("title: {}", note.title);
@@ -760,7 +776,7 @@ async fn main() -> Result<()> {
                     NoteOp::List { query } => {
                         let notes = match query {
                             Some(q) => store.brain().search_notes(&q, 50).await?,
-                            None    => store.brain().all_notes().await?,
+                            None => store.brain().all_notes().await?,
                         };
                         if notes.is_empty() {
                             println!("(no notes)");
@@ -775,24 +791,31 @@ async fn main() -> Result<()> {
                             }
                         }
                     }
-                    NoteOp::Show { id } => {
-                        match store.brain().get_note(&id).await? {
-                            Some(n) => {
-                                println!("id:      {}", n.id);
-                                println!("title:   {}", n.title);
-                                if !n.tags.is_empty() {
-                                    println!("tags:    {}", n.tags.join(", "));
-                                }
-                                println!("created: {}", n.created_at);
-                                println!("updated: {}", n.updated_at);
-                                println!();
-                                println!("{}", n.content);
+                    NoteOp::Show { id } => match store.brain().get_note(&id).await? {
+                        Some(n) => {
+                            println!("id:      {}", n.id);
+                            println!("title:   {}", n.title);
+                            if !n.tags.is_empty() {
+                                println!("tags:    {}", n.tags.join(", "));
                             }
-                            None => anyhow::bail!("note not found: {id}"),
+                            println!("created: {}", n.created_at);
+                            println!("updated: {}", n.updated_at);
+                            println!();
+                            println!("{}", n.content);
                         }
-                    }
-                    NoteOp::Update { id, title, content, tags } => {
-                        match store.brain().update_note(&id, title.as_deref(), content.as_deref(), tags).await? {
+                        None => anyhow::bail!("note not found: {id}"),
+                    },
+                    NoteOp::Update {
+                        id,
+                        title,
+                        content,
+                        tags,
+                    } => {
+                        match store
+                            .brain()
+                            .update_note(&id, title.as_deref(), content.as_deref(), tags)
+                            .await?
+                        {
                             Some(n) => {
                                 println!("updated {}", n.id);
                                 println!("title: {}", n.title);
@@ -806,8 +829,15 @@ async fn main() -> Result<()> {
                     }
                 },
                 BrainOp::Task { op } => match op {
-                    TaskOp::Add { title, priority, note } => {
-                        let task = store.brain().create_task(&title, priority, note.as_deref(), None).await?;
+                    TaskOp::Add {
+                        title,
+                        priority,
+                        note,
+                    } => {
+                        let task = store
+                            .brain()
+                            .create_task(&title, priority, note.as_deref(), None)
+                            .await?;
                         println!("{}", task.id);
                         println!("title:    {}", task.title);
                         println!("priority: {}", task.priority);
@@ -824,15 +854,30 @@ async fn main() -> Result<()> {
                         }
                     }
                     TaskOp::Done { id } => {
-                        match store.brain().update_task(&id, None, Some("done"), None).await? {
+                        match store
+                            .brain()
+                            .update_task(&id, None, Some("done"), None)
+                            .await?
+                        {
                             Some(_) => println!("marked done: {id}"),
-                            None    => anyhow::bail!("task not found: {id}"),
+                            None => anyhow::bail!("task not found: {id}"),
                         }
                     }
-                    TaskOp::Update { id, status, title, priority } => {
-                        match store.brain().update_task(&id, title.as_deref(), status.as_deref(), priority).await? {
-                            Some(t) => println!("{}\t[{}]\tp{}\t{}", t.id, t.status, t.priority, t.title),
-                            None    => anyhow::bail!("task not found: {id}"),
+                    TaskOp::Update {
+                        id,
+                        status,
+                        title,
+                        priority,
+                    } => {
+                        match store
+                            .brain()
+                            .update_task(&id, title.as_deref(), status.as_deref(), priority)
+                            .await?
+                        {
+                            Some(t) => {
+                                println!("{}\t[{}]\tp{}\t{}", t.id, t.status, t.priority, t.title)
+                            }
+                            None => anyhow::bail!("task not found: {id}"),
                         }
                     }
                     TaskOp::Delete { id } => {
@@ -1002,7 +1047,11 @@ async fn doctor(config: &AppConfig) -> Result<()> {
         .or_else(|| config.mnemos.encryption_key.clone());
     println!(
         "encryption:    {}",
-        if enc_key.is_some() { "enabled (XChaCha20-Poly1305)" } else { "disabled" }
+        if enc_key.is_some() {
+            "enabled (XChaCha20-Poly1305)"
+        } else {
+            "disabled"
+        }
     );
 
     // DB open + counts + stale vector check
@@ -1015,9 +1064,16 @@ async fn doctor(config: &AppConfig) -> Result<()> {
     match mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await {
         Ok(store) => {
             let facts = store.warm().all().await.map(|v| v.len()).unwrap_or(0);
-            let core = store.cold().list_core(None).await.map(|v| v.len()).unwrap_or(0);
+            let core = store
+                .cold()
+                .list_core(None)
+                .await
+                .map(|v| v.len())
+                .unwrap_or(0);
             let sessions = store.sessions().list().await.map(|v| v.len()).unwrap_or(0);
-            println!("DB:            ok ({sessions} sessions, {facts} facts, {core} core memories)");
+            println!(
+                "DB:            ok ({sessions} sessions, {facts} facts, {core} core memories)"
+            );
 
             // Warn if vec_items contain vectors from a different model
             match store.stale_vector_models().await {
@@ -1063,7 +1119,14 @@ async fn doctor(config: &AppConfig) -> Result<()> {
             .output()
             .map(|o| o.stdout.starts_with(b"active"))
             .unwrap_or(false);
-        println!("systemd svc:   {}", if active { "active ✓" } else { "inactive (run: systemctl --user start mnemos)" });
+        println!(
+            "systemd svc:   {}",
+            if active {
+                "active ✓"
+            } else {
+                "inactive (run: systemctl --user start mnemos)"
+            }
+        );
     }
     #[cfg(target_os = "macos")]
     {
@@ -1072,7 +1135,14 @@ async fn doctor(config: &AppConfig) -> Result<()> {
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false);
-        println!("launchd agent: {}", if active { "loaded ✓" } else { "not loaded (run: launchctl load ~/Library/LaunchAgents/ai.digammastudio.mnemos.plist)" });
+        println!(
+            "launchd agent: {}",
+            if active {
+                "loaded ✓"
+            } else {
+                "not loaded (run: launchctl load ~/Library/LaunchAgents/ai.digammastudio.mnemos.plist)"
+            }
+        );
     }
 
     Ok(())
@@ -1181,7 +1251,12 @@ async fn stream_to_stdout(app: &App, session: &str, prompt: &str) -> Result<()> 
             AgentStreamEvent::ToolCallStart { server, tool, .. } => {
                 eprintln!("\n  [tool {server}::{tool}…]");
             }
-            AgentStreamEvent::ToolCallEnd { server, tool, is_error, .. } => {
+            AgentStreamEvent::ToolCallEnd {
+                server,
+                tool,
+                is_error,
+                ..
+            } => {
                 if is_error {
                     eprintln!("  [tool {server}::{tool} error]");
                 } else {

@@ -18,7 +18,11 @@ use tokio::sync::{oneshot, Mutex};
 
 #[async_trait]
 pub trait Transport: Send + Sync {
-    async fn request(&self, method: &str, params: Option<serde_json::Value>) -> Result<JsonRpcResponse>;
+    async fn request(
+        &self,
+        method: &str,
+        params: Option<serde_json::Value>,
+    ) -> Result<JsonRpcResponse>;
     async fn notify(&self, method: &str, params: Option<serde_json::Value>) -> Result<()>;
 }
 
@@ -31,7 +35,11 @@ pub struct StdioTransport {
 }
 
 impl StdioTransport {
-    pub async fn spawn(command: &str, args: &[String], env: HashMap<String, String>) -> Result<Self> {
+    pub async fn spawn(
+        command: &str,
+        args: &[String],
+        env: HashMap<String, String>,
+    ) -> Result<Self> {
         let mut cmd = Command::new(command);
         cmd.args(args)
             .stdin(Stdio::piped())
@@ -42,9 +50,18 @@ impl StdioTransport {
             cmd.env(k, v);
         }
         let mut child = cmd.spawn()?;
-        let stdin = child.stdin.take().ok_or_else(|| Error::Other("no stdin".into()))?;
-        let stdout = child.stdout.take().ok_or_else(|| Error::Other("no stdout".into()))?;
-        let stderr = child.stderr.take().ok_or_else(|| Error::Other("no stderr".into()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| Error::Other("no stdin".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| Error::Other("no stdout".into()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| Error::Other("no stderr".into()))?;
 
         let pending: Arc<Mutex<HashMap<String, oneshot::Sender<JsonRpcResponse>>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -86,7 +103,11 @@ impl StdioTransport {
 
 #[async_trait]
 impl Transport for StdioTransport {
-    async fn request(&self, method: &str, params: Option<serde_json::Value>) -> Result<JsonRpcResponse> {
+    async fn request(
+        &self,
+        method: &str,
+        params: Option<serde_json::Value>,
+    ) -> Result<JsonRpcResponse> {
         let mut id_guard = self.next_id.lock().await;
         let id_num = *id_guard;
         *id_guard += 1;
@@ -108,7 +129,10 @@ impl Transport for StdioTransport {
             .map_err(|_| Error::Timeout)?
             .map_err(|_| Error::TransportClosed)?;
         if let Some(e) = resp.error {
-            return Err(Error::Rpc { code: e.code, message: e.message });
+            return Err(Error::Rpc {
+                code: e.code,
+                message: e.message,
+            });
         }
         Ok(resp)
     }
@@ -156,7 +180,11 @@ impl HttpTransport {
 
 #[async_trait]
 impl Transport for HttpTransport {
-    async fn request(&self, method: &str, params: Option<serde_json::Value>) -> Result<JsonRpcResponse> {
+    async fn request(
+        &self,
+        method: &str,
+        params: Option<serde_json::Value>,
+    ) -> Result<JsonRpcResponse> {
         let mut id_guard = self.next_id.lock().await;
         let id_num = *id_guard;
         *id_guard += 1;
@@ -181,9 +209,15 @@ impl Transport for HttpTransport {
             let t = res.text().await.unwrap_or_default();
             return Err(Error::Other(format!("http {s}: {t}")));
         }
-        let resp: JsonRpcResponse = res.json().await.map_err(|e| Error::Other(format!("json: {e}")))?;
+        let resp: JsonRpcResponse = res
+            .json()
+            .await
+            .map_err(|e| Error::Other(format!("json: {e}")))?;
         if let Some(e) = resp.error {
-            return Err(Error::Rpc { code: e.code, message: e.message });
+            return Err(Error::Rpc {
+                code: e.code,
+                message: e.message,
+            });
         }
         Ok(resp)
     }
@@ -293,7 +327,11 @@ impl SseTransport {
 
 #[async_trait]
 impl Transport for SseTransport {
-    async fn request(&self, method: &str, params: Option<serde_json::Value>) -> Result<JsonRpcResponse> {
+    async fn request(
+        &self,
+        method: &str,
+        params: Option<serde_json::Value>,
+    ) -> Result<JsonRpcResponse> {
         let mut id_guard = self.next_id.lock().await;
         let id_num = *id_guard;
         *id_guard += 1;
@@ -325,7 +363,10 @@ impl Transport for SseTransport {
         if let Ok(resp) = res.json::<JsonRpcResponse>().await {
             self.pending.lock().await.remove(&id.to_string());
             if let Some(e) = resp.error {
-                return Err(Error::Rpc { code: e.code, message: e.message });
+                return Err(Error::Rpc {
+                    code: e.code,
+                    message: e.message,
+                });
             }
             return Ok(resp);
         }
@@ -336,7 +377,10 @@ impl Transport for SseTransport {
             .map_err(|_| Error::Timeout)?
             .map_err(|_| Error::TransportClosed)?;
         if let Some(e) = resp.error {
-            return Err(Error::Rpc { code: e.code, message: e.message });
+            return Err(Error::Rpc {
+                code: e.code,
+                message: e.message,
+            });
         }
         Ok(resp)
     }

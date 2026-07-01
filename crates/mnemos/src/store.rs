@@ -37,33 +37,42 @@ async fn apply_provenance_migration(pool: &SqlitePool) -> Result<()> {
     // ── facts: add missing provenance columns ────────────────────────────────
     if !facts_cols.contains("source_session") {
         sqlx::query("ALTER TABLE facts ADD COLUMN source_session TEXT")
-            .execute(pool).await?;
+            .execute(pool)
+            .await?;
     }
     if !facts_cols.contains("source_agent") {
         sqlx::query("ALTER TABLE facts ADD COLUMN source_agent TEXT NOT NULL DEFAULT 'unknown'")
-            .execute(pool).await?;
+            .execute(pool)
+            .await?;
     }
     if !facts_cols.contains("trust_level") {
         sqlx::query("ALTER TABLE facts ADD COLUMN trust_level REAL NOT NULL DEFAULT 1.0")
-            .execute(pool).await?;
+            .execute(pool)
+            .await?;
     }
 
     // ── core_memories: add missing provenance + hash columns ─────────────────
     if !core_cols.contains("source_session") {
         sqlx::query("ALTER TABLE core_memories ADD COLUMN source_session TEXT")
-            .execute(pool).await?;
+            .execute(pool)
+            .await?;
     }
     if !core_cols.contains("source_agent") {
-        sqlx::query("ALTER TABLE core_memories ADD COLUMN source_agent TEXT NOT NULL DEFAULT 'unknown'")
-            .execute(pool).await?;
+        sqlx::query(
+            "ALTER TABLE core_memories ADD COLUMN source_agent TEXT NOT NULL DEFAULT 'unknown'",
+        )
+        .execute(pool)
+        .await?;
     }
     if !core_cols.contains("trust_level") {
         sqlx::query("ALTER TABLE core_memories ADD COLUMN trust_level REAL NOT NULL DEFAULT 1.0")
-            .execute(pool).await?;
+            .execute(pool)
+            .await?;
     }
     if !core_cols.contains("content_hash") {
         sqlx::query("ALTER TABLE core_memories ADD COLUMN content_hash TEXT")
-            .execute(pool).await?;
+            .execute(pool)
+            .await?;
     }
 
     // ── dedup facts before creating UNIQUE(subject, predicate) ───────────────
@@ -94,9 +103,14 @@ async fn apply_provenance_migration(pool: &SqlitePool) -> Result<()> {
     Ok(())
 }
 
-async fn existing_columns(pool: &SqlitePool, table: &str) -> Result<std::collections::HashSet<String>> {
+async fn existing_columns(
+    pool: &SqlitePool,
+    table: &str,
+) -> Result<std::collections::HashSet<String>> {
     #[derive(sqlx::FromRow)]
-    struct ColInfo { name: String }
+    struct ColInfo {
+        name: String,
+    }
     let rows = sqlx::query_as::<_, ColInfo>(&format!("PRAGMA table_info({table})"))
         .fetch_all(pool)
         .await?;
@@ -156,7 +170,10 @@ impl Mnemos {
         embedder: Option<Arc<dyn Embedder>>,
     ) -> Result<Self> {
         tokio::fs::create_dir_all(&config.data_dir).await?;
-        let sqlite_url = format!("sqlite://{}?mode=rwc", config.sqlite_path().to_string_lossy());
+        let sqlite_url = format!(
+            "sqlite://{}?mode=rwc",
+            config.sqlite_path().to_string_lossy()
+        );
         let opts = SqliteConnectOptions::from_str(&sqlite_url)?
             .create_if_missing(true)
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
@@ -175,9 +192,7 @@ impl Mnemos {
         let cipher_key = std::env::var("MNEMOS_KEY")
             .ok()
             .or_else(|| config.encryption_key.clone());
-        let cipher = cipher_key
-            .map(|k| Cipher::from_hex(&k))
-            .transpose()?;
+        let cipher = cipher_key.map(|k| Cipher::from_hex(&k)).transpose()?;
 
         if cipher.is_some() {
             tracing::info!("mnemos: field encryption enabled (XChaCha20-Poly1305)");
@@ -240,12 +255,17 @@ impl Mnemos {
 
     /// Apply exponential confidence decay to all warm facts using the config thresholds.
     /// Pass `dry_run = true` to preview without writing.
-    pub async fn decay_facts(&self, dry_run: bool) -> crate::error::Result<crate::warm::DecayReport> {
-        self.warm.decay(
-            self.config.decay_half_life_days,
-            self.config.decay_min_confidence,
-            dry_run,
-        ).await
+    pub async fn decay_facts(
+        &self,
+        dry_run: bool,
+    ) -> crate::error::Result<crate::warm::DecayReport> {
+        self.warm
+            .decay(
+                self.config.decay_half_life_days,
+                self.config.decay_min_confidence,
+                dry_run,
+            )
+            .await
     }
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
@@ -271,7 +291,12 @@ impl Mnemos {
     }
 
     /// Add a Cold core memory + embedding (if available).
-    pub async fn put_core(&self, category: &str, content: &str, importance: f32) -> Result<CoreMemory> {
+    pub async fn put_core(
+        &self,
+        category: &str,
+        content: &str,
+        importance: f32,
+    ) -> Result<CoreMemory> {
         let stored = self.cold.put_core(category, content, importance).await?;
         self.maybe_embed_core(&stored).await;
         Ok(stored)
@@ -286,7 +311,10 @@ impl Mnemos {
         agent: &str,
         trust: f32,
     ) -> Result<CoreMemory> {
-        let stored = self.cold.put_core_with_source(category, content, importance, session, agent, trust).await?;
+        let stored = self
+            .cold
+            .put_core_with_source(category, content, importance, session, agent, trust)
+            .await?;
         self.maybe_embed_core(&stored).await;
         Ok(stored)
     }
@@ -357,12 +385,20 @@ impl Mnemos {
         self.semantic_search(CORE_COLLECTION, query, k).await
     }
 
-    async fn semantic_search(&self, collection: &str, query: &str, k: usize) -> Result<Vec<SemHit>> {
+    async fn semantic_search(
+        &self,
+        collection: &str,
+        query: &str,
+        k: usize,
+    ) -> Result<Vec<SemHit>> {
         let Some(embedder) = self.embedder.as_ref() else {
             return Ok(Vec::new());
         };
         let v = embedder.embed(query).await?;
-        let hits: Vec<SearchHit> = self.vectors.search(collection, &embedder.model_id(), v, k).await?;
+        let hits: Vec<SearchHit> = self
+            .vectors
+            .search(collection, &embedder.model_id(), v, k)
+            .await?;
         Ok(hits
             .into_iter()
             .map(|h| SemHit {
@@ -414,12 +450,18 @@ impl Mnemos {
     pub async fn reindex(&self) -> Option<ReindexReport> {
         let embedder = self.embedder.as_ref()?;
         let model = embedder.model_id();
-        let mut report = ReindexReport { model_id: model.clone(), ..Default::default() };
+        let mut report = ReindexReport {
+            model_id: model.clone(),
+            ..Default::default()
+        };
 
         // Re-embed warm facts
         let facts = match self.warm.all().await {
             Ok(f) => f,
-            Err(e) => { tracing::warn!("reindex: cannot load facts: {e}"); return Some(report); }
+            Err(e) => {
+                tracing::warn!("reindex: cannot load facts: {e}");
+                return Some(report);
+            }
         };
         for fact in &facts {
             let text = format!("{} {} {}", fact.subject, fact.predicate, fact.object);
@@ -431,10 +473,15 @@ impl Mnemos {
             });
             match embedder.embed(&text).await {
                 Ok(v) => {
-                    if let Err(e) = self.vectors.upsert(
-                        FACTS_COLLECTION, &model,
-                        vec![(fact.id.clone(), text, Some(payload.to_string()), v)],
-                    ).await {
+                    if let Err(e) = self
+                        .vectors
+                        .upsert(
+                            FACTS_COLLECTION,
+                            &model,
+                            vec![(fact.id.clone(), text, Some(payload.to_string()), v)],
+                        )
+                        .await
+                    {
                         tracing::warn!("reindex: vector upsert fact {}: {e}", fact.id);
                         report.errors += 1;
                     } else {
@@ -451,7 +498,10 @@ impl Mnemos {
         // Re-embed cold core memories
         let cores = match self.cold.list_core(None).await {
             Ok(c) => c,
-            Err(e) => { tracing::warn!("reindex: cannot load core: {e}"); return Some(report); }
+            Err(e) => {
+                tracing::warn!("reindex: cannot load core: {e}");
+                return Some(report);
+            }
         };
         for core in &cores {
             let text = format!("[{}] {}", core.category, core.content);
@@ -461,10 +511,15 @@ impl Mnemos {
             });
             match embedder.embed(&text).await {
                 Ok(v) => {
-                    if let Err(e) = self.vectors.upsert(
-                        CORE_COLLECTION, &model,
-                        vec![(core.id.clone(), text, Some(payload.to_string()), v)],
-                    ).await {
+                    if let Err(e) = self
+                        .vectors
+                        .upsert(
+                            CORE_COLLECTION,
+                            &model,
+                            vec![(core.id.clone(), text, Some(payload.to_string()), v)],
+                        )
+                        .await
+                    {
                         tracing::warn!("reindex: vector upsert core {}: {e}", core.id);
                         report.errors += 1;
                     } else {
@@ -493,12 +548,11 @@ impl Mnemos {
             Some(m) => m,
             None => return Ok(Vec::new()),
         };
-        let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT DISTINCT model_id FROM vec_items WHERE model_id != ?1"
-        )
-        .bind(&current)
-        .fetch_all(&self.pool)
-        .await?;
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT DISTINCT model_id FROM vec_items WHERE model_id != ?1")
+                .bind(&current)
+                .fetch_all(&self.pool)
+                .await?;
         Ok(rows.into_iter().map(|(m,)| m).collect())
     }
 
@@ -513,7 +567,13 @@ impl Mnemos {
         let (vector_items,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM vec_items")
             .fetch_one(&self.pool)
             .await?;
-        Ok(MnemosStats { facts, core_memories, episodes, brain_notes, vector_items })
+        Ok(MnemosStats {
+            facts,
+            core_memories,
+            episodes,
+            brain_notes,
+            vector_items,
+        })
     }
 
     /// Dump all structured data as a portable JSON snapshot.
@@ -538,7 +598,12 @@ impl Mnemos {
         }
         let mut core_added = 0u64;
         for c in dump.core_memories {
-            if self.cold.put_core(&c.category, &c.content, c.importance).await.is_ok() {
+            if self
+                .cold
+                .put_core(&c.category, &c.content, c.importance)
+                .await
+                .is_ok()
+            {
                 core_added += 1;
             }
         }
@@ -554,7 +619,12 @@ impl Mnemos {
                 edges_added += 1;
             }
         }
-        Ok(ImportReport { facts_added, core_added, notes_added, edges_added })
+        Ok(ImportReport {
+            facts_added,
+            core_added,
+            notes_added,
+            edges_added,
+        })
     }
 
     /// Búsqueda híbrida sobre Warm facts: fusiona ranking semántico (coseno) + keyword (FTS)
@@ -610,9 +680,18 @@ fn rrf_fuse(semantic: Vec<SemHit>, keyword: Vec<(String, String)>, k: usize) -> 
     }
     let mut out: Vec<SemHit> = acc
         .into_iter()
-        .map(|(id, (score, text, payload))| SemHit { id, text, payload, score })
+        .map(|(id, (score, text, payload))| SemHit {
+            id,
+            text,
+            payload,
+            score,
+        })
         .collect();
-    out.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    out.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     out.truncate(k);
     out
 }

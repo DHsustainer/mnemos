@@ -32,7 +32,9 @@ type HmacSha256 = Hmac<Sha256>;
 /// `core_promoted`. Each delivery is spawned as a background tokio task;
 /// the caller does not wait for HTTP responses.
 pub async fn fire_all(webhooks: &[WebhookConfig], report: &ConsolidationReport) {
-    if webhooks.is_empty() { return; }
+    if webhooks.is_empty() {
+        return;
+    }
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))

@@ -60,7 +60,9 @@ impl RegistryClient {
             let mut remote = repo.find_remote("origin")?;
             remote.fetch(&["HEAD"], None, None)?;
             let head = repo.find_reference("FETCH_HEAD")?;
-            let oid = head.target().ok_or_else(|| Error::Other("no fetch head".into()))?;
+            let oid = head
+                .target()
+                .ok_or_else(|| Error::Other("no fetch head".into()))?;
             let commit = repo.find_commit(oid)?;
             repo.reset(commit.as_object(), git2::ResetType::Hard, None)?;
         } else {
@@ -132,8 +134,13 @@ impl RegistryClient {
             return Ok(Vec::new());
         }
         let mut out = Vec::new();
-        for e in walkdir::WalkDir::new(&self.install_dir).into_iter().flatten() {
-            if e.file_type().is_file() && e.file_name().to_string_lossy().to_lowercase() == "skill.md" {
+        for e in walkdir::WalkDir::new(&self.install_dir)
+            .into_iter()
+            .flatten()
+        {
+            if e.file_type().is_file()
+                && e.file_name().to_string_lossy().to_lowercase() == "skill.md"
+            {
                 out.push(e.path().to_path_buf());
             }
         }

@@ -20,7 +20,7 @@ impl Role {
             Role::Tool => "tool",
         }
     }
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse_role(s: &str) -> Option<Self> {
         match s {
             "user" => Some(Self::User),
             "assistant" => Some(Self::Assistant),
@@ -78,7 +78,11 @@ pub struct Fact {
 }
 
 impl Fact {
-    pub fn new(subject: impl Into<String>, predicate: impl Into<String>, object: impl Into<String>) -> Self {
+    pub fn new(
+        subject: impl Into<String>,
+        predicate: impl Into<String>,
+        object: impl Into<String>,
+    ) -> Self {
         let now = Utc::now();
         Self {
             id: Uuid::new_v4().to_string(),
@@ -95,7 +99,12 @@ impl Fact {
         }
     }
 
-    pub fn with_source(mut self, session: impl Into<String>, agent: impl Into<String>, trust: f32) -> Self {
+    pub fn with_source(
+        mut self,
+        session: impl Into<String>,
+        agent: impl Into<String>,
+        trust: f32,
+    ) -> Self {
         self.source_session = Some(session.into());
         self.source_agent = agent.into();
         self.trust_level = trust.clamp(0.0, 1.0);
@@ -103,8 +112,12 @@ impl Fact {
     }
 }
 
-fn default_agent() -> String { "unknown".into() }
-fn default_trust() -> f32 { 1.0 }
+fn default_agent() -> String {
+    "unknown".into()
+}
+fn default_trust() -> f32 {
+    1.0
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoreMemory {

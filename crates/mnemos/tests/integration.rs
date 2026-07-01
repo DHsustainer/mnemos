@@ -1,7 +1,7 @@
 use mnemos::cipher::Cipher;
 use mnemos::consolidator::{Consolidator, HeuristicSynthesizer};
-use mnemos::{Episode, Fact, HashEmbedder, Mnemos, MnemosConfig, MnemosExport, Role};
 use mnemos::embeddings::Embedder;
+use mnemos::{Episode, Fact, HashEmbedder, Mnemos, MnemosConfig, Role};
 use tempfile::TempDir;
 
 async fn fresh() -> (TempDir, Mnemos) {
@@ -71,10 +71,18 @@ async fn warm_keyword_search() {
 #[tokio::test]
 async fn cold_identity_and_core() {
     let (_d, store) = fresh().await;
-    store.cold().set_identity("mnemos", Some("be useful")).await.unwrap();
+    store
+        .cold()
+        .set_identity("mnemos", Some("be useful"))
+        .await
+        .unwrap();
     let got = store.cold().get_identity("mnemos").await.unwrap().unwrap();
     assert_eq!(got.soul.as_deref(), Some("be useful"));
-    let cm = store.cold().put_core("preferences", "uses Rust", 0.9).await.unwrap();
+    let cm = store
+        .cold()
+        .put_core("preferences", "uses Rust", 0.9)
+        .await
+        .unwrap();
     assert_eq!(cm.category, "preferences");
     let all = store.cold().list_core(None).await.unwrap();
     assert!(all.iter().any(|c| c.content == "uses Rust"));
@@ -163,21 +171,40 @@ async fn semantic_search_roundtrip_with_embedder() {
 
     assert!(store.semantic_search_available());
 
-    store.upsert_fact(Fact::new("user", "prefiere", "Rust")).await.unwrap();
-    store.upsert_fact(Fact::new("project", "es", "Mnemos")).await.unwrap();
-    store.put_core("preferences", "usa Linux", 0.9).await.unwrap();
+    store
+        .upsert_fact(Fact::new("user", "prefiere", "Rust"))
+        .await
+        .unwrap();
+    store
+        .upsert_fact(Fact::new("project", "es", "Mnemos"))
+        .await
+        .unwrap();
+    store
+        .put_core("preferences", "usa Linux", 0.9)
+        .await
+        .unwrap();
 
     // Buscar el texto exacto de un fact embebido: debe volver como mejor hit.
-    let hits = store.semantic_search_facts("user prefiere Rust", 5).await.unwrap();
+    let hits = store
+        .semantic_search_facts("user prefiere Rust", 5)
+        .await
+        .unwrap();
     assert!(!hits.is_empty(), "la búsqueda semántica no devolvió nada");
     assert!(
         hits[0].text.contains("Rust"),
         "el mejor hit debería ser el fact de Rust, fue: {:?}",
         hits[0].text
     );
-    assert!(hits[0].score > 0.99, "coseno de coincidencia exacta debería ~1.0, fue {}", hits[0].score);
+    assert!(
+        hits[0].score > 0.99,
+        "coseno de coincidencia exacta debería ~1.0, fue {}",
+        hits[0].score
+    );
 
-    let core_hits = store.semantic_search_core("[preferences] usa Linux", 5).await.unwrap();
+    let core_hits = store
+        .semantic_search_core("[preferences] usa Linux", 5)
+        .await
+        .unwrap();
     assert!(core_hits.iter().any(|h| h.text.contains("Linux")));
 }
 
@@ -193,13 +220,27 @@ async fn hybrid_search_fuses_and_ranks() {
         ..Default::default()
     };
     let embedder: Arc<dyn Embedder> = Arc::new(HashEmbedder::new(64));
-    let store = Mnemos::open_with_embedder(cfg, Some(embedder)).await.unwrap();
+    let store = Mnemos::open_with_embedder(cfg, Some(embedder))
+        .await
+        .unwrap();
 
-    store.upsert_fact(Fact::new("user", "prefiere", "Rust")).await.unwrap();
-    store.upsert_fact(Fact::new("project", "usa", "SQLite")).await.unwrap();
-    store.upsert_fact(Fact::new("clima", "es", "soleado")).await.unwrap();
+    store
+        .upsert_fact(Fact::new("user", "prefiere", "Rust"))
+        .await
+        .unwrap();
+    store
+        .upsert_fact(Fact::new("project", "usa", "SQLite"))
+        .await
+        .unwrap();
+    store
+        .upsert_fact(Fact::new("clima", "es", "soleado"))
+        .await
+        .unwrap();
 
-    let hits = store.hybrid_search_facts("user prefiere Rust", 5).await.unwrap();
+    let hits = store
+        .hybrid_search_facts("user prefiere Rust", 5)
+        .await
+        .unwrap();
     assert!(!hits.is_empty(), "híbrido no devolvió nada");
     assert!(
         hits[0].text.contains("Rust"),
@@ -224,11 +265,23 @@ async fn hash_embedder_is_deterministic_and_normalized() {
 async fn brain_notes_crud() {
     let (_d, store) = fresh().await;
 
-    let note = store.brain().create_note("Rust async", "tokio runtime y futures", vec!["rust".into(), "async".into()]).await.unwrap();
+    let note = store
+        .brain()
+        .create_note(
+            "Rust async",
+            "tokio runtime y futures",
+            vec!["rust".into(), "async".into()],
+        )
+        .await
+        .unwrap();
     assert_eq!(note.title, "Rust async");
     assert!(note.tags.contains(&"rust".to_string()));
 
-    let updated = store.brain().update_note(&note.id, Some("Rust async runtime"), None, None).await.unwrap();
+    let updated = store
+        .brain()
+        .update_note(&note.id, Some("Rust async runtime"), None, None)
+        .await
+        .unwrap();
     assert!(updated.is_some());
     assert_eq!(updated.unwrap().title, "Rust async runtime");
 
@@ -241,9 +294,21 @@ async fn brain_notes_crud() {
 async fn brain_graph_connections() {
     let (_d, store) = fresh().await;
 
-    let a = store.brain().create_note("Mnemos", "motor de memoria", vec![]).await.unwrap();
-    let b = store.brain().create_note("SQLite", "base de datos embebida", vec![]).await.unwrap();
-    let c = store.brain().create_note("fastembed", "embeddings locales", vec![]).await.unwrap();
+    let a = store
+        .brain()
+        .create_note("Mnemos", "motor de memoria", vec![])
+        .await
+        .unwrap();
+    let b = store
+        .brain()
+        .create_note("SQLite", "base de datos embebida", vec![])
+        .await
+        .unwrap();
+    let c = store
+        .brain()
+        .create_note("fastembed", "embeddings locales", vec![])
+        .await
+        .unwrap();
 
     store.brain().connect(&a.id, &b.id, "uses").await.unwrap();
     store.brain().connect(&a.id, &c.id, "uses").await.unwrap();
@@ -260,10 +325,18 @@ async fn brain_graph_connections() {
 async fn brain_tasks_lifecycle() {
     let (_d, store) = fresh().await;
 
-    let task = store.brain().create_task("Implement RRF", 2, None, None).await.unwrap();
+    let task = store
+        .brain()
+        .create_task("Implement RRF", 2, None, None)
+        .await
+        .unwrap();
     assert_eq!(task.status, "pending");
 
-    let updated = store.brain().update_task(&task.id, None, Some("in_progress"), None).await.unwrap();
+    let updated = store
+        .brain()
+        .update_task(&task.id, None, Some("in_progress"), None)
+        .await
+        .unwrap();
     assert_eq!(updated.unwrap().status, "in_progress");
 
     let pending = store.brain().list_tasks(Some("in_progress")).await.unwrap();
@@ -274,9 +347,21 @@ async fn brain_tasks_lifecycle() {
 async fn stats_and_export_import() {
     let (_d, store) = fresh().await;
 
-    store.warm().upsert(Fact::new("user", "prefiere", "Rust")).await.unwrap();
-    store.cold().put_core("preferences", "usa Linux", 0.9).await.unwrap();
-    store.brain().create_note("Nota 1", "contenido", vec![]).await.unwrap();
+    store
+        .warm()
+        .upsert(Fact::new("user", "prefiere", "Rust"))
+        .await
+        .unwrap();
+    store
+        .cold()
+        .put_core("preferences", "usa Linux", 0.9)
+        .await
+        .unwrap();
+    store
+        .brain()
+        .create_note("Nota 1", "contenido", vec![])
+        .await
+        .unwrap();
 
     let stats = store.stats().await.unwrap();
     assert_eq!(stats.facts, 1);
@@ -312,7 +397,10 @@ fn cipher_roundtrip() {
 
     let plain = "El usuario prefiere Rust sobre Python";
     let enc = cipher.encrypt(plain);
-    assert!(enc.starts_with("enc:"), "encrypted value must carry 'enc:' prefix");
+    assert!(
+        enc.starts_with("enc:"),
+        "encrypted value must carry 'enc:' prefix"
+    );
     assert_ne!(enc, plain, "ciphertext should differ from plaintext");
 
     let dec = cipher.decrypt(&enc).expect("decrypt");
@@ -339,7 +427,10 @@ fn cipher_wrong_key_fails() {
     let cipher_b = Cipher::from_hex(&key_b).unwrap();
 
     let enc = cipher_a.encrypt("secret data");
-    assert!(cipher_b.decrypt(&enc).is_err(), "decryption with wrong key should fail");
+    assert!(
+        cipher_b.decrypt(&enc).is_err(),
+        "decryption with wrong key should fail"
+    );
 }
 
 async fn fresh_encrypted() -> (TempDir, Mnemos) {
@@ -369,18 +460,26 @@ async fn encrypted_store_fact_roundtrip() {
     assert_eq!(stored.object, "Rust — el lenguaje de sistemas");
 
     // Raw SQLite value should be encrypted (starts with "enc:")
-    let raw: (String,) = sqlx::query_as("SELECT object FROM facts WHERE subject='user' AND predicate='likes'")
-        .fetch_one(store.pool())
-        .await
-        .unwrap();
-    assert!(raw.0.starts_with("enc:"), "raw DB value should be encrypted, got: {}", &raw.0[..raw.0.len().min(30)]);
+    let raw: (String,) =
+        sqlx::query_as("SELECT object FROM facts WHERE subject='user' AND predicate='likes'")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert!(
+        raw.0.starts_with("enc:"),
+        "raw DB value should be encrypted, got: {}",
+        &raw.0[..raw.0.len().min(30)]
+    );
 }
 
 #[tokio::test]
 async fn encrypted_store_core_memory_roundtrip() {
     let (_d, store) = fresh_encrypted().await;
 
-    store.put_core("identity", "Me llamo Daniel, vivo en Colombia", 0.9).await.unwrap();
+    store
+        .put_core("identity", "Me llamo Daniel, vivo en Colombia", 0.9)
+        .await
+        .unwrap();
 
     // Reading back returns plaintext
     let cores = store.cold().list_core(Some("identity")).await.unwrap();
@@ -388,26 +487,37 @@ async fn encrypted_store_core_memory_roundtrip() {
     assert_eq!(cores[0].content, "Me llamo Daniel, vivo en Colombia");
 
     // Raw DB value should be encrypted
-    let raw: (String,) = sqlx::query_as("SELECT content FROM core_memories WHERE category='identity'")
-        .fetch_one(store.pool())
-        .await
-        .unwrap();
-    assert!(raw.0.starts_with("enc:"), "raw DB content should be encrypted");
+    let raw: (String,) =
+        sqlx::query_as("SELECT content FROM core_memories WHERE category='identity'")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert!(
+        raw.0.starts_with("enc:"),
+        "raw DB content should be encrypted"
+    );
 }
 
 #[tokio::test]
 async fn encrypted_store_brain_note_roundtrip() {
     let (_d, store) = fresh_encrypted().await;
 
-    let note = store.brain().create_note(
-        "Arquitectura Mnemos",
-        "Motor de memoria de 3 capas: Hot, Warm, Cold",
-        vec!["mnemos".into()],
-    ).await.unwrap();
+    let note = store
+        .brain()
+        .create_note(
+            "Arquitectura Mnemos",
+            "Motor de memoria de 3 capas: Hot, Warm, Cold",
+            vec!["mnemos".into()],
+        )
+        .await
+        .unwrap();
 
     // get_note returns plaintext
     let fetched = store.brain().get_note(&note.id).await.unwrap().unwrap();
-    assert_eq!(fetched.content, "Motor de memoria de 3 capas: Hot, Warm, Cold");
+    assert_eq!(
+        fetched.content,
+        "Motor de memoria de 3 capas: Hot, Warm, Cold"
+    );
 
     // Raw DB value should be encrypted
     let raw: (String,) = sqlx::query_as("SELECT content FROM brain_notes WHERE id=?1")
@@ -415,15 +525,26 @@ async fn encrypted_store_brain_note_roundtrip() {
         .fetch_one(store.pool())
         .await
         .unwrap();
-    assert!(raw.0.starts_with("enc:"), "raw DB content should be encrypted");
+    assert!(
+        raw.0.starts_with("enc:"),
+        "raw DB content should be encrypted"
+    );
 }
 
 #[tokio::test]
 async fn encrypted_store_keyword_search_works() {
     let (_d, store) = fresh_encrypted().await;
 
-    store.warm().upsert(Fact::new("user", "usa", "SQLite como base de datos")).await.unwrap();
-    store.warm().upsert(Fact::new("user", "prefiere", "Rust sobre Python")).await.unwrap();
+    store
+        .warm()
+        .upsert(Fact::new("user", "usa", "SQLite como base de datos"))
+        .await
+        .unwrap();
+    store
+        .warm()
+        .upsert(Fact::new("user", "prefiere", "Rust sobre Python"))
+        .await
+        .unwrap();
 
     // Keyword search works through in-memory decryption
     let results = store
@@ -432,7 +553,8 @@ async fn encrypted_store_keyword_search_works() {
         .unwrap();
     assert!(
         results.iter().any(|h| h.text.contains("SQLite")),
-        "SQLite fact should be found via keyword search: {:?}", results
+        "SQLite fact should be found via keyword search: {:?}",
+        results
     );
 }
 
@@ -484,7 +606,11 @@ async fn decay_reduces_stale_facts() {
 
     let after = store.warm().by_subject("alice").await.unwrap();
     // 0.9 * 0.5^(60/30) = 0.9 * 0.25 = 0.225
-    assert!((after[0].confidence - 0.225).abs() < 0.01, "confidence={}", after[0].confidence);
+    assert!(
+        (after[0].confidence - 0.225).abs() < 0.01,
+        "confidence={}",
+        after[0].confidence
+    );
 }
 
 #[tokio::test]

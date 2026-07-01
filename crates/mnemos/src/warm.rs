@@ -151,7 +151,7 @@ impl WarmStore {
             })
             .filter(|(h, _)| *h > 0)
             .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0));
+        scored.sort_by_key(|b| std::cmp::Reverse(b.0));
         Ok(scored
             .into_iter()
             .take(limit.max(1) as usize)
@@ -197,11 +197,9 @@ impl WarmStore {
             return Ok(DecayReport::default());
         }
 
-        let rows = sqlx::query_as::<_, DecayRow>(
-            "SELECT id, confidence, updated_at FROM facts",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let rows = sqlx::query_as::<_, DecayRow>("SELECT id, confidence, updated_at FROM facts")
+            .fetch_all(&self.pool)
+            .await?;
 
         let now = chrono::Utc::now();
         let mut report = DecayReport::default();
@@ -225,13 +223,11 @@ impl WarmStore {
             } else if new_conf < row.confidence - 0.001 {
                 // Only write when the change is meaningful (> 0.1% drop)
                 if !dry_run {
-                    sqlx::query(
-                        "UPDATE facts SET confidence = ?1 WHERE id = ?2",
-                    )
-                    .bind(new_conf)
-                    .bind(&row.id)
-                    .execute(&self.pool)
-                    .await?;
+                    sqlx::query("UPDATE facts SET confidence = ?1 WHERE id = ?2")
+                        .bind(new_conf)
+                        .bind(&row.id)
+                        .execute(&self.pool)
+                        .await?;
                 }
                 report.facts_decayed += 1;
             }

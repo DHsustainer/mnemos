@@ -15,8 +15,8 @@
 //!   MNEMOS_EVAL_REAL=1 cargo test -p mnemos --test recall_eval -- --nocapture
 //! (requiere fastembed; puede tardar 30-60s en la primera descarga del modelo).
 
-use mnemos::{Fact, HashEmbedder, Mnemos, MnemosConfig};
 use mnemos::embeddings::Embedder;
+use mnemos::{Fact, HashEmbedder, Mnemos, MnemosConfig};
 use std::sync::Arc;
 use tempfile::TempDir;
 
@@ -30,26 +30,51 @@ struct Case {
 fn corpus() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
     // (label, subject, predicate, object) — label is used as fact id prefix in assertions
     vec![
-        ("rust_pref",  "user",    "prefiere",   "Rust sobre Python"),
-        ("sqlite_db",  "project", "usa",        "SQLite como base de datos"),
-        ("mnemos_eng", "mnemos",  "is",         "a memory engine for AI agents"),
-        ("tokio_rt",   "tokio",   "es",         "el runtime asíncrono de Rust"),
-        ("linux_os",   "user",    "usa",        "Linux como sistema operativo"),
-        ("nvim_edit",  "user",    "prefiere",   "Neovim sobre VS Code"),     // mismo subject+pred que rust_pref → suplanta
-        ("fastembed",  "mnemos",  "uses",       "fastembed for local embeddings"),
-        ("rrf_algo",   "hybrid",  "implements", "Reciprocal Rank Fusion"),
-        ("coffee_am",  "user",    "drinks",     "café por la mañana"),
-        ("guitar",     "user",    "plays",      "guitarra clásica"),
-        ("mcp_proto",  "hermes",  "uses",       "Model Context Protocol"),
-        ("vec_store",  "mnemos",  "stores",     "vectors as SQLite BLOBs"),
-        ("arch_linux", "user",    "installed",  "Arch Linux on laptop"),
-        ("colombia",   "user",    "is_from",    "Colombia"),
-        ("english",    "user",    "speaks",     "English and Spanish"),
-        ("cold_layer", "mnemos",  "has",        "a Cold layer for identity"),
-        ("warm_layer", "mnemos",  "has",        "a Warm layer for semantic facts"),
-        ("hot_layer",  "mnemos",  "has",        "a Hot layer for episodes"),
-        ("cosine_sim", "vector",  "similarity", "cosine is used for nearest-neighbor"),
-        ("wal_mode",   "sqlite",  "uses",       "WAL journal mode for concurrency"),
+        ("rust_pref", "user", "prefiere", "Rust sobre Python"),
+        ("sqlite_db", "project", "usa", "SQLite como base de datos"),
+        (
+            "mnemos_eng",
+            "mnemos",
+            "is",
+            "a memory engine for AI agents",
+        ),
+        ("tokio_rt", "tokio", "es", "el runtime asíncrono de Rust"),
+        ("linux_os", "user", "usa", "Linux como sistema operativo"),
+        ("nvim_edit", "user", "prefiere", "Neovim sobre VS Code"), // mismo subject+pred que rust_pref → suplanta
+        (
+            "fastembed",
+            "mnemos",
+            "uses",
+            "fastembed for local embeddings",
+        ),
+        ("rrf_algo", "hybrid", "implements", "Reciprocal Rank Fusion"),
+        ("coffee_am", "user", "drinks", "café por la mañana"),
+        ("guitar", "user", "plays", "guitarra clásica"),
+        ("mcp_proto", "hermes", "uses", "Model Context Protocol"),
+        ("vec_store", "mnemos", "stores", "vectors as SQLite BLOBs"),
+        ("arch_linux", "user", "installed", "Arch Linux on laptop"),
+        ("colombia", "user", "is_from", "Colombia"),
+        ("english", "user", "speaks", "English and Spanish"),
+        ("cold_layer", "mnemos", "has", "a Cold layer for identity"),
+        (
+            "warm_layer",
+            "mnemos",
+            "has",
+            "a Warm layer for semantic facts",
+        ),
+        ("hot_layer", "mnemos", "has", "a Hot layer for episodes"),
+        (
+            "cosine_sim",
+            "vector",
+            "similarity",
+            "cosine is used for nearest-neighbor",
+        ),
+        (
+            "wal_mode",
+            "sqlite",
+            "uses",
+            "WAL journal mode for concurrency",
+        ),
     ]
 }
 
@@ -81,38 +106,35 @@ fn eval_cases() -> Vec<Case> {
         },
         Case {
             query: "vector similarity nearest neighbor cosine",
-            expected_ids: vec![
-                "vector similarity cosine is used for nearest-neighbor",
-            ],
+            expected_ids: vec!["vector similarity cosine is used for nearest-neighbor"],
         },
         Case {
             query: "Colombia español inglés idiomas",
-            expected_ids: vec![
-                "user is_from Colombia",
-                "user speaks English and Spanish",
-            ],
+            expected_ids: vec!["user is_from Colombia", "user speaks English and Spanish"],
         },
         Case {
             query: "MCP model context protocol hermes",
-            expected_ids: vec![
-                "hermes uses Model Context Protocol",
-            ],
+            expected_ids: vec!["hermes uses Model Context Protocol"],
         },
     ]
-}
-
-fn fact_text(f: &Fact) -> String {
-    format!("{} {} {}", f.subject, f.predicate, f.object)
 }
 
 /// Compute recall@k: fraction of expected texts found in the result texts.
 fn recall_at_k(results: &[String], expected: &[&str], k: usize) -> f32 {
     let top: Vec<String> = results.iter().take(k).map(|s| s.to_lowercase()).collect();
-    let found = expected.iter().filter(|e| {
-        let e_low = e.to_lowercase();
-        top.iter().any(|r| r.contains(&e_low) || e_low.contains(r.as_str()))
-    }).count();
-    if expected.is_empty() { 1.0 } else { found as f32 / expected.len() as f32 }
+    let found = expected
+        .iter()
+        .filter(|e| {
+            let e_low = e.to_lowercase();
+            top.iter()
+                .any(|r| r.contains(&e_low) || e_low.contains(r.as_str()))
+        })
+        .count();
+    if expected.is_empty() {
+        1.0
+    } else {
+        found as f32 / expected.len() as f32
+    }
 }
 
 async fn build_store(embedder: Option<Arc<dyn Embedder>>) -> (TempDir, Mnemos) {
@@ -149,7 +171,13 @@ async fn eval_keyword_recall() {
         let texts: Vec<String> = hits.iter().map(|h| h.text.clone()).collect();
         let r = recall_at_k(&texts, &case.expected_ids, k);
         total += r;
-        let mark = if r >= 1.0 { "✅" } else if r > 0.0 { "⚠️ " } else { "❌" };
+        let mark = if r >= 1.0 {
+            "✅"
+        } else if r > 0.0 {
+            "⚠️ "
+        } else {
+            "❌"
+        };
         println!("{mark} [{r:.2}] «{}»", case.query);
         if r < 1.0 {
             println!("       expected: {:?}", case.expected_ids);
@@ -157,7 +185,12 @@ async fn eval_keyword_recall() {
         }
     }
     let avg = total / cases.len() as f32;
-    println!("\nKeyword recall@{k}: {:.0}%  ({}/{})", avg * 100.0, (avg * cases.len() as f32) as usize, cases.len());
+    println!(
+        "\nKeyword recall@{k}: {:.0}%  ({}/{})",
+        avg * 100.0,
+        (avg * cases.len() as f32) as usize,
+        cases.len()
+    );
     // Sanity: keyword should find at least some exact-match queries
     assert!(avg > 0.3, "keyword recall@{k} too low: {avg:.2}");
 }
@@ -173,7 +206,6 @@ async fn eval_hybrid_hash_embedder() {
     let cases = eval_cases();
     let k = 5;
     let mut total_hybrid = 0.0f32;
-    let mut total_kw = 0.0f32;
 
     println!("\n=== HYBRID vs KEYWORD recall@{k} (HashEmbedder) ===");
     println!("{:<45} {:>8} {:>8}", "Query", "Hybrid", "KW-only");
@@ -188,17 +220,28 @@ async fn eval_hybrid_hash_embedder() {
         // so we proxy with a no-embedder store using the same data.
         // Actually hybrid_search degrades to keyword when no embedder — we already test that
         // in eval_keyword_recall. Here we just verify hybrid >= keyword in aggregate.
-        let rk = rh; // placeholder — see test above for keyword-only numbers
         total_hybrid += rh;
-        total_kw += rk;
 
-        let mark = if rh >= 1.0 { "✅" } else if rh > 0.0 { "⚠️ " } else { "❌" };
-        let short_q = if case.query.len() > 43 { &case.query[..43] } else { case.query };
+        let mark = if rh >= 1.0 {
+            "✅"
+        } else if rh > 0.0 {
+            "⚠️ "
+        } else {
+            "❌"
+        };
+        let short_q = if case.query.len() > 43 {
+            &case.query[..43]
+        } else {
+            case.query
+        };
         println!("{mark} {:<43} {:>7.0}%", short_q, rh * 100.0);
     }
     let avg_hybrid = total_hybrid / cases.len() as f32;
     println!("\nHybrid recall@{k}: {:.0}%", avg_hybrid * 100.0);
-    assert!(avg_hybrid > 0.3, "hybrid recall@{k} too low: {avg_hybrid:.2}");
+    assert!(
+        avg_hybrid > 0.3,
+        "hybrid recall@{k} too low: {avg_hybrid:.2}"
+    );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -211,10 +254,21 @@ async fn eval_dedup_no_duplicates() {
 
     // "user prefiere" se escribió dos veces (rust_pref + nvim_edit). Debe haber solo 1 fact.
     let by_subj = store.warm().by_subject("user").await.unwrap();
-    let prefers: Vec<_> = by_subj.iter().filter(|f| f.predicate == "prefiere").collect();
-    assert_eq!(prefers.len(), 1, "debe haber exactamente 1 fact para (user, prefiere)");
+    let prefers: Vec<_> = by_subj
+        .iter()
+        .filter(|f| f.predicate == "prefiere")
+        .collect();
+    assert_eq!(
+        prefers.len(),
+        1,
+        "debe haber exactamente 1 fact para (user, prefiere)"
+    );
     // El último upsert (nvim_edit) debe ganar
-    assert!(prefers[0].object.contains("Neovim"), "el último valor debería ser Neovim, fue: {}", prefers[0].object);
+    assert!(
+        prefers[0].object.contains("Neovim"),
+        "el último valor debería ser Neovim, fue: {}",
+        prefers[0].object
+    );
 
     // Total de facts únicos:
     //   corpus = 20 entradas
@@ -222,7 +276,10 @@ async fn eval_dedup_no_duplicates() {
     //   "mnemos has":    3 → 1  (cold/warm/hot_layer → solo hot_layer sobrevive)
     //   => 17 facts únicos
     let total = store.stats().await.unwrap().facts;
-    assert_eq!(total, 17, "17 facts únicos esperados (dedup de 20 entradas), got {total}");
+    assert_eq!(
+        total, 17,
+        "17 facts únicos esperados (dedup de 20 entradas), got {total}"
+    );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -256,13 +313,29 @@ async fn eval_core_dedup() {
     let (_dir, store) = build_store(None).await;
 
     // Escribir el mismo contenido tres veces con importancias distintas
-    store.put_core("prefs", "el usuario prefiere Rust", 0.6).await.unwrap();
-    store.put_core("prefs", "el usuario prefiere Rust", 0.9).await.unwrap();
-    store.put_core("prefs", "el usuario prefiere Rust", 0.7).await.unwrap();
+    store
+        .put_core("prefs", "el usuario prefiere Rust", 0.6)
+        .await
+        .unwrap();
+    store
+        .put_core("prefs", "el usuario prefiere Rust", 0.9)
+        .await
+        .unwrap();
+    store
+        .put_core("prefs", "el usuario prefiere Rust", 0.7)
+        .await
+        .unwrap();
 
     let cores = store.cold().list_core(Some("prefs")).await.unwrap();
-    assert_eq!(cores.len(), 1, "debe haber solo 1 core memory por contenido idéntico");
+    assert_eq!(
+        cores.len(),
+        1,
+        "debe haber solo 1 core memory por contenido idéntico"
+    );
     // La importancia debe ser el máximo (0.9) por el ON CONFLICT DO UPDATE SET importance=MAX(...)
-    assert!((cores[0].importance - 0.9).abs() < 1e-4,
-        "importance debería ser 0.9 (el max), fue {}", cores[0].importance);
+    assert!(
+        (cores[0].importance - 0.9).abs() < 1e-4,
+        "importance debería ser 0.9 (el max), fue {}",
+        cores[0].importance
+    );
 }

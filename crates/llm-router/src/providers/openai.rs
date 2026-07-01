@@ -64,7 +64,8 @@ impl LlmProvider for OpenAiProvider {
         }
         if let Some(tool_calls) = choice.message.tool_calls {
             for tc in tool_calls {
-                let input: Value = serde_json::from_str(&tc.function.arguments).unwrap_or(Value::Null);
+                let input: Value =
+                    serde_json::from_str(&tc.function.arguments).unwrap_or(Value::Null);
                 content.push(ContentBlock::ToolUse {
                     id: tc.id,
                     name: tc.function.name,

@@ -38,13 +38,22 @@ impl ColdStore {
 
     fn decrypt_core(&self, row: CoreRow) -> CoreMemory {
         let content = self.dec(row.content.clone());
-        CoreMemory { content, ..row.into() }
+        CoreMemory {
+            content,
+            ..row.into()
+        }
     }
 
     /// Upsert a core memory. Dedup key is content_hash (deterministic from plaintext):
     /// writing the same text twice updates importance and provenance, not inserts a duplicate.
-    pub async fn put_core(&self, category: &str, content: &str, importance: f32) -> Result<CoreMemory> {
-        self.put_core_with_source(category, content, importance, None, "unknown", 1.0).await
+    pub async fn put_core(
+        &self,
+        category: &str,
+        content: &str,
+        importance: f32,
+    ) -> Result<CoreMemory> {
+        self.put_core_with_source(category, content, importance, None, "unknown", 1.0)
+            .await
     }
 
     pub async fn put_core_with_source(
@@ -229,8 +238,11 @@ impl ColdStore {
             .filter(|(h, _)| *h > 0)
             .collect();
         scored.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then(b.1.importance.partial_cmp(&a.1.importance).unwrap_or(std::cmp::Ordering::Equal))
+            b.0.cmp(&a.0).then(
+                b.1.importance
+                    .partial_cmp(&a.1.importance)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
         });
         Ok(scored
             .into_iter()
@@ -273,7 +285,11 @@ impl ColdStore {
         Ok(row.map(Into::into))
     }
 
-    pub async fn set_user_profile(&self, user_id: &str, profile: serde_json::Value) -> Result<UserProfile> {
+    pub async fn set_user_profile(
+        &self,
+        user_id: &str,
+        profile: serde_json::Value,
+    ) -> Result<UserProfile> {
         let now = Utc::now();
         let id = Uuid::new_v4().to_string();
         let profile_str = serde_json::to_string(&profile)?;
@@ -355,7 +371,13 @@ struct IdentityRow {
 
 impl From<IdentityRow> for Identity {
     fn from(r: IdentityRow) -> Self {
-        Self { id: r.id, name: r.name, soul: r.soul, created_at: r.created_at, updated_at: r.updated_at }
+        Self {
+            id: r.id,
+            name: r.name,
+            soul: r.soul,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        }
     }
 }
 
