@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mnemos installer — curl -fsSL https://danielherrera.pro/install | bash
+# Mnemos installer — curl -fsSL https://mnemos.danielherrera.pro/install | bash
 # Installs the mnemos binary, generates an encryption key, and runs guided first-time setup.
 set -euo pipefail
 

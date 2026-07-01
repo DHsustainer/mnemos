@@ -34,7 +34,7 @@ No es otro RAG ni otro vector store. Es **memoria experiencial**: lo que el agen
 ## Instalación rápida
 
 ```bash
-curl -fsSL https://danielherrera.pro/install | bash
+curl -fsSL https://mnemos.danielherrera.pro/install | bash
 ```
 
 El instalador:

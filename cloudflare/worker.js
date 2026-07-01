@@ -1,5 +1,5 @@
 /**
- * Mnemos install worker — danielherrera.pro
+ * Mnemos install worker — mnemos.danielherrera.pro
  *
  * Routes:
  *   GET /install          → sirve install.sh (mnemos)
@@ -37,7 +37,7 @@ const HOME_HTML = `<!DOCTYPE html>
   <div class="card">
     <h1>Mnemos</h1>
     <p>Motor de memoria persistente para agentes de IA.<br>Un binario · SQLite · MCP · local-first.</p>
-    <div class="cmd">curl -fsSL https://danielherrera.pro/install | bash</div>
+    <div class="cmd">curl -fsSL https://mnemos.danielherrera.pro/install | bash</div>
     <p class="links">
       <a href="https://github.com/DHsustainer/mnemos">GitHub</a> ·
       <a href="https://github.com/DHsustainer/mnemos/releases/latest">Releases</a> ·
