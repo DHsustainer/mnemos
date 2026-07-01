@@ -1,0 +1,9 @@
+name            = "mnemos-install"
+main            = "worker.js"
+compatibility_date = "2024-01-01"
+
+# Dominio personalizado — se configura en el dashboard de Cloudflare
+# tras el primer deploy con: wrangler deploy
+#
+# Dashboard → Workers & Pages → mnemos-install → Settings → Domains & Routes
+# Añade ruta: danielherrera.pro/*
