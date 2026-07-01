@@ -1,15 +1,20 @@
 //! LLM-based fact extractor for Mnemos consolidation.
 //!
 //! Takes expired Hot episodes and uses an LLM to extract semantic facts.
-//! Falls back gracefully to an empty result on parse failures rather than
-//! blocking consolidation.
+//! Long conversations are chunked so no single call exceeds the context budget.
+//! Falls back gracefully to an empty result on parse/LLM failures.
 
 use async_trait::async_trait;
 use llm_router::{ChatRequest, ContentBlock, Message, Router};
 use mnemos::consolidator::Synthesizer;
 use mnemos::{Episode, Fact};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Max characters of conversation text sent per LLM call.
+/// ~6 k chars ≈ ~1.5 k tokens — leaves room for prompt scaffolding and output.
+const MAX_CHARS_PER_CHUNK: usize = 6_000;
 
 pub struct LlmSynthesizer {
     router: Arc<Router>,
@@ -19,6 +24,62 @@ pub struct LlmSynthesizer {
 impl LlmSynthesizer {
     pub fn new(router: Arc<Router>, model: Option<String>) -> Self {
         Self { router, model }
+    }
+
+    /// Call the LLM with a conversation chunk and return parsed ExtractedFacts.
+    async fn call_llm(&self, episodes: &[&Episode]) -> Vec<ExtractedFact> {
+        if episodes.is_empty() {
+            return Vec::new();
+        }
+        let convo: String = episodes
+            .iter()
+            .map(|e| format!("[{}] {}", e.role.as_str(), e.content))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let prompt = format!(
+            "Extract durable facts about the user — preferences, identity, skills, \
+projects, stable context — from this conversation. Language: respond in the language \
+of the facts (preserve original language). Output ONLY valid JSON matching \
+{{\"facts\":[{{\"subject\":\"...\",\"predicate\":\"...\",\"object\":\"...\",\"confidence\":0.0-1.0}}]}}. \
+Skip ephemeral, task-specific, or one-off statements. If nothing durable, return {{\"facts\":[]}}.\n\n\
+Conversation:\n{}",
+            convo
+        );
+        let req = ChatRequest {
+            model: self.model.clone().unwrap_or_default(),
+            messages: vec![Message::user(prompt)],
+            system: Some(
+                "You are a careful information extractor. Output ONLY valid JSON. No prose, no markdown.".into(),
+            ),
+            tools: Vec::new(),
+            tool_choice: None,
+            temperature: Some(0.1),
+            max_tokens: Some(1024),
+            stream: false,
+        };
+        let resp = match self.router.chat(req).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("synthesizer LLM call failed: {e}");
+                return Vec::new();
+            }
+        };
+        let text: String = resp
+            .content
+            .into_iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        match serde_json::from_str::<ExtractedFacts>(strip_code_fences(&text)) {
+            Ok(p) => p.facts,
+            Err(e) => {
+                tracing::warn!("synthesizer JSON parse failed: {e} (text: {:.200})", text);
+                Vec::new()
+            }
+        }
     }
 }
 
@@ -31,9 +92,7 @@ struct ExtractedFact {
     confidence: f32,
 }
 
-fn default_confidence() -> f32 {
-    0.8
-}
+fn default_confidence() -> f32 { 0.8 }
 
 #[derive(Debug, Deserialize)]
 struct ExtractedFacts {
@@ -46,59 +105,43 @@ impl Synthesizer for LlmSynthesizer {
         if episodes.is_empty() {
             return Ok(Vec::new());
         }
-        let convo = episodes
-            .iter()
-            .map(|e| format!("[{}] {}", e.role.as_str(), e.content))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let prompt = format!(
-            "Extract durable facts about the user, their preferences, identity, \
-projects, or stable context from this conversation. Output ONLY a JSON object \
-matching {{\"facts\":[{{\"subject\":\"...\",\"predicate\":\"...\",\"object\":\"...\",\"confidence\":0.0-1.0}}]}}. \
-Skip ephemeral or one-off statements. If nothing notable, return {{\"facts\":[]}}.\n\n\
-Conversation:\n{}",
-            convo
-        );
-        let messages = vec![Message::user(prompt)];
-        let req = ChatRequest {
-            model: self.model.clone().unwrap_or_default(),
-            messages,
-            system: Some(
-                "You are a careful information extractor. Only output valid JSON. No prose.".into(),
-            ),
-            tools: Vec::new(),
-            tool_choice: None,
-            temperature: Some(0.2),
-            max_tokens: Some(1024),
-            stream: false,
-        };
-        let resp = match self.router.chat(req).await {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!("synthesizer LLM call failed: {}", e);
-                return Ok(Vec::new());
+
+        // Split into character-budget chunks so no single LLM call overflows the context.
+        let mut chunks: Vec<Vec<&Episode>> = vec![vec![]];
+        let mut current_chars = 0usize;
+        for ep in episodes {
+            let ep_chars = ep.content.len() + ep.role.as_str().len() + 4;
+            if current_chars + ep_chars > MAX_CHARS_PER_CHUNK && !chunks.last().unwrap().is_empty() {
+                chunks.push(vec![]);
+                current_chars = 0;
             }
-        };
-        let text = resp
-            .content
-            .into_iter()
-            .filter_map(|b| match b {
-                ContentBlock::Text { text } => Some(text),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let cleaned = strip_code_fences(&text);
-        let parsed: ExtractedFacts = match serde_json::from_str(cleaned) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!("synthesizer JSON parse failed: {} (text: {:.200})", e, text);
-                return Ok(Vec::new());
+            chunks.last_mut().unwrap().push(ep);
+            current_chars += ep_chars;
+        }
+
+        // Collect raw facts across all chunks.
+        let mut raw: Vec<ExtractedFact> = Vec::new();
+        for chunk in &chunks {
+            raw.extend(self.call_llm(chunk).await);
+        }
+
+        // Dedup by (subject, predicate) keeping highest confidence — mirrors DB dedup.
+        let mut seen: HashMap<(String, String), usize> = HashMap::new();
+        let mut deduped: Vec<ExtractedFact> = Vec::new();
+        for f in raw {
+            let key = (f.subject.to_lowercase(), f.predicate.to_lowercase());
+            if let Some(&idx) = seen.get(&key) {
+                if f.confidence > deduped[idx].confidence {
+                    deduped[idx] = f;
+                }
+            } else {
+                seen.insert(key, deduped.len());
+                deduped.push(f);
             }
-        };
+        }
+
         let source_ids: Vec<String> = episodes.iter().map(|e| e.id.clone()).collect();
-        Ok(parsed
-            .facts
+        Ok(deduped
             .into_iter()
             .map(|f| {
                 let mut fact = Fact::new(f.subject, f.predicate, f.object);

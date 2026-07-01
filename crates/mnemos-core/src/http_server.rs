@@ -1,0 +1,741 @@
+//! Mnemos HTTP REST API — lightweight alternative to MCP for non-Claude clients.
+//!
+//! Start with `mnemos serve [--port 3001] [--host 127.0.0.1]`.
+//! Optional authentication via `X-Api-Key: <key>` header.
+//! Optional rate limiting via `--rate-limit` (requests per minute per API key).
+//!
+//! Middleware stack (outer → inner):
+//!   TraceLayer  — per-request span (method, path, status, latency)
+//!   CorsLayer   — permissive CORS so browser clients work out of the box
+//!   rate_limit  — sliding-window per-key limiter on /v1/* (bypasses /health)
+//!   check_auth  — X-Api-Key guard on /v1/* handlers
+//!
+//! Routes:
+//!   GET  /health
+//!   GET  /v1/stats
+//!   GET  /v1/facts[?subject=&limit=]        POST /v1/facts
+//!   DELETE /v1/facts/:id
+//!   GET  /v1/core[?category=&limit=]        POST /v1/core
+//!   DELETE /v1/core/:id
+//!   GET  /v1/episodes[?session=&limit=]     POST /v1/episodes
+//!   GET  /v1/search?q=&k=
+//!   GET  /v1/notes[?q=&limit=]             POST /v1/notes
+//!   GET  /v1/notes/:id    PUT /v1/notes/:id   DELETE /v1/notes/:id
+//!   GET  /v1/tasks[?status=]               POST /v1/tasks
+//!   GET  /v1/tasks/:id    PUT /v1/tasks/:id  DELETE /v1/tasks/:id
+//!   POST /v1/notes/:id/connect
+//!   GET  /v1/notes/:id/backlinks
+//!   GET  /v1/notes/:id/graph
+//!   DELETE /v1/edges/:id
+//!   POST /v1/consolidate
+//!   GET  /v1/export        POST /v1/import
+
+use axum::{
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, StatusCode},
+    middleware::Next,
+    response::{IntoResponse, Json, Response},
+    routing::{delete, get, post, put},
+    Router,
+};
+use mnemos::{CoreMemory, Edge, Episode, Fact, GraphResult, ImportReport, MnemosExport, MnemosStats, Note, Role, SemHit, Task};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tower_http::{cors::CorsLayer, trace::TraceLayer};
+
+// ── shared state ──────────────────────────────────────────────────────────────
+
+#[derive(Clone)]
+pub struct S(Arc<Inner>);
+
+pub struct Inner {
+    store: mnemos::Mnemos,
+    api_key: Option<String>,
+    rate_limiter: Option<Arc<RateLimiter>>,
+}
+
+// ── rate limiter ─────────────────────────────────────────────────────────────
+
+/// Sliding-window rate limiter. Keyed by API key (or a single global key when
+/// auth is disabled). Thread-safe via `Mutex<HashMap>`.
+struct RateLimiter {
+    windows: Mutex<HashMap<String, VecDeque<Instant>>>,
+    per_minute: usize,
+}
+
+impl RateLimiter {
+    fn new(per_minute: u32) -> Self {
+        Self {
+            windows: Mutex::new(HashMap::new()),
+            per_minute: per_minute as usize,
+        }
+    }
+
+    /// Returns `true` if the request is allowed; `false` if the key is over-limit.
+    fn check(&self, key: &str) -> bool {
+        let now = Instant::now();
+        let window = Duration::from_secs(60);
+        let mut map = self.windows.lock().unwrap();
+        let q = map.entry(key.to_string()).or_default();
+        q.retain(|&t| now.saturating_duration_since(t) < window);
+        if q.len() >= self.per_minute {
+            return false;
+        }
+        q.push_back(now);
+        true
+    }
+}
+
+// ── rate limit middleware ─────────────────────────────────────────────────────
+
+/// Applied via `route_layer` so it runs only on matched /v1/* routes.
+/// Rate limit key = the provided X-Api-Key value (or "$unauth" when absent).
+/// /health is registered outside the route_layer and is never rate-limited.
+async fn rate_limit_mw(State(s): State<S>, req: Request, next: Next) -> Response {
+    let Some(rl) = s.0.rate_limiter.as_ref() else {
+        return next.run(req).await;
+    };
+    let key = req
+        .headers()
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("$unauth")
+        .to_string();
+    if rl.check(&key) {
+        next.run(req).await
+    } else {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("Retry-After", "60")],
+            Json(json!({ "error": "rate limit exceeded — try again in 60s" })),
+        )
+            .into_response()
+    }
+}
+
+// ── error helpers ─────────────────────────────────────────────────────────────
+
+type ApiResult<T> = Result<Json<T>, ApiErr>;
+type ApiErr = (StatusCode, Json<Value>);
+
+fn api_err(code: StatusCode, msg: impl std::fmt::Display) -> ApiErr {
+    (code, Json(json!({ "error": msg.to_string() })))
+}
+fn internal(e: impl std::fmt::Display) -> ApiErr {
+    api_err(StatusCode::INTERNAL_SERVER_ERROR, e)
+}
+fn not_found_err() -> ApiErr {
+    api_err(StatusCode::NOT_FOUND, "not found")
+}
+
+fn check_auth(state: &S, headers: &HeaderMap) -> Result<(), ApiErr> {
+    if let Some(key) = &state.0.api_key {
+        let given = headers
+            .get("x-api-key")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if given != key.as_str() {
+            return Err(api_err(StatusCode::UNAUTHORIZED, "invalid or missing X-Api-Key"));
+        }
+    }
+    Ok(())
+}
+
+// ── serve ─────────────────────────────────────────────────────────────────────
+
+/// Start the HTTP server. Blocks until the server shuts down.
+///
+/// - `api_key`: when `Some`, all `/v1/*` routes require `X-Api-Key: <key>`
+/// - `rate_limit_rpm`: max requests per minute per key on `/v1/*`; `None` = unlimited
+pub async fn serve(
+    store: mnemos::Mnemos,
+    host: &str,
+    port: u16,
+    api_key: Option<String>,
+    rate_limit_rpm: Option<u32>,
+) -> crate::Result<()> {
+    let rate_limiter = rate_limit_rpm.map(|n| Arc::new(RateLimiter::new(n)));
+    let state = S(Arc::new(Inner { store, api_key, rate_limiter }));
+
+    let app = build_router(state);
+
+    let addr = format!("{host}:{port}");
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .map_err(|e| crate::error::Error::Other(e.to_string()))?;
+
+    if let Some(rpm) = rate_limit_rpm {
+        tracing::info!("Mnemos HTTP API on http://{addr} (rate limit: {rpm} req/min)");
+    } else {
+        tracing::info!("Mnemos HTTP API on http://{addr}");
+    }
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .map_err(|e| crate::error::Error::Other(e.to_string()))?;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl-C handler");
+    };
+    #[cfg(unix)]
+    {
+        let terminate = async {
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("failed to install SIGTERM handler")
+                .recv()
+                .await;
+        };
+        tokio::select! {
+            _ = ctrl_c => {}
+            _ = terminate => {}
+        }
+    }
+    #[cfg(not(unix))]
+    ctrl_c.await;
+}
+
+/// Build the full axum Router. Exposed for integration tests.
+pub fn build_router(state: S) -> axum::Router {
+    // /v1/* routes — rate-limited + auth-checked
+    let v1 = Router::new()
+        .route("/v1/stats", get(stats))
+        .route("/v1/facts", get(list_facts).post(upsert_fact))
+        .route("/v1/facts/:id", delete(delete_fact))
+        .route("/v1/core", get(list_core).post(upsert_core))
+        .route("/v1/core/:id", delete(delete_core))
+        .route("/v1/episodes", get(list_episodes).post(append_episode))
+        .route("/v1/search", get(search))
+        .route("/v1/notes", get(list_notes).post(create_note))
+        .route("/v1/notes/:id", get(get_note_handler).put(update_note).delete(delete_note))
+        .route("/v1/tasks", get(list_tasks).post(create_task))
+        .route("/v1/tasks/:id", get(get_task_handler).put(update_task_handler).delete(delete_task_handler))
+        .route("/v1/notes/:id/connect", post(connect_notes))
+        .route("/v1/notes/:id/backlinks", get(get_backlinks))
+        .route("/v1/notes/:id/graph", get(get_graph))
+        .route("/v1/edges/:id", delete(delete_edge_handler))
+        .route("/v1/consolidate", post(consolidate_handler))
+        .route("/v1/export", get(export))
+        .route("/v1/import", post(import))
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), rate_limit_mw));
+
+    Router::new()
+        .route("/health", get(health))
+        .merge(v1)
+        .layer(CorsLayer::permissive())
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+/// Build a testable `S` state directly. Used by integration tests.
+pub fn build_state(
+    store: mnemos::Mnemos,
+    api_key: Option<String>,
+    rate_limit_rpm: Option<u32>,
+) -> S {
+    let rate_limiter = rate_limit_rpm.map(|n| Arc::new(RateLimiter::new(n)));
+    S(Arc::new(Inner { store, api_key, rate_limiter }))
+}
+
+// ── /health ──────────────────────────────────────────────────────────────────
+
+async fn health(State(s): State<S>) -> Json<Value> {
+    Json(json!({
+        "status": "ok",
+        "encrypted": s.0.store.is_encrypted(),
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+// ── /v1/stats ────────────────────────────────────────────────────────────────
+
+async fn stats(State(s): State<S>, headers: HeaderMap) -> ApiResult<MnemosStats> {
+    check_auth(&s, &headers)?;
+    s.0.store.stats().await.map(Json).map_err(internal)
+}
+
+// ── /v1/facts ────────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct FactsQuery {
+    subject: Option<String>,
+    #[serde(default = "default_limit")]
+    limit: i64,
+}
+
+async fn list_facts(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Query(q): Query<FactsQuery>,
+) -> ApiResult<Vec<Fact>> {
+    check_auth(&s, &headers)?;
+    let facts = if let Some(subj) = &q.subject {
+        s.0.store.warm().by_subject(subj).await.map_err(internal)?
+    } else {
+        s.0.store.warm().page(q.limit.clamp(1, 1000), 0).await.map_err(internal)?
+    };
+    Ok(Json(facts))
+}
+
+#[derive(Deserialize)]
+struct FactBody {
+    subject: String,
+    predicate: String,
+    object: String,
+    #[serde(default = "one_f32")]
+    confidence: f32,
+    source_session: Option<String>,
+    #[serde(default = "http_agent")]
+    source_agent: String,
+    #[serde(default = "one_f32")]
+    trust_level: f32,
+}
+
+async fn upsert_fact(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Json(b): Json<FactBody>,
+) -> ApiResult<Fact> {
+    check_auth(&s, &headers)?;
+    let mut f = Fact::new(&b.subject, &b.predicate, &b.object);
+    f.confidence = b.confidence.clamp(0.0, 1.0);
+    f.source_session = b.source_session;
+    f.source_agent = b.source_agent;
+    f.trust_level = b.trust_level.clamp(0.0, 1.0);
+    s.0.store.upsert_fact(f).await.map(Json).map_err(internal)
+}
+
+async fn delete_fact(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiErr> {
+    check_auth(&s, &headers)?;
+    s.0.store.forget_fact(&id).await.map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ── /v1/core ─────────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct CoreQuery {
+    category: Option<String>,
+    #[serde(default = "default_limit")]
+    limit: i64,
+}
+
+async fn list_core(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Query(q): Query<CoreQuery>,
+) -> ApiResult<Vec<CoreMemory>> {
+    check_auth(&s, &headers)?;
+    s.0.store.cold()
+        .list_core_page(q.category.as_deref(), q.limit.clamp(1, 1000), 0)
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+#[derive(Deserialize)]
+struct CoreBody {
+    category: String,
+    content: String,
+    #[serde(default = "default_importance")]
+    importance: f32,
+    source_session: Option<String>,
+    #[serde(default = "http_agent")]
+    source_agent: String,
+    #[serde(default = "one_f32")]
+    trust_level: f32,
+}
+
+async fn upsert_core(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Json(b): Json<CoreBody>,
+) -> ApiResult<CoreMemory> {
+    check_auth(&s, &headers)?;
+    s.0.store
+        .put_core_with_source(
+            &b.category,
+            &b.content,
+            b.importance.clamp(0.0, 1.0),
+            b.source_session.as_deref(),
+            &b.source_agent,
+            b.trust_level.clamp(0.0, 1.0),
+        )
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn delete_core(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiErr> {
+    check_auth(&s, &headers)?;
+    s.0.store.forget_core(&id).await.map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ── /v1/episodes ─────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct EpisodesQuery {
+    #[serde(default = "default_session")]
+    session: String,
+    #[serde(default = "default_limit")]
+    limit: i64,
+}
+
+async fn list_episodes(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Query(q): Query<EpisodesQuery>,
+) -> ApiResult<Vec<Episode>> {
+    check_auth(&s, &headers)?;
+    s.0.store
+        .hot()
+        .recent(&q.session, q.limit.clamp(1, 500))
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+#[derive(Deserialize)]
+struct EpisodeBody {
+    #[serde(default = "default_session")]
+    session_id: String,
+    #[serde(default = "default_role_str")]
+    role: String,
+    content: String,
+}
+
+async fn append_episode(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Json(b): Json<EpisodeBody>,
+) -> ApiResult<Episode> {
+    check_auth(&s, &headers)?;
+    let role = Role::from_str(&b.role).unwrap_or(Role::User);
+    let ep = Episode::new(&b.session_id, role, b.content);
+    s.0.store.hot().append(ep).await.map(Json).map_err(internal)
+}
+
+// ── /v1/search ───────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+    #[serde(default = "default_k")]
+    k: usize,
+}
+
+#[derive(Serialize)]
+struct SearchResults {
+    facts: Vec<SemHit>,
+    core: Vec<SemHit>,
+    notes: Vec<Note>,
+}
+
+async fn search(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Query(q): Query<SearchQuery>,
+) -> ApiResult<SearchResults> {
+    check_auth(&s, &headers)?;
+    let k = q.k.clamp(1, 50);
+    let facts = s.0.store.hybrid_search_facts(&q.q, k).await.map_err(internal)?;
+    let core = s.0.store.hybrid_search_core(&q.q, k).await.map_err(internal)?;
+    let notes = s.0.store.brain().search_notes(&q.q, k as i64).await.map_err(internal)?;
+    Ok(Json(SearchResults { facts, core, notes }))
+}
+
+// ── /v1/notes ────────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct NotesQuery {
+    q: Option<String>,
+    #[serde(default = "default_limit")]
+    limit: i64,
+}
+
+async fn list_notes(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Query(q): Query<NotesQuery>,
+) -> ApiResult<Vec<Note>> {
+    check_auth(&s, &headers)?;
+    let notes = if let Some(query) = &q.q {
+        s.0.store.brain().search_notes(query, q.limit.clamp(1, 500)).await.map_err(internal)?
+    } else {
+        s.0.store.brain().all_notes().await.map_err(internal)?
+    };
+    Ok(Json(notes))
+}
+
+#[derive(Deserialize)]
+struct NoteBody {
+    title: String,
+    content: String,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+async fn create_note(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Json(b): Json<NoteBody>,
+) -> ApiResult<Note> {
+    check_auth(&s, &headers)?;
+    s.0.store.brain()
+        .create_note(&b.title, &b.content, b.tags)
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn get_note_handler(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Note> {
+    check_auth(&s, &headers)?;
+    s.0.store.brain()
+        .get_note(&id)
+        .await
+        .map_err(internal)?
+        .map(Json)
+        .ok_or_else(not_found_err)
+}
+
+#[derive(Deserialize)]
+struct NoteUpdate {
+    title: Option<String>,
+    content: Option<String>,
+    tags: Option<Vec<String>>,
+}
+
+async fn update_note(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<NoteUpdate>,
+) -> ApiResult<Note> {
+    check_auth(&s, &headers)?;
+    s.0.store.brain()
+        .update_note(&id, b.title.as_deref(), b.content.as_deref(), b.tags)
+        .await
+        .map_err(internal)?
+        .map(Json)
+        .ok_or_else(not_found_err)
+}
+
+async fn delete_note(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiErr> {
+    check_auth(&s, &headers)?;
+    s.0.store.brain().delete_note(&id).await.map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ── /v1/tasks ────────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct TasksQuery {
+    status: Option<String>,
+}
+
+async fn list_tasks(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Query(q): Query<TasksQuery>,
+) -> ApiResult<Vec<Task>> {
+    check_auth(&s, &headers)?;
+    s.0.store.brain().list_tasks(q.status.as_deref()).await.map(Json).map_err(internal)
+}
+
+#[derive(Deserialize)]
+struct NewTask {
+    title: String,
+    #[serde(default = "default_priority")]
+    priority: i64,
+    note_id: Option<String>,
+    due_at: Option<String>,
+}
+
+fn default_priority() -> i64 { 1 }
+
+async fn create_task(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Json(b): Json<NewTask>,
+) -> ApiResult<Task> {
+    check_auth(&s, &headers)?;
+    let due_at = b.due_at
+        .as_deref()
+        .and_then(|s| s.parse::<chrono::DateTime<chrono::Utc>>().ok());
+    s.0.store.brain()
+        .create_task(&b.title, b.priority, b.note_id.as_deref(), due_at)
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+#[derive(Deserialize)]
+struct TaskUpdate {
+    status: Option<String>,
+    title: Option<String>,
+}
+
+async fn update_task_handler(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<TaskUpdate>,
+) -> ApiResult<Task> {
+    check_auth(&s, &headers)?;
+    s.0.store.brain()
+        .update_task(&id, b.title.as_deref(), b.status.as_deref(), None)
+        .await
+        .map_err(internal)?
+        .map(Json)
+        .ok_or_else(not_found_err)
+}
+
+async fn get_task_handler(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Task> {
+    check_auth(&s, &headers)?;
+    s.0.store.brain()
+        .list_tasks(None)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .find(|t| t.id == id)
+        .map(Json)
+        .ok_or_else(not_found_err)
+}
+
+async fn delete_task_handler(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiErr> {
+    check_auth(&s, &headers)?;
+    s.0.store.brain().delete_task(&id).await.map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ── /v1/notes/:id/connect|backlinks|graph ────────────────────────────────────
+
+#[derive(Deserialize)]
+struct ConnectBody {
+    to_id: String,
+    #[serde(default = "default_relation")]
+    relation: String,
+}
+
+fn default_relation() -> String { "related".into() }
+
+async fn connect_notes(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Path(from_id): Path<String>,
+    Json(b): Json<ConnectBody>,
+) -> ApiResult<Edge> {
+    check_auth(&s, &headers)?;
+    s.0.store.brain()
+        .connect(&from_id, &b.to_id, &b.relation)
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn get_backlinks(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<Note>> {
+    check_auth(&s, &headers)?;
+    s.0.store.brain().backlinks(&id).await.map(Json).map_err(internal)
+}
+
+async fn get_graph(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<GraphResult> {
+    check_auth(&s, &headers)?;
+    s.0.store.brain().graph(&id).await.map(Json).map_err(internal)
+}
+
+// ── /v1/edges/:id ────────────────────────────────────────────────────────────
+
+async fn delete_edge_handler(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiErr> {
+    check_auth(&s, &headers)?;
+    s.0.store.brain().delete_edge(&id).await.map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ── /v1/consolidate ───────────────────────────────────────────────────────────
+
+async fn consolidate_handler(
+    State(s): State<S>,
+    headers: HeaderMap,
+) -> ApiResult<Value> {
+    check_auth(&s, &headers)?;
+    use mnemos::consolidator::{Consolidator, HeuristicSynthesizer};
+    let c = Consolidator::new(s.0.store.clone(), HeuristicSynthesizer);
+    let report = c.run_once().await.map_err(internal)?;
+    Ok(Json(json!({
+        "episodes_processed": report.episodes_processed,
+        "facts_created": report.facts_created,
+        "episodes_purged": report.episodes_purged,
+        "cores_promoted": report.cores_promoted,
+    })))
+}
+
+// ── /v1/export  /v1/import ───────────────────────────────────────────────────
+
+async fn export(State(s): State<S>, headers: HeaderMap) -> ApiResult<MnemosExport> {
+    check_auth(&s, &headers)?;
+    s.0.store.export().await.map(Json).map_err(internal)
+}
+
+async fn import(
+    State(s): State<S>,
+    headers: HeaderMap,
+    Json(body): Json<MnemosExport>,
+) -> ApiResult<ImportReport> {
+    check_auth(&s, &headers)?;
+    s.0.store.import(body).await.map(Json).map_err(internal)
+}
+
+// ── helpers ───────────────────────────────────────────────────────────────────
+
+fn default_limit() -> i64 { 100 }
+fn default_k() -> usize { 10 }
+fn default_session() -> String { "default".into() }
+fn default_role_str() -> String { "user".into() }
+fn default_importance() -> f32 { 0.7 }
+fn one_f32() -> f32 { 1.0 }
+fn http_agent() -> String { "http".into() }

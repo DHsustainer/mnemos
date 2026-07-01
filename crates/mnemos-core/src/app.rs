@@ -20,7 +20,7 @@ pub struct App {
 
 impl App {
     pub async fn boot(config: AppConfig) -> Result<Self> {
-        let embedder = build_embedder(&config.embedder);
+        let embedder = build_embedder(&config.embedder).await;
         let store = Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
         let router = Arc::new(Router::from_config(config.llm.clone())?);
         let mcp = McpManager::new();
@@ -75,6 +75,7 @@ impl App {
             self.store.clone(),
             kind,
             self.config.mnemos.consolidation_interval_secs,
+            self.config.webhooks.clone(),
         )
     }
 
@@ -104,7 +105,7 @@ impl App {
         Ok(Some(handle))
     }
 
-    pub async fn consolidate_once(&self) -> Result<()> {
+    pub async fn consolidate_once(&self) -> Result<mnemos::consolidator::ConsolidationReport> {
         let kind = if self.router.config().default.is_some() {
             SynthesizerKind::Llm {
                 router: self.router.clone(),
@@ -113,10 +114,10 @@ impl App {
         } else {
             SynthesizerKind::Heuristic
         };
-        background::run_once(&self.store, &kind)
+        let report = background::run_once(&self.store, &kind)
             .await
             .map_err(|e| crate::error::Error::Other(e.to_string()))?;
-        Ok(())
+        Ok(report)
     }
 
     pub async fn bootstrap_identity(
@@ -144,18 +145,27 @@ impl App {
     }
 }
 
-/// Construye el embedder según la config (o `None` → búsqueda solo keyword).
-/// Público para que el CLI abra el store con el mismo embedder que la app.
-pub fn build_embedder(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
+/// Build the configured embedder, returning `None` for keyword-only search.
+/// Async because fastembed init is blocking (ONNX Runtime + possible model download);
+/// it runs via `spawn_blocking` to avoid starving the tokio executor.
+pub async fn build_embedder(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
     match cfg {
         EmbedderConfig::None => None,
         EmbedderConfig::Fastembed => {
             #[cfg(feature = "fastembed")]
             {
-                match mnemos::embeddings::fastembed_local::LocalEmbedder::new_default() {
-                    Ok(e) => Some(Arc::new(e)),
-                    Err(e) => {
+                let result = tokio::task::spawn_blocking(
+                    mnemos::embeddings::fastembed_local::LocalEmbedder::new_default,
+                )
+                .await;
+                match result {
+                    Ok(Ok(e)) => Some(Arc::new(e)),
+                    Ok(Err(e)) => {
                         tracing::warn!("fastembed init failed: {e}; embeddings disabled");
+                        None
+                    }
+                    Err(e) => {
+                        tracing::warn!("fastembed spawn_blocking failed: {e}; embeddings disabled");
                         None
                     }
                 }

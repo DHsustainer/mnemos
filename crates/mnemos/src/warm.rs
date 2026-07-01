@@ -15,6 +15,11 @@ impl WarmStore {
         Self { pool, cipher }
     }
 
+    #[doc(hidden)]
+    pub fn pool_for_tests(&self) -> &SqlitePool {
+        &self.pool
+    }
+
     fn enc(&self, s: &str) -> String {
         match &self.cipher {
             Some(c) => c.encrypt(s),
@@ -152,6 +157,87 @@ impl WarmStore {
             .take(limit.max(1) as usize)
             .map(|(_, r)| self.decrypt_fact(r))
             .collect())
+    }
+}
+
+// ── decay ─────────────────────────────────────────────────────────────────────
+
+/// Summary of one decay pass over the warm facts layer.
+#[derive(Debug, Default, Clone)]
+pub struct DecayReport {
+    /// Facts whose confidence was reduced but remain above the minimum threshold.
+    pub facts_decayed: usize,
+    /// Facts deleted because their decayed confidence dropped below the minimum.
+    pub facts_pruned: usize,
+}
+
+#[derive(sqlx::FromRow)]
+struct DecayRow {
+    id: String,
+    confidence: f32,
+    updated_at: DateTime<Utc>,
+}
+
+impl WarmStore {
+    /// Apply exponential confidence decay to all warm facts.
+    ///
+    /// Each fact's confidence is reduced by `0.5^(days_stale / half_life_days)`, where
+    /// `days_stale` is the time since `updated_at` (the last reinforcement). Facts that
+    /// decay below `min_confidence` are permanently deleted.
+    ///
+    /// When `dry_run = true` the same accounting is performed but no writes occur.
+    /// Returns immediately (no-op) if `half_life_days <= 0`.
+    pub async fn decay(
+        &self,
+        half_life_days: f32,
+        min_confidence: f32,
+        dry_run: bool,
+    ) -> Result<DecayReport> {
+        if half_life_days <= 0.0 {
+            return Ok(DecayReport::default());
+        }
+
+        let rows = sqlx::query_as::<_, DecayRow>(
+            "SELECT id, confidence, updated_at FROM facts",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let now = chrono::Utc::now();
+        let mut report = DecayReport::default();
+
+        for row in rows {
+            let days = (now - row.updated_at).num_seconds() as f32 / 86_400.0;
+            // Skip facts reinforced in the last day — too fresh to decay meaningfully
+            if days < 1.0 {
+                continue;
+            }
+            let new_conf = row.confidence * 0.5_f32.powf(days / half_life_days);
+
+            if new_conf < min_confidence {
+                if !dry_run {
+                    sqlx::query("DELETE FROM facts WHERE id = ?1")
+                        .bind(&row.id)
+                        .execute(&self.pool)
+                        .await?;
+                }
+                report.facts_pruned += 1;
+            } else if new_conf < row.confidence - 0.001 {
+                // Only write when the change is meaningful (> 0.1% drop)
+                if !dry_run {
+                    sqlx::query(
+                        "UPDATE facts SET confidence = ?1 WHERE id = ?2",
+                    )
+                    .bind(new_conf)
+                    .bind(&row.id)
+                    .execute(&self.pool)
+                    .await?;
+                }
+                report.facts_decayed += 1;
+            }
+        }
+
+        Ok(report)
     }
 }
 

@@ -95,10 +95,11 @@ fn sha2_like_digest(text: &str, len_bytes: usize) -> Vec<u8> {
 #[cfg(feature = "fastembed")]
 pub mod fastembed_local {
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     pub struct LocalEmbedder {
-        inner: Mutex<fastembed::TextEmbedding>,
+        // Arc so the model can be cloned into spawn_blocking closures without copying.
+        inner: Arc<Mutex<fastembed::TextEmbedding>>,
         dim: usize,
         model_id: String,
     }
@@ -109,11 +110,9 @@ pub mod fastembed_local {
         /// Dimension of the default model.
         pub const DEFAULT_DIM: usize = 384;
 
-        /// Loads `paraphrase-multilingual-MiniLM-L12-v2` by default: multilingual
-        /// (50+ languages incl. ES/EN), 384-dim, Pi-viable, and **symmetric** — needs no
-        /// query/passage prefixes, so it is correct with this crate's prefix-less embed API.
-        /// (A prefixed model like multilingual-e5-small can be A/B-tested later via the eval
-        /// harness once the Embedder API distinguishes query vs passage.)
+        /// Blocking constructor: loads the ONNX model from cache (or downloads it).
+        /// Always call this via `tokio::task::spawn_blocking` when inside an async context
+        /// — ONNX Runtime init is CPU-heavy and will starve the executor if called inline.
         pub fn new_default() -> Result<Self> {
             let opts =
                 fastembed::InitOptions::new(fastembed::EmbeddingModel::ParaphraseMLMiniLML12V2)
@@ -121,19 +120,20 @@ pub mod fastembed_local {
             let model = fastembed::TextEmbedding::try_new(opts)
                 .map_err(|e| crate::error::Error::Other(format!("fastembed init: {e}")))?;
             Ok(Self {
-                inner: Mutex::new(model),
+                inner: Arc::new(Mutex::new(model)),
                 dim: Self::DEFAULT_DIM,
                 model_id: Self::DEFAULT_MODEL_ID.to_string(),
             })
         }
 
+        /// Blocking constructor for a custom model. Use via `spawn_blocking`.
         pub fn new_with(model: fastembed::EmbeddingModel, dim: usize) -> Result<Self> {
             let model_id = format!("{model:?}");
             let opts = fastembed::InitOptions::new(model).with_show_download_progress(false);
             let m = fastembed::TextEmbedding::try_new(opts)
                 .map_err(|e| crate::error::Error::Other(format!("fastembed init: {e}")))?;
             Ok(Self {
-                inner: Mutex::new(m),
+                inner: Arc::new(Mutex::new(m)),
                 dim,
                 model_id,
             })
@@ -154,12 +154,21 @@ pub mod fastembed_local {
         }
         async fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
             let texts = texts.to_vec();
-            let inner = self.inner.lock().unwrap();
-            // fastembed is sync-only; we call it inline. Inputs are batched.
-            let v: Vec<Vec<f32>> = inner
-                .embed(texts, None)
-                .map_err(|e| crate::error::Error::Other(format!("fastembed embed: {e}")))?;
-            Ok(v)
+            // ONNX inference is synchronous and CPU-heavy. Running it inline on a tokio
+            // executor thread blocks the thread pool and causes intermittent hangs in
+            // release builds (LTO + smaller thread pool + ORT's own thread pool compete).
+            // spawn_blocking hands the work to a dedicated blocking-I/O thread.
+            let inner = Arc::clone(&self.inner);
+            tokio::task::spawn_blocking(move || {
+                let guard = inner
+                    .lock()
+                    .map_err(|_| crate::error::Error::Other("fastembed mutex poisoned".into()))?;
+                guard
+                    .embed(texts, None)
+                    .map_err(|e| crate::error::Error::Other(format!("fastembed embed: {e}")))
+            })
+            .await
+            .map_err(|e| crate::error::Error::Other(format!("fastembed spawn_blocking: {e}")))?
         }
     }
 }

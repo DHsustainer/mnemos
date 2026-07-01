@@ -282,6 +282,49 @@ impl BrainStore {
         Ok(Some(t))
     }
 
+    /// Insert a note using its existing id (for import/sync). Skips silently if the id exists.
+    pub async fn import_note(&self, note: Note) -> Result<()> {
+        let tags_json = serde_json::to_string(&note.tags)?;
+        let stored_content = self.enc(&note.content);
+        sqlx::query(
+            "INSERT OR IGNORE INTO brain_notes (id, title, content, tags, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .bind(&note.id)
+        .bind(&note.title)
+        .bind(&stored_content)
+        .bind(&tags_json)
+        .bind(note.created_at)
+        .bind(note.updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Insert an edge using its existing id. Skips silently if the edge exists.
+    pub async fn import_edge(&self, edge: Edge) -> Result<()> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO brain_edges (id, from_id, to_id, relation, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(&edge.id)
+        .bind(&edge.from_id)
+        .bind(&edge.to_id)
+        .bind(&edge.relation)
+        .bind(edge.created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_note(&self, id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM brain_notes WHERE id=?1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn list_tasks(&self, status: Option<&str>) -> Result<Vec<Task>> {
         let rows = if let Some(s) = status {
             sqlx::query_as::<_, TaskRow>(
@@ -316,6 +359,22 @@ impl BrainStore {
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(|r| self.decrypt_note(r)).collect())
+    }
+
+    pub async fn delete_task(&self, id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM brain_tasks WHERE id=?1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_edge(&self, id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM brain_edges WHERE id=?1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     pub async fn all_edges(&self) -> Result<Vec<Edge>> {

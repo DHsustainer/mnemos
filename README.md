@@ -43,21 +43,44 @@ La guía de diseño completa (Arquitectura Norte, principios de un second brain,
 El **consolidador** promueve Hot→Warm→Cold vía un `Synthesizer` intercambiable. La búsqueda
 combina **keyword (FTS)** + **semántica (embeddings)**, degradando a keyword cuando no hay vectores.
 
-## Estado
+## Instalación rápida
 
-Proyecto en migración desde el workspace `mnemos-rs` hacia un motor de memoria enfocado.
-Honesto sobre qué funciona hoy:
+```bash
+curl -fsSL https://raw.githubusercontent.com/DHsustainer/mnemos/main/scripts/install.sh | bash
+```
+
+El instalador detecta la plataforma, descarga el binario adecuado y guía la configuración inicial
+(identidad, cifrado, proveedor LLM, clave HTTP, integración Claude Code, servicio de sistema).
+
+## Estado
 
 | Pieza | Estado |
 |-------|--------|
 | Motor 3 capas (Hot/Warm/Cold) + sessions, SQLite | ✅ funciona |
 | Consolidador Hot→Warm (synthesizer intercambiable) | ✅ funciona |
-| Servidor MCP (stdio JSON-RPC) | ✅ ~12 tools |
+| Servidor MCP (stdio JSON-RPC, 27 tools) | ✅ funciona |
 | Búsqueda keyword (FTS) | ✅ funciona |
 | **Embeddings multilingües** (`paraphrase-multilingual-MiniLM-L12-v2`, 384-dim) | ✅ verificado (ES↔EN) |
-| **Búsqueda semántica** (embeddings + KNN coseno en SQLite) | ✅ funciona (probado end-to-end) |
-| API HTTP REST | 🔜 planeado |
-| Grafo de conocimiento, modelo de usuario evolutivo | 🔜 ver roadmap |
+| **Búsqueda semántica** (KNN coseno en SQLite, sin extensiones) | ✅ funciona |
+| Búsqueda híbrida RRF (keyword + semántica fusionados) | ✅ funciona |
+| Cifrado en reposo (XChaCha20-Poly1305, campo a campo) | ✅ funciona |
+| Consolidador LLM (Hot→Warm, por sesión, chunking, dedup) | ✅ funciona |
+| Promoción automática Warm→Cold (confianza ≥ 0.85) | ✅ funciona |
+| Decay de confianza (half-life configurable, poda automática) | ✅ funciona |
+| Grafo de conocimiento y notas (brain layer, 8 tools) | ✅ funciona |
+| API HTTP REST (axum 0.7, auth, rate-limit, CORS, trazas) | ✅ funciona |
+| Git-sync (export/import vía git, idempotente) | ✅ funciona |
+| Webhooks outbound (consolidation_done / core_promoted, HMAC) | ✅ funciona |
+| Dashboard TUI (ratatui, auto-refresh, 3 capas en vivo) | ✅ funciona |
+| `mnemos reindex` (re-embedd al cambiar modelo) | ✅ funciona |
+| Binarios ARM Linux (aarch64, Raspberry Pi) | ✅ en releases |
+| Graceful shutdown (SIGTERM + Ctrl-C en serve y daemon) | ✅ funciona |
+| `mnemos brain` CLI (notes + tasks + connect + graph) | ✅ funciona |
+| HTTP `/v1/tasks` + graph routes (connect/backlinks/graph) | ✅ funciona |
+| `mnemos compact` (VACUUM SQLite) | ✅ funciona |
+| `mnemos restore` (restaura desde backup) | ✅ funciona |
+| Servicio de sistema (systemd user service / launchd plist) | ✅ en scripts/ |
+| Instalador guiado (`curl \| bash`) | ✅ en scripts/ |
 
 > La búsqueda semántica se activa cuando hay un embedder configurado (p. ej. `fastembed`):
 > los embeddings se guardan como BLOB en el mismo SQLite y la búsqueda hace KNN coseno por
@@ -102,10 +125,31 @@ $BIN memory remember -c preferences -i 0.9 "usa Linux y prefiere Rust"
 $BIN memory core
 $BIN memory search "rust"
 $BIN memory recent --session default --limit 50
+$BIN memory decay --dry-run        # previsualiza la depuración por tiempo
+
+# Grafo de conocimiento (brain layer)
+$BIN brain note add "Arquitectura" "El sistema usa 3 capas: Hot/Warm/Cold"
+$BIN brain note list
+$BIN brain note show <id>
+$BIN brain note update <id> --title "Nueva Arquitectura"
+$BIN brain task add "Implementar cifrado" --priority 2
+$BIN brain task list --status pending
+$BIN brain task done <id>
+$BIN brain connect <from-id> <to-id> --relation "depende_de"
+$BIN brain graph <id>
 
 # Mantenimiento
 $BIN consolidate     # one-shot Hot → Warm
+$BIN reindex         # re-embedd al cambiar el modelo de embeddings
 $BIN backup          # copia la DB
+$BIN restore <path>  # restaura desde backup
+$BIN compact         # VACUUM SQLite (libera espacio)
+
+# Servidor HTTP REST (alternativa al MCP)
+$BIN serve --port 3001
+
+# Dashboard interactivo
+$BIN dashboard
 
 # Servidor MCP (otros agentes leen/escriben tu memoria)
 $BIN mcp serve       # JSON-RPC sobre stdio

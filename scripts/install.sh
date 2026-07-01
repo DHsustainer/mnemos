@@ -1,0 +1,348 @@
+#!/usr/bin/env bash
+# Mnemos installer — curl -fsSL https://raw.githubusercontent.com/DHsustainer/mnemos/main/scripts/install.sh | bash
+# Installs the mnemos binary, generates an encryption key, and runs guided first-time setup.
+set -euo pipefail
+
+# ── Colours ───────────────────────────────────────────────────────────────────
+if [ -t 1 ]; then
+  BOLD="\033[1m"; DIM="\033[2m"; CYAN="\033[36m"; GREEN="\033[32m"
+  YELLOW="\033[33m"; RED="\033[31m"; RESET="\033[0m"
+else
+  BOLD=""; DIM=""; CYAN=""; GREEN=""; YELLOW=""; RED=""; RESET=""
+fi
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+info()    { printf "${CYAN}  →${RESET} %s\n" "$*"; }
+success() { printf "${GREEN}  ✓${RESET} %s\n" "$*"; }
+warn()    { printf "${YELLOW}  ⚠${RESET} %s\n" "$*"; }
+fatal()   { printf "${RED}  ✗${RESET} %s\n" "$*" >&2; exit 1; }
+ask()     { printf "${BOLD}%s${RESET} " "$*"; }
+divider() { printf "${DIM}%s${RESET}\n" "────────────────────────────────────────────────────"; }
+
+# ── Platform detection ────────────────────────────────────────────────────────
+OS=$(uname -s)
+ARCH=$(uname -m)
+
+case "$OS" in
+  Linux)
+    case "$ARCH" in
+      x86_64)  TARGET="x86_64-linux"  ;;
+      aarch64) TARGET="aarch64-linux" ;;
+      *) fatal "Unsupported Linux architecture: $ARCH" ;;
+    esac
+    BIN_INSTALL_DIR="${HOME}/.local/bin"
+    SHELL_RC="${HOME}/.bashrc"
+    [ -n "${ZSH_VERSION:-}" ] && SHELL_RC="${HOME}/.zshrc"
+    ;;
+  Darwin)
+    case "$ARCH" in
+      x86_64)  TARGET="x86_64-apple" ;;
+      arm64)   TARGET="aarch64-apple" ;;
+      *) fatal "Unsupported macOS architecture: $ARCH" ;;
+    esac
+    BIN_INSTALL_DIR="/usr/local/bin"
+    # Prefer user-writable fallback if /usr/local/bin is not writable
+    [ ! -w "$BIN_INSTALL_DIR" ] && BIN_INSTALL_DIR="${HOME}/.local/bin"
+    SHELL_RC="${HOME}/.zshrc"
+    [ -n "${BASH_VERSION:-}" ] && SHELL_RC="${HOME}/.bashrc"
+    ;;
+  *) fatal "Unsupported OS: $OS" ;;
+esac
+
+MNEMOS_DATA="${HOME}/.mnemos"
+CONFIG_DIR="${MNEMOS_DATA}/mnemos"
+CONFIG_FILE="${CONFIG_DIR}/config.yaml"
+BINARY_NAME="mnemos-${TARGET}"
+
+# ── Header ────────────────────────────────────────────────────────────────────
+printf "\n"
+printf "${BOLD}${CYAN}  Mnemos${RESET} — persistent AI memory engine\n"
+printf "${DIM}  Universal, local-first, single binary${RESET}\n"
+printf "\n"
+divider
+
+# ── Detect existing install ───────────────────────────────────────────────────
+EXISTING=$(command -v mnemos 2>/dev/null || true)
+if [ -n "$EXISTING" ]; then
+  EXISTING_VER=$("$EXISTING" --version 2>/dev/null | head -1 || echo "unknown")
+  warn "Existing install detected: $EXISTING_VER ($EXISTING)"
+  ask "Overwrite? [y/N]"
+  read -r OVERWRITE
+  [ "${OVERWRITE:-n}" != "y" ] && [ "${OVERWRITE:-n}" != "Y" ] && { info "Aborted."; exit 0; }
+fi
+
+# ── Download ──────────────────────────────────────────────────────────────────
+REPO="DHsustainer/mnemos"
+info "Fetching latest release tag…"
+GH_RESPONSE=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null || true)
+if echo "$GH_RESPONSE" | grep -q '"API rate limit exceeded"'; then
+  fatal "GitHub API rate limit exceeded. Wait a minute and try again, or download manually from https://github.com/${REPO}/releases"
+fi
+LATEST_TAG=$(echo "$GH_RESPONSE" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\(.*\)".*/\1/')
+[ -z "$LATEST_TAG" ] && fatal "Could not fetch latest release tag. Check your internet connection or visit https://github.com/${REPO}/releases"
+
+DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${LATEST_TAG}/${BINARY_NAME}"
+TMP_BIN=$(mktemp)
+trap 'rm -f "$TMP_BIN"' EXIT
+
+info "Downloading ${BINARY_NAME} (${LATEST_TAG})…"
+curl -fsSL --progress-bar -o "$TMP_BIN" "$DOWNLOAD_URL" \
+  || fatal "Download failed. URL: $DOWNLOAD_URL"
+
+chmod +x "$TMP_BIN"
+
+# ── Install binary ────────────────────────────────────────────────────────────
+mkdir -p "$BIN_INSTALL_DIR"
+mv "$TMP_BIN" "${BIN_INSTALL_DIR}/mnemos"
+success "Installed to ${BIN_INSTALL_DIR}/mnemos"
+
+# Ensure the bin dir is on PATH
+if ! echo "$PATH" | tr ':' '\n' | grep -qx "$BIN_INSTALL_DIR"; then
+  printf '\nexport PATH="%s:$PATH"\n' "$BIN_INSTALL_DIR" >> "$SHELL_RC"
+  warn "Added ${BIN_INSTALL_DIR} to PATH in ${SHELL_RC} — restart your shell or run: export PATH=\"${BIN_INSTALL_DIR}:\$PATH\""
+fi
+
+export PATH="${BIN_INSTALL_DIR}:${PATH}"
+MNEMOS_BIN="${BIN_INSTALL_DIR}/mnemos"
+
+divider
+
+# ── Guided setup ──────────────────────────────────────────────────────────────
+printf "\n${BOLD}  First-time setup${RESET}\n\n"
+
+# 1. Agent identity name
+ask "  Agent name (default: mnemos):"
+read -r IDENTITY
+IDENTITY="${IDENTITY:-mnemos}"
+
+# 2. Encryption
+printf "\n"
+printf "  ${BOLD}Encryption at rest${RESET} encrypts every memory field with XChaCha20-Poly1305.\n"
+printf "  ${DIM}You will need the key to read your data on another machine.${RESET}\n"
+ask "  Enable encryption? [Y/n]:"
+read -r ENCRYPT_ANSWER
+ENCRYPT_KEY=""
+if [ "${ENCRYPT_ANSWER:-y}" = "y" ] || [ "${ENCRYPT_ANSWER:-y}" = "Y" ]; then
+  ENCRYPT_KEY=$("$MNEMOS_BIN" key generate 2>/dev/null | head -1)
+  success "Generated encryption key (keep this safe!)"
+  printf "  ${BOLD}${YELLOW}%s${RESET}\n" "$ENCRYPT_KEY"
+  printf "\n  ${DIM}Save this key — without it your memories cannot be recovered.${RESET}\n"
+fi
+
+# 3. HTTP API
+printf "\n"
+printf "  ${BOLD}HTTP REST API${RESET} lets external tools read/write your memory over HTTP.\n"
+ask "  Enable HTTP server on startup? [y/N]:"
+read -r HTTP_ANSWER
+HTTP_PORT="3001"
+HTTP_KEY=""
+if [ "${HTTP_ANSWER:-n}" = "y" ] || [ "${HTTP_ANSWER:-n}" = "Y" ]; then
+  ask "  HTTP port (default: 3001):"
+  read -r INPUT_PORT
+  HTTP_PORT="${INPUT_PORT:-3001}"
+  printf "\n"
+  printf "  ${BOLD}API key${RESET} (optional) — require X-Api-Key header on all /v1/* requests.\n"
+  ask "  Set an API key? Leave blank to allow all requests:"
+  read -r HTTP_KEY
+fi
+
+# 4. LLM-powered consolidation
+printf "\n"
+printf "  ${BOLD}LLM consolidation${RESET} uses a language model to extract semantic facts from your\n"
+printf "  conversations (instead of the built-in heuristic extractor).\n"
+printf "  Compatible with any OpenAI-compatible API (OpenAI, Ollama, LM Studio…)\n"
+ask "  Configure an LLM provider? [y/N]:"
+read -r LLM_ANSWER
+LLM_BASE_URL=""
+LLM_API_KEY=""
+LLM_MODEL=""
+if [ "${LLM_ANSWER:-n}" = "y" ] || [ "${LLM_ANSWER:-n}" = "Y" ]; then
+  printf "\n  Presets:\n"
+  printf "    1) OpenAI (https://api.openai.com/v1)\n"
+  printf "    2) Ollama  (http://localhost:11434/v1)\n"
+  printf "    3) LM Studio (http://localhost:1234/v1)\n"
+  printf "    4) Custom URL\n"
+  ask "  Choice [1-4]:"
+  read -r LLM_CHOICE
+  case "${LLM_CHOICE:-1}" in
+    1) LLM_BASE_URL="https://api.openai.com/v1"
+       ask "  OpenAI API key:"
+       read -r LLM_API_KEY
+       ask "  Model (default: gpt-4o-mini):"
+       read -r LLM_MODEL; LLM_MODEL="${LLM_MODEL:-gpt-4o-mini}" ;;
+    2) LLM_BASE_URL="http://localhost:11434/v1"
+       ask "  Model name (e.g. llama3):"
+       read -r LLM_MODEL; LLM_MODEL="${LLM_MODEL:-llama3}" ;;
+    3) LLM_BASE_URL="http://localhost:1234/v1"
+       ask "  Model name:"
+       read -r LLM_MODEL; LLM_MODEL="${LLM_MODEL:-local-model}" ;;
+    4) ask "  Base URL:"
+       read -r LLM_BASE_URL
+       ask "  API key (leave blank if not required):"
+       read -r LLM_API_KEY
+       ask "  Model name:"
+       read -r LLM_MODEL ;;
+  esac
+fi
+
+# 5. MCP auto-register
+printf "\n"
+printf "  ${BOLD}MCP integration${RESET} wires mnemos into Claude Code (or any MCP client) so the\n"
+printf "  AI can read and write your persistent memory automatically.\n"
+ask "  Register with Claude Code now? [Y/n]:"
+read -r MCP_ANSWER
+
+divider
+
+# ── Write config ──────────────────────────────────────────────────────────────
+mkdir -p "$CONFIG_DIR"
+
+cat > "$CONFIG_FILE" <<YAML
+# Mnemos configuration — generated by installer
+# Edit any field, then restart mnemos.
+
+identity: "${IDENTITY}"
+
+mnemos:
+  data_dir: "${CONFIG_DIR}"
+$([ -n "$ENCRYPT_KEY" ] && printf "  encryption_key: \"%s\"\n" "$ENCRYPT_KEY" || printf "  # encryption_key: \"\"  # generate with: mnemos key generate\n")
+
+$(if [ "${LLM_ANSWER:-n}" = "y" ] || [ "${LLM_ANSWER:-n}" = "Y" ]; then
+cat <<LLM
+llm:
+  default: main
+  providers:
+    main:
+      base_url: "${LLM_BASE_URL}"
+$([ -n "$LLM_API_KEY" ] && printf "      api_key: \"%s\"\n" "$LLM_API_KEY" || printf "      # api_key: \"\"\n")
+      default_model: "${LLM_MODEL}"
+LLM
+else
+cat <<NOLLM
+# llm:
+#   default: main
+#   providers:
+#     main:
+#       base_url: "https://api.openai.com/v1"
+#       api_key: "sk-..."
+#       default_model: "gpt-4o-mini"
+NOLLM
+fi)
+
+$(if [ "${HTTP_ANSWER:-n}" = "y" ] || [ "${HTTP_ANSWER:-n}" = "Y" ]; then
+cat <<HTTP
+http_port: ${HTTP_PORT}
+$([ -n "$HTTP_KEY" ] && printf "http_api_key: \"%s\"\n" "$HTTP_KEY" || printf "# http_api_key: \"\"  # leave blank to allow all requests\n")
+HTTP
+else
+cat <<NOHTTP
+# http_port: 3001
+# http_api_key: ""
+NOHTTP
+fi)
+
+# Consolidation interval (seconds). Default: 3600 (1 hour).
+# mnemos:
+#   consolidation_interval_secs: 3600
+
+# Memory decay (confidence half-life). Default: 30 days.
+# decay_half_life_days: 30.0
+# decay_min_confidence: 0.05
+
+# Webhooks — notify external services after consolidation.
+# webhooks:
+#   - url: "https://example.com/hooks/mnemos"
+#     secret: "your-hmac-secret"
+#     events: ["consolidation_done", "core_promoted"]
+YAML
+
+success "Config written to ${CONFIG_FILE}"
+
+# ── Run init (seed identity) ──────────────────────────────────────────────────
+info "Initialising memory database…"
+"$MNEMOS_BIN" --config "$CONFIG_FILE" init --identity "$IDENTITY" 2>/dev/null \
+  || "$MNEMOS_BIN" init --identity "$IDENTITY" 2>/dev/null \
+  || true
+success "Memory database ready"
+
+# ── MCP registration ──────────────────────────────────────────────────────────
+if [ "${MCP_ANSWER:-y}" = "y" ] || [ "${MCP_ANSWER:-y}" = "Y" ]; then
+  if command -v claude &>/dev/null; then
+    info "Registering mnemos as MCP server in Claude Code…"
+    claude mcp add mnemos -s user -- "${MNEMOS_BIN}" mcp serve 2>/dev/null && \
+      success "Registered: claude mcp add mnemos" || \
+      warn "Could not auto-register. Run manually: claude mcp add mnemos -s user -- ${MNEMOS_BIN} mcp serve"
+  else
+    warn "claude CLI not found. Register manually:"
+    printf "    ${DIM}claude mcp add mnemos -s user -- %s mcp serve${RESET}\n" "$MNEMOS_BIN"
+  fi
+fi
+
+# ── systemd / launchd ─────────────────────────────────────────────────────────
+if [ "${HTTP_ANSWER:-n}" = "y" ] || [ "${HTTP_ANSWER:-n}" = "Y" ]; then
+  printf "\n"
+  info "To start the HTTP server now:"
+  printf "    ${DIM}%s serve --port %s${RESET}\n" "$MNEMOS_BIN" "$HTTP_PORT"
+fi
+
+if [ "$OS" = "Linux" ] && command -v systemctl &>/dev/null; then
+  printf "\n"
+  ask "  Install systemd user service (auto-start on login)? [y/N]:"
+  read -r SYSTEMD_ANSWER
+  if [ "${SYSTEMD_ANSWER:-n}" = "y" ] || [ "${SYSTEMD_ANSWER:-n}" = "Y" ]; then
+    SYSTEMD_DIR="${HOME}/.config/systemd/user"
+    mkdir -p "$SYSTEMD_DIR"
+    # Fetch the service template from the repo
+    SERVICE_URL="https://raw.githubusercontent.com/${REPO}/main/scripts/mnemos.service"
+    curl -fsSL "$SERVICE_URL" -o "${SYSTEMD_DIR}/mnemos.service" 2>/dev/null || \
+      cp "$(dirname "$0")/mnemos.service" "${SYSTEMD_DIR}/mnemos.service" 2>/dev/null || true
+    # Patch ExecStart to point at the actual binary
+    sed -i "s|ExecStart=.*|ExecStart=${MNEMOS_BIN} daemon|" "${SYSTEMD_DIR}/mnemos.service"
+    systemctl --user daemon-reload
+    systemctl --user enable --now mnemos
+    success "systemd user service enabled and started"
+  fi
+fi
+
+if [ "$OS" = "Darwin" ]; then
+  printf "\n"
+  ask "  Install launchd agent (auto-start on login)? [y/N]:"
+  read -r LAUNCHD_ANSWER
+  if [ "${LAUNCHD_ANSWER:-n}" = "y" ] || [ "${LAUNCHD_ANSWER:-n}" = "Y" ]; then
+    PLIST_DIR="${HOME}/Library/LaunchAgents"
+    mkdir -p "$PLIST_DIR"
+    PLIST="${PLIST_DIR}/ai.digammastudio.mnemos.plist"
+    LOG_DIR="${HOME}/Library/Logs/mnemos"
+    mkdir -p "$LOG_DIR"
+    cat > "$PLIST" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>ai.digammastudio.mnemos</string>
+  <key>ProgramArguments</key>
+  <array><string>${MNEMOS_BIN}</string><string>daemon</string></array>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${LOG_DIR}/mnemos.log</string>
+  <key>StandardErrorPath</key><string>${LOG_DIR}/mnemos.err</string>
+  <key>RunAtLoad</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+</dict>
+</plist>
+PLIST
+    launchctl load "$PLIST" 2>/dev/null && success "launchd agent loaded" || warn "Could not load launchd agent — try: launchctl load $PLIST"
+  fi
+fi
+
+# ── Done ──────────────────────────────────────────────────────────────────────
+divider
+printf "\n"
+printf "${BOLD}${GREEN}  Mnemos is ready!${RESET}\n\n"
+printf "  ${DIM}Quick commands:${RESET}\n"
+printf "    ${CYAN}mnemos memory remember${RESET} \"My preferred language is Spanish\"\n"
+printf "    ${CYAN}mnemos memory search${RESET} \"language\"\n"
+printf "    ${CYAN}mnemos dashboard${RESET}\n"
+printf "    ${CYAN}mnemos daemon${RESET}        ${DIM}# background consolidation loop${RESET}\n"
+printf "    ${CYAN}mnemos doctor${RESET}        ${DIM}# health check${RESET}\n"
+[ -n "$ENCRYPT_KEY" ] && printf "\n  ${YELLOW}⚠  Keep your encryption key safe: %s${RESET}\n" "$ENCRYPT_KEY"
+printf "\n  ${DIM}Docs & source: https://github.com/${REPO}${RESET}\n\n"

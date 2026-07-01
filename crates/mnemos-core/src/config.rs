@@ -4,6 +4,32 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+/// One outbound webhook endpoint.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WebhookConfig {
+    /// HTTP(S) URL to POST to.
+    pub url: String,
+    /// Optional HMAC-SHA256 signing secret. When set, each request carries
+    /// `X-Mnemos-Signature: sha256=<hex>` over the raw JSON body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    /// Events that trigger this webhook. Defaults to all events when empty.
+    /// Known events: `consolidation_done`, `core_promoted`.
+    #[serde(default)]
+    pub events: Vec<String>,
+    /// Extra HTTP headers to include (e.g. `Title: "memory update"` for ntfy.sh).
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+}
+
+impl WebhookConfig {
+    /// Returns true if this webhook should fire for the given event name.
+    /// An empty `events` list means "all events".
+    pub fn wants(&self, event: &str) -> bool {
+        self.events.is_empty() || self.events.iter().any(|e| e == event)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum EmbedderConfig {
@@ -56,6 +82,19 @@ pub struct AppConfig {
     pub embedder: EmbedderConfig,
     #[serde(default)]
     pub tool_policy: ToolPolicyConfig,
+    /// Optional API key for the HTTP REST server. When set, all /v1/* routes
+    /// require `X-Api-Key: <key>`. The /health route is always public.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_api_key: Option<String>,
+    /// Directory used as the git-sync repo (default: ~/.mnemos/sync).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_dir: Option<PathBuf>,
+    /// Max requests per minute per API key on /v1/* routes. `None` = no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_rate_limit_rpm: Option<u32>,
+    /// Outbound webhooks fired after each consolidation cycle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub webhooks: Vec<WebhookConfig>,
 }
 
 impl Default for AppConfig {
@@ -69,6 +108,10 @@ impl Default for AppConfig {
             skills_registry: Some("https://github.com/mnemos/skills-registry".into()),
             embedder: EmbedderConfig::default(),
             tool_policy: ToolPolicyConfig::default(),
+            http_api_key: None,
+            sync_dir: None,
+            http_rate_limit_rpm: None,
+            webhooks: Vec::new(),
         }
     }
 }

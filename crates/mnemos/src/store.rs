@@ -20,6 +20,9 @@ use std::sync::Arc;
 
 const MIGRATION_SQL: &str = include_str!("../migrations/001_initial.sql");
 const MIGRATION_SQL_2: &str = include_str!("../migrations/002_brain.sql");
+// Migration 3 logic is applied in Rust (apply_provenance_migration) rather than
+// raw SQL, so the file is kept only as documentation of the intended schema changes.
+#[allow(dead_code)]
 const MIGRATION_SQL_3: &str = include_str!("../migrations/003_provenance.sql");
 const FACTS_COLLECTION: &str = "facts";
 const CORE_COLLECTION: &str = "core";
@@ -123,6 +126,16 @@ pub struct MnemosStats {
     pub vector_items: i64,
 }
 
+/// Result of a `Mnemos::reindex()` call.
+#[derive(Debug, Default, Clone)]
+pub struct ReindexReport {
+    /// Embedder model used for this reindex.
+    pub model_id: String,
+    pub facts_reindexed: usize,
+    pub core_reindexed: usize,
+    pub errors: usize,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MnemosExport {
     pub version: u32,
@@ -224,6 +237,16 @@ impl Mnemos {
     pub fn brain(&self) -> &BrainStore {
         &self.brain
     }
+
+    /// Apply exponential confidence decay to all warm facts using the config thresholds.
+    /// Pass `dry_run = true` to preview without writing.
+    pub async fn decay_facts(&self, dry_run: bool) -> crate::error::Result<crate::warm::DecayReport> {
+        self.warm.decay(
+            self.config.decay_half_life_days,
+            self.config.decay_min_confidence,
+            dry_run,
+        ).await
+    }
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
     }
@@ -232,6 +255,11 @@ impl Mnemos {
     pub async fn vacuum(&self) -> Result<()> {
         sqlx::query("VACUUM").execute(&self.pool).await?;
         Ok(())
+    }
+
+    /// Alias for vacuum — VACUUM the SQLite file and reclaim disk space.
+    pub async fn compact(&self) -> Result<()> {
+        self.vacuum().await
     }
 
     /// Upsert a Fact in Warm + (if embedder + lance available) write an embedding
@@ -376,6 +404,104 @@ impl Mnemos {
         self.hot.purge_expired().await
     }
 
+    /// Re-embed all Warm facts and Cold core memories with the current embedder.
+    ///
+    /// Needed after switching embedder models — old vectors in `vec_items` are keyed by
+    /// `(collection, id)` and replaced in place. Without reindexing, semantic search silently
+    /// ignores items that were embedded with a different `model_id`.
+    ///
+    /// Returns `None` immediately when no embedder is configured.
+    pub async fn reindex(&self) -> Option<ReindexReport> {
+        let embedder = self.embedder.as_ref()?;
+        let model = embedder.model_id();
+        let mut report = ReindexReport { model_id: model.clone(), ..Default::default() };
+
+        // Re-embed warm facts
+        let facts = match self.warm.all().await {
+            Ok(f) => f,
+            Err(e) => { tracing::warn!("reindex: cannot load facts: {e}"); return Some(report); }
+        };
+        for fact in &facts {
+            let text = format!("{} {} {}", fact.subject, fact.predicate, fact.object);
+            let payload = serde_json::json!({
+                "subject": fact.subject,
+                "predicate": fact.predicate,
+                "object": fact.object,
+                "confidence": fact.confidence,
+            });
+            match embedder.embed(&text).await {
+                Ok(v) => {
+                    if let Err(e) = self.vectors.upsert(
+                        FACTS_COLLECTION, &model,
+                        vec![(fact.id.clone(), text, Some(payload.to_string()), v)],
+                    ).await {
+                        tracing::warn!("reindex: vector upsert fact {}: {e}", fact.id);
+                        report.errors += 1;
+                    } else {
+                        report.facts_reindexed += 1;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("reindex: embed fact {}: {e}", fact.id);
+                    report.errors += 1;
+                }
+            }
+        }
+
+        // Re-embed cold core memories
+        let cores = match self.cold.list_core(None).await {
+            Ok(c) => c,
+            Err(e) => { tracing::warn!("reindex: cannot load core: {e}"); return Some(report); }
+        };
+        for core in &cores {
+            let text = format!("[{}] {}", core.category, core.content);
+            let payload = serde_json::json!({
+                "category": core.category,
+                "importance": core.importance,
+            });
+            match embedder.embed(&text).await {
+                Ok(v) => {
+                    if let Err(e) = self.vectors.upsert(
+                        CORE_COLLECTION, &model,
+                        vec![(core.id.clone(), text, Some(payload.to_string()), v)],
+                    ).await {
+                        tracing::warn!("reindex: vector upsert core {}: {e}", core.id);
+                        report.errors += 1;
+                    } else {
+                        report.core_reindexed += 1;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("reindex: embed core {}: {e}", core.id);
+                    report.errors += 1;
+                }
+            }
+        }
+
+        Some(report)
+    }
+
+    /// Returns the model_id currently in use by the embedder, if any.
+    pub fn embedder_model_id(&self) -> Option<String> {
+        self.embedder.as_ref().map(|e| e.model_id())
+    }
+
+    /// Returns the set of distinct model_ids stored in vec_items, if any differ from the
+    /// current embedder's model_id. Used by `mnemos doctor` to detect stale vectors.
+    pub async fn stale_vector_models(&self) -> Result<Vec<String>> {
+        let current = match self.embedder_model_id() {
+            Some(m) => m,
+            None => return Ok(Vec::new()),
+        };
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT DISTINCT model_id FROM vec_items WHERE model_id != ?1"
+        )
+        .bind(&current)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(m,)| m).collect())
+    }
+
     /// Aggregate counts across all layers.
     pub async fn stats(&self) -> Result<MnemosStats> {
         let facts = self.warm.count().await?;
@@ -418,13 +544,13 @@ impl Mnemos {
         }
         let mut notes_added = 0u64;
         for n in dump.notes {
-            if self.brain.create_note(&n.title, &n.content, n.tags).await.is_ok() {
+            if self.brain.import_note(n).await.is_ok() {
                 notes_added += 1;
             }
         }
         let mut edges_added = 0u64;
         for e in dump.edges {
-            if self.brain.connect(&e.from_id, &e.to_id, &e.relation).await.is_ok() {
+            if self.brain.import_edge(e).await.is_ok() {
                 edges_added += 1;
             }
         }
@@ -502,7 +628,7 @@ pub struct ImportReport {
 
 /// Lightweight projection of a vector-search hit. Always available so callers
 /// can compile without the `lance` feature.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SemHit {
     pub id: String,
     pub text: String,

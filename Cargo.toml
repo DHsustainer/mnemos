@@ -50,6 +50,10 @@ sha2 = "0.10"
 walkdir = "2"
 gray_matter = "0.2"
 git2 = { version = "0.19", default-features = false, features = ["vendored-libgit2"] }
+ratatui = "0.29"
+crossterm = { version = "0.28", features = ["event-stream"] }
+hmac = "0.12"
+hex = "0.4"
 
 mnemos = { path = "crates/mnemos" }
 llm-router = { path = "crates/llm-router" }

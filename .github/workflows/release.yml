@@ -7,6 +7,67 @@ on:
   workflow_dispatch:
 
 jobs:
+  # ── CLI binary release (no Tauri, no GUI deps, cross-compiled) ──────────────
+  cli:
+    name: CLI binary — ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            use_cross: false
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            use_cross: true
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            use_cross: false
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            use_cross: false
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            use_cross: false
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cross (ARM cross-compiler)
+        if: matrix.use_cross
+        run: cargo install cross --git https://github.com/cross-rs/cross --locked
+
+      - name: Build CLI (native)
+        if: "!matrix.use_cross"
+        run: cargo build -p mnemos-cli --release --target ${{ matrix.target }}
+
+      - name: Build CLI (cross)
+        if: matrix.use_cross
+        run: cross build -p mnemos-cli --release --target ${{ matrix.target }}
+
+      - name: Rename binary (Unix)
+        if: matrix.os != 'windows-latest'
+        run: |
+          mv target/${{ matrix.target }}/release/mnemos \
+             target/${{ matrix.target }}/release/mnemos-${{ matrix.target }}
+
+      - name: Rename binary (Windows)
+        if: matrix.os == 'windows-latest'
+        run: |
+          mv target/${{ matrix.target }}/release/mnemos.exe `
+             target/${{ matrix.target }}/release/mnemos-${{ matrix.target }}.exe
+
+      - name: Upload CLI binary
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: target/${{ matrix.target }}/release/mnemos-${{ matrix.target }}*
+
+  # ── Tauri GUI bundle ─────────────────────────────────────────────────────────
   release:
     strategy:
       fail-fast: false

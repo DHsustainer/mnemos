@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to Mnemos are documented here.
+Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+---
+
+## [Unreleased]
+
+### Added
+- `mnemos brain note add/list/show/update/delete` — full CLI for knowledge-graph notes
+- `mnemos brain task add/list/done/update/delete` — full CLI for tasks
+- `mnemos brain connect <from> <to>` — create directed edge between notes
+- `mnemos brain backlinks <id>` — list notes that link to a given note
+- `mnemos brain graph <id>` — ego-graph (root + neighbours + edges)
+- `mnemos brain disconnect <id>` — delete a graph edge by id
+- `mnemos compact` — VACUUM the SQLite database to reclaim disk space
+- `mnemos restore <path>` — restore database from a backup with confirmation guard
+- HTTP `GET /v1/tasks`, `POST /v1/tasks`, `GET/PUT/DELETE /v1/tasks/:id`
+- HTTP `POST /v1/notes/:id/connect`, `GET /v1/notes/:id/backlinks`, `GET /v1/notes/:id/graph`
+- HTTP `DELETE /v1/edges/:id`
+- HTTP `POST /v1/consolidate` — on-demand consolidation trigger
+- `/v1/search` now includes `notes` field alongside `facts` and `core`
+- `mnemos serve` now spawns the background consolidator (previously daemon-only)
+- Graceful shutdown: SIGTERM + Ctrl-C in both `mnemos serve` and `mnemos daemon`
+- `mnemos doctor` shows systemd/launchd service status on Linux/macOS
+- `scripts/install.sh` — `curl | bash` installer with guided first-time setup
+- `scripts/mnemos.service` — systemd user service file
+- `scripts/ai.digammastudio.mnemos.plist` — launchd agent for macOS
+- Memory decay (`mnemos memory decay [--dry-run]`) with configurable half-life
+- Webhook outbound notifications after consolidation (HMAC-SHA256 signed)
+- TUI dashboard (`mnemos dashboard`) — ratatui, auto-refresh, 3-layer view
+- `mnemos reindex` — re-embed facts + core with the current embedder model
+- HTTP API hardening: rate limiting, CORS, per-request tracing (tower-http)
+- ARM Linux binaries in CI (aarch64-linux via `cross`)
+- `mnemos init` writes a fully annotated YAML config
+
+### Fixed
+- `mnemos brain task done <id>` now errors if the task id does not exist (was silent)
+- `mcp_server.rs` split into `mod memory` + `mod brain` inline sub-modules
+- `install.sh` now distinguishes GitHub API rate-limit from network failure
+
+---
+
+## [0.1.0] — 2026-06
+
+### Added
+- 3-layer memory engine: Hot (episodes) / Warm (facts) / Cold (core + identity)
+- 27 MCP tools exposed over stdio JSON-RPC
+- Heuristic + LLM consolidation (Hot → Warm → Cold)
+- Hybrid search: FTS keyword + brute-force KNN cosine (RRF fusion)
+- Multilingual embeddings (`paraphrase-multilingual-MiniLM-L12-v2`, ES↔EN verified)
+- Field-level encryption at rest (XChaCha20-Poly1305)
+- Brain layer: knowledge-graph notes, edges, tasks (SQLite)
+- HTTP REST API (axum 0.7): `/v1/facts`, `/v1/core`, `/v1/episodes`, `/v1/search`, `/v1/notes`, `/v1/export`, `/v1/import`
+- Git-sync (`mnemos sync init/push/pull/status`)
+- Second-brain file watcher (Markdown indexer)
+- Session management + per-session skill activation
+- CLI: `mnemos chat`, `mnemos ask`, `mnemos memory`, `mnemos sessions`, `mnemos skills`, `mnemos doctor`, `mnemos backup`, `mnemos key generate`
+- `mnemos mcp serve` — MCP server on stdio (backward compat: `mnemos mcp` with no subcommand)

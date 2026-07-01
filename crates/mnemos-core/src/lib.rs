@@ -5,7 +5,10 @@ pub mod app;
 pub mod background;
 pub mod config;
 pub mod error;
+pub mod http_server;
 pub mod mcp_server;
+pub mod sync;
+pub mod webhook;
 
 pub use app::{build_embedder, App};
 pub use background::{run_once as consolidate_once, SynthesizerKind};

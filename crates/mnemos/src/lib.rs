@@ -29,5 +29,6 @@ pub use config::MnemosConfig;
 pub use embeddings::{Embedder, HashEmbedder};
 pub use error::{Error, Result};
 pub use sessions::SessionStore;
-pub use store::{ImportReport, Mnemos, MnemosExport, MnemosStats, SemHit};
+pub use store::{ImportReport, Mnemos, MnemosExport, MnemosStats, ReindexReport, SemHit};
 pub use types::{CoreMemory, Episode, Fact, Identity, Role, Session, SkillActivation, UserProfile};
+pub use warm::DecayReport;

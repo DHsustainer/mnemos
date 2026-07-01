@@ -451,3 +451,60 @@ async fn learn_and_forget_fact() {
     let facts = store.warm().by_subject("user").await.unwrap();
     assert!(!facts.iter().any(|x| x.id == id));
 }
+
+#[tokio::test]
+async fn decay_reduces_stale_facts() {
+    let (_d, store) = fresh().await;
+
+    // Insert a fact and then backdate its updated_at by 60 days (2 × 30-day half-life)
+    // so decay should reduce confidence from ~0.9 to ~0.225.
+    let mut fact = Fact::new("alice", "knows", "rust");
+    fact.confidence = 0.9;
+    store.warm().upsert(fact.clone()).await.unwrap();
+
+    sqlx::query("UPDATE facts SET updated_at = datetime('now', '-60 days') WHERE id = ?1")
+        .bind(&fact.id)
+        .execute(store.warm().pool_for_tests())
+        .await
+        .unwrap();
+
+    // Dry-run: counts without changes
+    let dry = store.decay_facts(true).await.unwrap();
+    assert_eq!(dry.facts_decayed, 1);
+    assert_eq!(dry.facts_pruned, 0);
+
+    // Verify confidence unchanged after dry run
+    let before = store.warm().by_subject("alice").await.unwrap();
+    assert!((before[0].confidence - 0.9).abs() < 0.01);
+
+    // Real run
+    let report = store.decay_facts(false).await.unwrap();
+    assert_eq!(report.facts_decayed, 1);
+    assert_eq!(report.facts_pruned, 0);
+
+    let after = store.warm().by_subject("alice").await.unwrap();
+    // 0.9 * 0.5^(60/30) = 0.9 * 0.25 = 0.225
+    assert!((after[0].confidence - 0.225).abs() < 0.01, "confidence={}", after[0].confidence);
+}
+
+#[tokio::test]
+async fn decay_prunes_very_stale_facts() {
+    let (_d, store) = fresh().await;
+
+    // A low-confidence fact backdated 365 days → will decay below min_confidence (0.05)
+    let mut fact = Fact::new("bob", "likes", "coffee");
+    fact.confidence = 0.3;
+    store.warm().upsert(fact.clone()).await.unwrap();
+
+    sqlx::query("UPDATE facts SET updated_at = datetime('now', '-365 days') WHERE id = ?1")
+        .bind(&fact.id)
+        .execute(store.warm().pool_for_tests())
+        .await
+        .unwrap();
+
+    let report = store.decay_facts(false).await.unwrap();
+    assert_eq!(report.facts_pruned, 1);
+
+    let remaining = store.warm().all().await.unwrap();
+    assert!(remaining.is_empty());
+}

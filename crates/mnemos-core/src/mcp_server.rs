@@ -1,20 +1,13 @@
-//! Mnemos MCP server (stdio JSON-RPC) — exposes the 3-layer memory + brain graph
+//! Mnemos MCP server (stdio JSON-RPC) — exposes 3-layer memory + brain graph
 //! to any MCP client (Claude Code, Cursor, etc.).
 //!
-//! Memory tools (19):
-//!   mnemos_recent, mnemos_facts, mnemos_core, mnemos_search,
-//!   mnemos_remember, mnemos_record_episode, mnemos_active_skills, mnemos_identity,
-//!   memory_learn, memory_forget, memory_define_identity,
-//!   memory_stats, memory_consolidate, memory_get_profile, memory_update_profile,
-//!   memory_prune, memory_export, memory_import, memory_recall, memory_recall_core
-//!
-//! Brain graph tools (8):
-//!   brain_create_note, brain_update_note, brain_search, brain_create_task,
-//!   brain_list_tasks, brain_connect, brain_backlinks, brain_graph
+//! Organized into logical sub-modules:
+//! - `memory`: 19 memory tools (mnemos_* and memory_*)
+//! - `brain`: 8 brain graph tools
 
 use crate::error::Result;
-use mnemos::{Episode, Mnemos, Role};
-use serde::{Deserialize, Serialize};
+use mnemos::Mnemos;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::Write;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -22,6 +15,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const SERVER_NAME: &str = "mnemos";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// ── protocol ──────────────────────────────────────────────────────────────────
 
 /// Run the MCP server on stdio until stdin closes.
 pub async fn serve_stdio(store: Mnemos) -> Result<()> {
@@ -52,9 +47,6 @@ pub async fn serve_stdio(store: Mnemos) -> Result<()> {
 
         // Notifications (no id) — no response expected.
         if id.is_none() {
-            if method.starts_with("notifications/") {
-                continue;
-            }
             continue;
         }
 
@@ -143,6 +135,8 @@ async fn handle(store: &Mnemos, method: &str, params: Value) -> anyhow::Result<V
     }
 }
 
+// ── resources ─────────────────────────────────────────────────────────────────
+
 async fn resource_definitions(store: &Mnemos) -> Vec<Value> {
     let mut out = vec![
         json!({
@@ -209,6 +203,8 @@ async fn read_resource(store: &Mnemos, uri: &str) -> anyhow::Result<String> {
         other => anyhow::bail!("unknown resource uri: {other}"),
     }
 }
+
+// ── prompts ───────────────────────────────────────────────────────────────────
 
 fn prompt_definitions() -> Vec<Value> {
     vec![
@@ -280,6 +276,8 @@ async fn get_prompt(store: &Mnemos, name: &str, args: Value) -> anyhow::Result<V
     }
 }
 
+// ── tool dispatch ─────────────────────────────────────────────────────────────
+
 #[derive(Debug, Deserialize)]
 struct ToolCall {
     name: String,
@@ -288,532 +286,559 @@ struct ToolCall {
 }
 
 fn tool_definitions() -> Vec<Value> {
-    vec![
-        // ── Existing memory tools ──────────────────────────────────────────────
-        json!({
-            "name": "mnemos_recent",
-            "description": "Recent Hot episodes for a session",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "session": { "type": "string", "default": "default" },
-                    "limit": { "type": "integer", "default": 20 }
-                }
-            }
-        }),
-        json!({
-            "name": "mnemos_facts",
-            "description": "All Warm semantic facts",
-            "inputSchema": { "type": "object", "properties": {} }
-        }),
-        json!({
-            "name": "mnemos_core",
-            "description": "Cold core memories",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "category": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "mnemos_search",
-            "description": "Hybrid search (semantic + keyword) across Warm facts and Cold core memories",
-            "inputSchema": {
-                "type": "object",
-                "required": ["query"],
-                "properties": {
-                    "query": { "type": "string" },
-                    "limit": { "type": "integer", "default": 10 }
-                }
-            }
-        }),
-        json!({
-            "name": "mnemos_remember",
-            "description": "Persist a Cold core memory",
-            "inputSchema": {
-                "type": "object",
-                "required": ["content"],
-                "properties": {
-                    "category": { "type": "string", "default": "general" },
-                    "content": { "type": "string" },
-                    "importance": { "type": "number", "default": 0.7 }
-                }
-            }
-        }),
-        json!({
-            "name": "mnemos_record_episode",
-            "description": "Append a Hot conversation episode",
-            "inputSchema": {
-                "type": "object",
-                "required": ["content"],
-                "properties": {
-                    "session": { "type": "string", "default": "default" },
-                    "role": { "type": "string", "enum": ["user","assistant","system","tool"], "default": "user" },
-                    "content": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "mnemos_active_skills",
-            "description": "List skills currently activated for a session",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "session": { "type": "string", "default": "default" }
-                }
-            }
-        }),
-        json!({
-            "name": "mnemos_identity",
-            "description": "Read the agent's identity (SOUL).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "name": { "type": "string", "default": "mnemos" }
-                }
-            }
-        }),
-        // ── New memory tools (parity with Go engine) ──────────────────────────
-        json!({
-            "name": "memory_learn",
-            "description": "Insert or update a semantic Warm fact as subject / predicate / object triple.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["subject", "predicate", "object"],
-                "properties": {
-                    "subject":   { "type": "string" },
-                    "predicate": { "type": "string" },
-                    "object":    { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "memory_forget",
-            "description": "Delete a memory by id. type must be 'fact' or 'core'.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["id", "type"],
-                "properties": {
-                    "id":   { "type": "string" },
-                    "type": { "type": "string", "enum": ["fact", "core"] }
-                }
-            }
-        }),
-        json!({
-            "name": "memory_define_identity",
-            "description": "Set the agent's identity name and SOUL string.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["name"],
-                "properties": {
-                    "name": { "type": "string" },
-                    "soul": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "memory_stats",
-            "description": "Return aggregate counts: facts, core memories, episodes, brain notes, vector items.",
-            "inputSchema": { "type": "object", "properties": {} }
-        }),
-        json!({
-            "name": "memory_consolidate",
-            "description": "Run one heuristic consolidation cycle: extract facts from expired episodes.",
-            "inputSchema": { "type": "object", "properties": {} }
-        }),
-        json!({
-            "name": "memory_get_profile",
-            "description": "Get the persisted user profile JSON.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "user_id": { "type": "string", "default": "default" }
-                }
-            }
-        }),
-        json!({
-            "name": "memory_update_profile",
-            "description": "Merge patch into the user profile JSON.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["patch"],
-                "properties": {
-                    "user_id": { "type": "string", "default": "default" },
-                    "patch":   { "type": "object" }
-                }
-            }
-        }),
-        json!({
-            "name": "memory_prune",
-            "description": "Purge expired Hot episodes. Returns count of removed rows.",
-            "inputSchema": { "type": "object", "properties": {} }
-        }),
-        json!({
-            "name": "memory_export",
-            "description": "Export all facts, core memories, and brain data as JSON.",
-            "inputSchema": { "type": "object", "properties": {} }
-        }),
-        json!({
-            "name": "memory_import",
-            "description": "Import a JSON snapshot produced by memory_export.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["data"],
-                "properties": {
-                    "data": { "type": "object", "description": "The snapshot JSON returned by memory_export" }
-                }
-            }
-        }),
-        json!({
-            "name": "memory_recall",
-            "description": "Hybrid search over Warm facts — formatted for context injection.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["query"],
-                "properties": {
-                    "query": { "type": "string" },
-                    "limit": { "type": "integer", "default": 10 }
-                }
-            }
-        }),
-        json!({
-            "name": "memory_recall_core",
-            "description": "Hybrid search over Cold core memories — formatted for context injection.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["query"],
-                "properties": {
-                    "query": { "type": "string" },
-                    "limit": { "type": "integer", "default": 10 }
-                }
-            }
-        }),
-        // ── Brain graph tools ─────────────────────────────────────────────────
-        json!({
-            "name": "brain_create_note",
-            "description": "Create a note in the knowledge graph.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["title", "content"],
-                "properties": {
-                    "title":   { "type": "string" },
-                    "content": { "type": "string" },
-                    "tags":    { "type": "array", "items": { "type": "string" } }
-                }
-            }
-        }),
-        json!({
-            "name": "brain_update_note",
-            "description": "Update title, content or tags of a note by id.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["id"],
-                "properties": {
-                    "id":      { "type": "string" },
-                    "title":   { "type": "string" },
-                    "content": { "type": "string" },
-                    "tags":    { "type": "array", "items": { "type": "string" } }
-                }
-            }
-        }),
-        json!({
-            "name": "brain_search",
-            "description": "Full-text search over brain notes.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["query"],
-                "properties": {
-                    "query": { "type": "string" },
-                    "limit": { "type": "integer", "default": 10 }
-                }
-            }
-        }),
-        json!({
-            "name": "brain_create_task",
-            "description": "Create a task, optionally linked to a note.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["title"],
-                "properties": {
-                    "title":    { "type": "string" },
-                    "priority": { "type": "integer", "default": 1 },
-                    "note_id":  { "type": "string" },
-                    "due_at":   { "type": "string", "description": "ISO-8601 datetime" }
-                }
-            }
-        }),
-        json!({
-            "name": "brain_list_tasks",
-            "description": "List tasks, optionally filtered by status (pending/in_progress/done/cancelled).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "status": { "type": "string", "enum": ["pending","in_progress","done","cancelled"] }
-                }
-            }
-        }),
-        json!({
-            "name": "brain_connect",
-            "description": "Create a directed edge between two notes in the knowledge graph.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["from_id", "to_id"],
-                "properties": {
-                    "from_id":  { "type": "string" },
-                    "to_id":    { "type": "string" },
-                    "relation": { "type": "string", "default": "related" }
-                }
-            }
-        }),
-        json!({
-            "name": "brain_backlinks",
-            "description": "Return all notes that link TO the given note id.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["id"],
-                "properties": {
-                    "id": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "brain_graph",
-            "description": "Return the ego-graph (root note + connected notes + edges) for a given note id.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["id"],
-                "properties": {
-                    "id": { "type": "string" }
-                }
-            }
-        }),
-    ]
+    [memory::definitions(), brain::definitions()].concat()
 }
 
 async fn call_tool(store: &Mnemos, name: &str, args: Value) -> anyhow::Result<String> {
-    match name {
-        "mnemos_recent" => {
-            let session = args.get("session").and_then(|v| v.as_str()).unwrap_or("default");
-            let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(20);
-            let recent = store.hot().recent(session, limit).await?;
-            Ok(serde_json::to_string(&recent)?)
-        }
-        "mnemos_facts" => {
-            let facts = store.warm().all().await?;
-            Ok(serde_json::to_string(&facts)?)
-        }
-        "mnemos_core" => {
-            let cat = args.get("category").and_then(|v| v.as_str());
-            let core = store.cold().list_core(cat).await?;
-            Ok(serde_json::to_string(&core)?)
-        }
-        "mnemos_search" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-            let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10);
-            let kws: Vec<String> = query
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|t| t.len() >= 2)
-                .map(|t| t.to_lowercase())
-                .collect();
-            let facts = store.warm().search(&kws, limit).await?;
-            let cores = store.cold().search_core(&kws, limit).await?;
-            #[derive(Serialize)]
-            struct Out<'a> {
-                facts: &'a [mnemos::Fact],
-                core: &'a [mnemos::CoreMemory],
+    if name.starts_with("brain_") {
+        brain::call(store, name, args).await
+    } else {
+        memory::call(store, name, args).await
+    }
+}
+
+// ── memory tools (19) ─────────────────────────────────────────────────────────
+
+mod memory {
+    use mnemos::{Episode, Mnemos, Role};
+    use serde::Serialize;
+    use serde_json::{json, Value};
+
+    pub fn definitions() -> Vec<Value> {
+        vec![
+            json!({
+                "name": "mnemos_recent",
+                "description": "Recent Hot episodes for a session",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "session": { "type": "string", "default": "default" },
+                        "limit": { "type": "integer", "default": 20 }
+                    }
+                }
+            }),
+            json!({
+                "name": "mnemos_facts",
+                "description": "All Warm semantic facts",
+                "inputSchema": { "type": "object", "properties": {} }
+            }),
+            json!({
+                "name": "mnemos_core",
+                "description": "Cold core memories",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "category": { "type": "string" }
+                    }
+                }
+            }),
+            json!({
+                "name": "mnemos_search",
+                "description": "Hybrid search (semantic + keyword) across Warm facts and Cold core memories",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {
+                        "query": { "type": "string" },
+                        "limit": { "type": "integer", "default": 10 }
+                    }
+                }
+            }),
+            json!({
+                "name": "mnemos_remember",
+                "description": "Persist a Cold core memory",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["content"],
+                    "properties": {
+                        "category": { "type": "string", "default": "general" },
+                        "content": { "type": "string" },
+                        "importance": { "type": "number", "default": 0.7 }
+                    }
+                }
+            }),
+            json!({
+                "name": "mnemos_record_episode",
+                "description": "Append a Hot conversation episode",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["content"],
+                    "properties": {
+                        "session": { "type": "string", "default": "default" },
+                        "role": { "type": "string", "enum": ["user","assistant","system","tool"], "default": "user" },
+                        "content": { "type": "string" }
+                    }
+                }
+            }),
+            json!({
+                "name": "mnemos_active_skills",
+                "description": "List skills currently activated for a session",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "session": { "type": "string", "default": "default" }
+                    }
+                }
+            }),
+            json!({
+                "name": "mnemos_identity",
+                "description": "Read the agent's identity (SOUL).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "default": "mnemos" }
+                    }
+                }
+            }),
+            json!({
+                "name": "memory_learn",
+                "description": "Insert or update a semantic Warm fact as subject / predicate / object triple.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["subject", "predicate", "object"],
+                    "properties": {
+                        "subject":   { "type": "string" },
+                        "predicate": { "type": "string" },
+                        "object":    { "type": "string" }
+                    }
+                }
+            }),
+            json!({
+                "name": "memory_forget",
+                "description": "Delete a memory by id. type must be 'fact' or 'core'.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["id", "type"],
+                    "properties": {
+                        "id":   { "type": "string" },
+                        "type": { "type": "string", "enum": ["fact", "core"] }
+                    }
+                }
+            }),
+            json!({
+                "name": "memory_define_identity",
+                "description": "Set the agent's identity name and SOUL string.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["name"],
+                    "properties": {
+                        "name": { "type": "string" },
+                        "soul": { "type": "string" }
+                    }
+                }
+            }),
+            json!({
+                "name": "memory_stats",
+                "description": "Return aggregate counts: facts, core memories, episodes, brain notes, vector items.",
+                "inputSchema": { "type": "object", "properties": {} }
+            }),
+            json!({
+                "name": "memory_consolidate",
+                "description": "Run one heuristic consolidation cycle: extract facts from expired episodes.",
+                "inputSchema": { "type": "object", "properties": {} }
+            }),
+            json!({
+                "name": "memory_get_profile",
+                "description": "Get the persisted user profile JSON.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "user_id": { "type": "string", "default": "default" }
+                    }
+                }
+            }),
+            json!({
+                "name": "memory_update_profile",
+                "description": "Merge patch into the user profile JSON.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["patch"],
+                    "properties": {
+                        "user_id": { "type": "string", "default": "default" },
+                        "patch":   { "type": "object" }
+                    }
+                }
+            }),
+            json!({
+                "name": "memory_prune",
+                "description": "Purge expired Hot episodes. Returns count of removed rows.",
+                "inputSchema": { "type": "object", "properties": {} }
+            }),
+            json!({
+                "name": "memory_export",
+                "description": "Export all facts, core memories, and brain data as JSON.",
+                "inputSchema": { "type": "object", "properties": {} }
+            }),
+            json!({
+                "name": "memory_import",
+                "description": "Import a JSON snapshot produced by memory_export.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["data"],
+                    "properties": {
+                        "data": { "type": "object", "description": "The snapshot JSON returned by memory_export" }
+                    }
+                }
+            }),
+            json!({
+                "name": "memory_recall",
+                "description": "Hybrid search over Warm facts — formatted for context injection.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {
+                        "query": { "type": "string" },
+                        "limit": { "type": "integer", "default": 10 }
+                    }
+                }
+            }),
+            json!({
+                "name": "memory_recall_core",
+                "description": "Hybrid search over Cold core memories — formatted for context injection.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {
+                        "query": { "type": "string" },
+                        "limit": { "type": "integer", "default": 10 }
+                    }
+                }
+            }),
+        ]
+    }
+
+    pub async fn call(store: &Mnemos, name: &str, args: Value) -> anyhow::Result<String> {
+        match name {
+            "mnemos_recent" => {
+                let session = args.get("session").and_then(|v| v.as_str()).unwrap_or("default");
+                let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(20);
+                let recent = store.hot().recent(session, limit).await?;
+                Ok(serde_json::to_string(&recent)?)
             }
-            Ok(serde_json::to_string(&Out {
-                facts: &facts,
-                core: &cores,
-            })?)
-        }
-        "mnemos_remember" => {
-            let cat = args.get("category").and_then(|v| v.as_str()).unwrap_or("general");
-            let content = args.get("content").and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("missing content"))?;
-            let importance = args.get("importance").and_then(|v| v.as_f64())
-                .map(|v| v as f32).unwrap_or(0.7).clamp(0.0, 1.0);
-            let session = args.get("source_session").and_then(|v| v.as_str());
-            let agent = args.get("source_agent").and_then(|v| v.as_str()).unwrap_or("mcp:remember");
-            let trust = args.get("trust_level").and_then(|v| v.as_f64()).map(|v| v as f32).unwrap_or(1.0);
-            let cm = store.put_core_with_source(cat, content, importance, session, agent, trust).await?;
-            Ok(serde_json::to_string(&cm)?)
-        }
-        "mnemos_record_episode" => {
-            let session = args.get("session").and_then(|v| v.as_str()).unwrap_or("default");
-            let role = args
-                .get("role")
-                .and_then(|v| v.as_str())
-                .and_then(Role::from_str)
-                .unwrap_or(Role::User);
-            let content = args
-                .get("content")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("missing content"))?;
-            let ep = store
-                .hot()
-                .append(Episode::new(session, role, content))
-                .await?;
-            Ok(serde_json::to_string(&ep)?)
-        }
-        "mnemos_active_skills" => {
-            let session = args.get("session").and_then(|v| v.as_str()).unwrap_or("default");
-            let skills = store.sessions().active_skills(session).await?;
-            Ok(serde_json::to_string(&skills)?)
-        }
-        "mnemos_identity" => {
-            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("mnemos");
-            let id = store.cold().get_identity(name).await?;
-            Ok(serde_json::to_string(&id)?)
-        }
-        // ── New memory tools ──────────────────────────────────────────────────
-        "memory_learn" => {
-            let subject     = args.get("subject").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing subject"))?;
-            let predicate   = args.get("predicate").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing predicate"))?;
-            let object      = args.get("object").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing object"))?;
-            let session     = args.get("source_session").and_then(|v| v.as_str());
-            let agent       = args.get("source_agent").and_then(|v| v.as_str()).unwrap_or("mcp:memory_learn");
-            let trust_level = args.get("trust_level").and_then(|v| v.as_f64()).map(|v| v as f32).unwrap_or(1.0);
-            use mnemos::types::Fact;
-            let mut f = Fact::new(subject, predicate, object);
-            f.source_session = session.map(String::from);
-            f.source_agent = agent.into();
-            f.trust_level = trust_level;
-            let stored = store.upsert_fact(f).await?;
-            Ok(serde_json::to_string(&stored)?)
-        }
-        "memory_forget" => {
-            let id   = args.get("id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing id"))?;
-            let kind = args.get("type").and_then(|v| v.as_str()).unwrap_or("fact");
-            match kind {
-                "core" => store.forget_core(id).await?,
-                _      => store.forget_fact(id).await?,
+            "mnemos_facts" => {
+                let facts = store.warm().all().await?;
+                Ok(serde_json::to_string(&facts)?)
             }
-            Ok(format!(r#"{{"deleted":"{}","type":"{}"}}"#, id, kind))
-        }
-        "memory_define_identity" => {
-            let name = args.get("name").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing name"))?;
-            let soul = args.get("soul").and_then(|v| v.as_str());
-            let id = store.cold().set_identity(name, soul).await?;
-            Ok(serde_json::to_string(&id)?)
-        }
-        "memory_stats" => {
-            let stats = store.stats().await?;
-            Ok(serde_json::to_string(&stats)?)
-        }
-        "memory_consolidate" => {
-            use mnemos::consolidator::{Consolidator, HeuristicSynthesizer};
-            let c = Consolidator::new(store.clone(), HeuristicSynthesizer);
-            let report = c.run_once().await?;
-            Ok(serde_json::to_string(&report)?)
-        }
-        "memory_get_profile" => {
-            let user_id = args.get("user_id").and_then(|v| v.as_str()).unwrap_or("default");
-            let p = store.cold().get_user_profile(user_id).await?;
-            Ok(serde_json::to_string(&p)?)
-        }
-        "memory_update_profile" => {
-            let user_id = args.get("user_id").and_then(|v| v.as_str()).unwrap_or("default");
-            let patch   = args.get("patch").cloned().unwrap_or(serde_json::json!({}));
-            let current = store.cold().get_user_profile(user_id).await?;
-            let mut merged = current
-                .map(|p| p.profile)
-                .unwrap_or(serde_json::json!({}));
-            if let (serde_json::Value::Object(base), serde_json::Value::Object(pmap)) =
-                (&mut merged, &patch)
-            {
-                for (k, v) in pmap { base.insert(k.clone(), v.clone()); }
+            "mnemos_core" => {
+                let cat = args.get("category").and_then(|v| v.as_str());
+                let core = store.cold().list_core(cat).await?;
+                Ok(serde_json::to_string(&core)?)
             }
-            let updated = store.cold().set_user_profile(user_id, merged).await?;
-            Ok(serde_json::to_string(&updated)?)
+            "mnemos_search" => {
+                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10);
+                let kws: Vec<String> = query
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|t| t.len() >= 2)
+                    .map(|t| t.to_lowercase())
+                    .collect();
+                let facts = store.warm().search(&kws, limit).await?;
+                let cores = store.cold().search_core(&kws, limit).await?;
+                #[derive(Serialize)]
+                struct Out<'a> {
+                    facts: &'a [mnemos::Fact],
+                    core: &'a [mnemos::CoreMemory],
+                }
+                Ok(serde_json::to_string(&Out { facts: &facts, core: &cores })?)
+            }
+            "mnemos_remember" => {
+                let cat = args.get("category").and_then(|v| v.as_str()).unwrap_or("general");
+                let content = args.get("content").and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("missing content"))?;
+                let importance = args.get("importance").and_then(|v| v.as_f64())
+                    .map(|v| v as f32).unwrap_or(0.7).clamp(0.0, 1.0);
+                let session = args.get("source_session").and_then(|v| v.as_str());
+                let agent = args.get("source_agent").and_then(|v| v.as_str()).unwrap_or("mcp:remember");
+                let trust = args.get("trust_level").and_then(|v| v.as_f64()).map(|v| v as f32).unwrap_or(1.0);
+                let cm = store.put_core_with_source(cat, content, importance, session, agent, trust).await?;
+                Ok(serde_json::to_string(&cm)?)
+            }
+            "mnemos_record_episode" => {
+                let session = args.get("session").and_then(|v| v.as_str()).unwrap_or("default");
+                let role = args
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .and_then(Role::from_str)
+                    .unwrap_or(Role::User);
+                let content = args
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("missing content"))?;
+                let ep = store.hot().append(Episode::new(session, role, content)).await?;
+                Ok(serde_json::to_string(&ep)?)
+            }
+            "mnemos_active_skills" => {
+                let session = args.get("session").and_then(|v| v.as_str()).unwrap_or("default");
+                let skills = store.sessions().active_skills(session).await?;
+                Ok(serde_json::to_string(&skills)?)
+            }
+            "mnemos_identity" => {
+                let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("mnemos");
+                let id = store.cold().get_identity(name).await?;
+                Ok(serde_json::to_string(&id)?)
+            }
+            "memory_learn" => {
+                let subject   = args.get("subject").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing subject"))?;
+                let predicate = args.get("predicate").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing predicate"))?;
+                let object    = args.get("object").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing object"))?;
+                let session     = args.get("source_session").and_then(|v| v.as_str());
+                let agent       = args.get("source_agent").and_then(|v| v.as_str()).unwrap_or("mcp:memory_learn");
+                let trust_level = args.get("trust_level").and_then(|v| v.as_f64()).map(|v| v as f32).unwrap_or(1.0);
+                use mnemos::types::Fact;
+                let mut f = Fact::new(subject, predicate, object);
+                f.source_session = session.map(String::from);
+                f.source_agent = agent.into();
+                f.trust_level = trust_level;
+                let stored = store.upsert_fact(f).await?;
+                Ok(serde_json::to_string(&stored)?)
+            }
+            "memory_forget" => {
+                let id   = args.get("id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing id"))?;
+                let kind = args.get("type").and_then(|v| v.as_str()).unwrap_or("fact");
+                match kind {
+                    "core" => store.forget_core(id).await?,
+                    _      => store.forget_fact(id).await?,
+                }
+                Ok(format!(r#"{{"deleted":"{}","type":"{}"}}"#, id, kind))
+            }
+            "memory_define_identity" => {
+                let name = args.get("name").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing name"))?;
+                let soul = args.get("soul").and_then(|v| v.as_str());
+                let id = store.cold().set_identity(name, soul).await?;
+                Ok(serde_json::to_string(&id)?)
+            }
+            "memory_stats" => {
+                let stats = store.stats().await?;
+                Ok(serde_json::to_string(&stats)?)
+            }
+            "memory_consolidate" => {
+                use mnemos::consolidator::{Consolidator, HeuristicSynthesizer};
+                let c = Consolidator::new(store.clone(), HeuristicSynthesizer);
+                let report = c.run_once().await?;
+                Ok(serde_json::to_string(&report)?)
+            }
+            "memory_get_profile" => {
+                let user_id = args.get("user_id").and_then(|v| v.as_str()).unwrap_or("default");
+                let p = store.cold().get_user_profile(user_id).await?;
+                Ok(serde_json::to_string(&p)?)
+            }
+            "memory_update_profile" => {
+                let user_id = args.get("user_id").and_then(|v| v.as_str()).unwrap_or("default");
+                let patch   = args.get("patch").cloned().unwrap_or(serde_json::json!({}));
+                let current = store.cold().get_user_profile(user_id).await?;
+                let mut merged = current
+                    .map(|p| p.profile)
+                    .unwrap_or(serde_json::json!({}));
+                if let (serde_json::Value::Object(base), serde_json::Value::Object(pmap)) =
+                    (&mut merged, &patch)
+                {
+                    for (k, v) in pmap { base.insert(k.clone(), v.clone()); }
+                }
+                let updated = store.cold().set_user_profile(user_id, merged).await?;
+                Ok(serde_json::to_string(&updated)?)
+            }
+            "memory_prune" => {
+                let n = store.prune().await?;
+                Ok(format!(r#"{{"pruned":{}}}"#, n))
+            }
+            "memory_export" => {
+                let dump = store.export().await?;
+                Ok(serde_json::to_string(&dump)?)
+            }
+            "memory_import" => {
+                let data = args.get("data").cloned().ok_or_else(|| anyhow::anyhow!("missing data"))?;
+                let dump: mnemos::MnemosExport = serde_json::from_value(data)?;
+                let report = store.import(dump).await?;
+                Ok(serde_json::to_string(&report)?)
+            }
+            "memory_recall" => {
+                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10) as usize;
+                let hits = store.hybrid_search_facts(query, limit).await?;
+                let text = hits.iter().map(|h| format!("- {}", h.text)).collect::<Vec<_>>().join("\n");
+                Ok(text)
+            }
+            "memory_recall_core" => {
+                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10) as usize;
+                let hits = store.hybrid_search_core(query, limit).await?;
+                let text = hits.iter().map(|h| format!("- {}", h.text)).collect::<Vec<_>>().join("\n");
+                Ok(text)
+            }
+            other => anyhow::bail!("unknown memory tool: {other}"),
         }
-        "memory_prune" => {
-            let n = store.prune().await?;
-            Ok(format!(r#"{{"pruned":{}}}"#, n))
+    }
+}
+
+// ── brain graph tools (8) ─────────────────────────────────────────────────────
+
+mod brain {
+    use mnemos::Mnemos;
+    use serde_json::{json, Value};
+
+    pub fn definitions() -> Vec<Value> {
+        vec![
+            json!({
+                "name": "brain_create_note",
+                "description": "Create a note in the knowledge graph.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["title", "content"],
+                    "properties": {
+                        "title":   { "type": "string" },
+                        "content": { "type": "string" },
+                        "tags":    { "type": "array", "items": { "type": "string" } }
+                    }
+                }
+            }),
+            json!({
+                "name": "brain_update_note",
+                "description": "Update title, content or tags of a note by id.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["id"],
+                    "properties": {
+                        "id":      { "type": "string" },
+                        "title":   { "type": "string" },
+                        "content": { "type": "string" },
+                        "tags":    { "type": "array", "items": { "type": "string" } }
+                    }
+                }
+            }),
+            json!({
+                "name": "brain_search",
+                "description": "Full-text search over brain notes.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {
+                        "query": { "type": "string" },
+                        "limit": { "type": "integer", "default": 10 }
+                    }
+                }
+            }),
+            json!({
+                "name": "brain_create_task",
+                "description": "Create a task, optionally linked to a note.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["title"],
+                    "properties": {
+                        "title":    { "type": "string" },
+                        "priority": { "type": "integer", "default": 1 },
+                        "note_id":  { "type": "string" },
+                        "due_at":   { "type": "string", "description": "ISO-8601 datetime" }
+                    }
+                }
+            }),
+            json!({
+                "name": "brain_list_tasks",
+                "description": "List tasks, optionally filtered by status (pending/in_progress/done/cancelled).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "status": { "type": "string", "enum": ["pending","in_progress","done","cancelled"] }
+                    }
+                }
+            }),
+            json!({
+                "name": "brain_connect",
+                "description": "Create a directed edge between two notes in the knowledge graph.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["from_id", "to_id"],
+                    "properties": {
+                        "from_id":  { "type": "string" },
+                        "to_id":    { "type": "string" },
+                        "relation": { "type": "string", "default": "related" }
+                    }
+                }
+            }),
+            json!({
+                "name": "brain_backlinks",
+                "description": "Return all notes that link TO the given note id.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["id"],
+                    "properties": {
+                        "id": { "type": "string" }
+                    }
+                }
+            }),
+            json!({
+                "name": "brain_graph",
+                "description": "Return the ego-graph (root note + connected notes + edges) for a given note id.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["id"],
+                    "properties": {
+                        "id": { "type": "string" }
+                    }
+                }
+            }),
+        ]
+    }
+
+    pub async fn call(store: &Mnemos, name: &str, args: Value) -> anyhow::Result<String> {
+        match name {
+            "brain_create_note" => {
+                let title   = args.get("title").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing title"))?;
+                let content = args.get("content").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing content"))?;
+                let tags: Vec<String> = args.get("tags")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let note = store.brain().create_note(title, content, tags).await?;
+                Ok(serde_json::to_string(&note)?)
+            }
+            "brain_update_note" => {
+                let id      = args.get("id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing id"))?;
+                let title   = args.get("title").and_then(|v| v.as_str());
+                let content = args.get("content").and_then(|v| v.as_str());
+                let tags: Option<Vec<String>> = args.get("tags")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect());
+                let note = store.brain().update_note(id, title, content, tags).await?;
+                Ok(serde_json::to_string(&note)?)
+            }
+            "brain_search" => {
+                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10);
+                let notes = store.brain().search_notes(query, limit).await?;
+                Ok(serde_json::to_string(&notes)?)
+            }
+            "brain_create_task" => {
+                let title    = args.get("title").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing title"))?;
+                let priority = args.get("priority").and_then(|v| v.as_i64()).unwrap_or(1);
+                let note_id  = args.get("note_id").and_then(|v| v.as_str());
+                let due_at   = args.get("due_at").and_then(|v| v.as_str())
+                    .and_then(|s| s.parse::<chrono::DateTime<chrono::Utc>>().ok());
+                let task = store.brain().create_task(title, priority, note_id, due_at).await?;
+                Ok(serde_json::to_string(&task)?)
+            }
+            "brain_list_tasks" => {
+                let status = args.get("status").and_then(|v| v.as_str());
+                let tasks = store.brain().list_tasks(status).await?;
+                Ok(serde_json::to_string(&tasks)?)
+            }
+            "brain_connect" => {
+                let from_id  = args.get("from_id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing from_id"))?;
+                let to_id    = args.get("to_id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing to_id"))?;
+                let relation = args.get("relation").and_then(|v| v.as_str()).unwrap_or("related");
+                let edge = store.brain().connect(from_id, to_id, relation).await?;
+                Ok(serde_json::to_string(&edge)?)
+            }
+            "brain_backlinks" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing id"))?;
+                let notes = store.brain().backlinks(id).await?;
+                Ok(serde_json::to_string(&notes)?)
+            }
+            "brain_graph" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing id"))?;
+                let graph = store.brain().graph(id).await?;
+                Ok(serde_json::to_string(&graph)?)
+            }
+            other => anyhow::bail!("unknown brain tool: {other}"),
         }
-        "memory_export" => {
-            let dump = store.export().await?;
-            Ok(serde_json::to_string(&dump)?)
-        }
-        "memory_import" => {
-            let data = args.get("data").cloned().ok_or_else(|| anyhow::anyhow!("missing data"))?;
-            let dump: mnemos::MnemosExport = serde_json::from_value(data)?;
-            let report = store.import(dump).await?;
-            Ok(serde_json::to_string(&report)?)
-        }
-        "memory_recall" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-            let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10) as usize;
-            let hits = store.hybrid_search_facts(query, limit).await?;
-            let text = hits.iter().map(|h| format!("- {}", h.text)).collect::<Vec<_>>().join("\n");
-            Ok(text)
-        }
-        "memory_recall_core" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-            let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10) as usize;
-            let hits = store.hybrid_search_core(query, limit).await?;
-            let text = hits.iter().map(|h| format!("- {}", h.text)).collect::<Vec<_>>().join("\n");
-            Ok(text)
-        }
-        // ── Brain graph tools ─────────────────────────────────────────────────
-        "brain_create_note" => {
-            let title   = args.get("title").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing title"))?;
-            let content = args.get("content").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing content"))?;
-            let tags: Vec<String> = args.get("tags")
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            let note = store.brain().create_note(title, content, tags).await?;
-            Ok(serde_json::to_string(&note)?)
-        }
-        "brain_update_note" => {
-            let id      = args.get("id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing id"))?;
-            let title   = args.get("title").and_then(|v| v.as_str());
-            let content = args.get("content").and_then(|v| v.as_str());
-            let tags: Option<Vec<String>> = args.get("tags")
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect());
-            let note = store.brain().update_note(id, title, content, tags).await?;
-            Ok(serde_json::to_string(&note)?)
-        }
-        "brain_search" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-            let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10);
-            let notes = store.brain().search_notes(query, limit).await?;
-            Ok(serde_json::to_string(&notes)?)
-        }
-        "brain_create_task" => {
-            let title    = args.get("title").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing title"))?;
-            let priority = args.get("priority").and_then(|v| v.as_i64()).unwrap_or(1);
-            let note_id  = args.get("note_id").and_then(|v| v.as_str());
-            let due_at   = args.get("due_at").and_then(|v| v.as_str())
-                .and_then(|s| s.parse::<chrono::DateTime<chrono::Utc>>().ok());
-            let task = store.brain().create_task(title, priority, note_id, due_at).await?;
-            Ok(serde_json::to_string(&task)?)
-        }
-        "brain_list_tasks" => {
-            let status = args.get("status").and_then(|v| v.as_str());
-            let tasks = store.brain().list_tasks(status).await?;
-            Ok(serde_json::to_string(&tasks)?)
-        }
-        "brain_connect" => {
-            let from_id  = args.get("from_id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing from_id"))?;
-            let to_id    = args.get("to_id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing to_id"))?;
-            let relation = args.get("relation").and_then(|v| v.as_str()).unwrap_or("related");
-            let edge = store.brain().connect(from_id, to_id, relation).await?;
-            Ok(serde_json::to_string(&edge)?)
-        }
-        "brain_backlinks" => {
-            let id = args.get("id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing id"))?;
-            let notes = store.brain().backlinks(id).await?;
-            Ok(serde_json::to_string(&notes)?)
-        }
-        "brain_graph" => {
-            let id = args.get("id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("missing id"))?;
-            let graph = store.brain().graph(id).await?;
-            Ok(serde_json::to_string(&graph)?)
-        }
-        other => anyhow::bail!("unknown tool: {other}"),
     }
 }

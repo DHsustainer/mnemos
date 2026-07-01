@@ -1,0 +1,28 @@
+[Unit]
+Description=Mnemos — persistent AI memory engine
+Documentation=https://github.com/DHsustainer/mnemos
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/mnemos daemon
+Restart=on-failure
+RestartSec=5
+
+# Run as the logged-in user (install with: systemctl --user enable mnemos)
+# Data directory is picked up from ~/.mnemos/config.yaml automatically.
+
+# Optional: override data dir
+# Environment=MNEMOS_DATA_DIR=%h/.mnemos
+
+# Optional: enable encryption (or set mnemos.encryption_key in config.yaml)
+# Environment=MNEMOS_KEY=your-64-char-hex-key
+
+# Optional: enable HTTP API key
+# Environment=MNEMOS_HTTP_KEY=your-api-key
+
+# Safety hardening (user-service context — kernel-level isolation not available)
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

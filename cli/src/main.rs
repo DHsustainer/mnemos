@@ -1,3 +1,5 @@
+mod dashboard;
+
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use futures::StreamExt;
@@ -72,11 +74,150 @@ enum Cmd {
         #[arg(short, long)]
         to: Option<PathBuf>,
     },
+    /// Restore the database from a backup file produced by `mnemos backup`
+    Restore {
+        /// Path to the backup .db file
+        from: PathBuf,
+    },
     /// Manage encryption keys
     Key {
         #[command(subcommand)]
         op: KeyOp,
     },
+    /// Start the HTTP REST API server
+    Serve {
+        /// Bind address (default: 127.0.0.1)
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// TCP port (default: 3001)
+        #[arg(short, long, default_value_t = 3001)]
+        port: u16,
+        /// Max requests per minute per API key on /v1/* (overrides config)
+        #[arg(long)]
+        rate_limit: Option<u32>,
+    },
+    /// Sync Mnemos DB across machines via git
+    Sync {
+        #[command(subcommand)]
+        op: SyncOp,
+    },
+    /// Interactive TUI dashboard (live stats, facts, core, episodes)
+    Dashboard {
+        /// Session to inspect for hot episodes
+        #[arg(short, long, default_value = "default")]
+        session: String,
+    },
+    /// Re-embed all facts and core memories with the current embedder.
+    /// Run after changing the embedder model to avoid stale/ignored vectors.
+    Reindex,
+    /// Knowledge graph: notes, tasks, and connections
+    Brain {
+        #[command(subcommand)]
+        op: BrainOp,
+    },
+    /// VACUUM the SQLite database and checkpoint the WAL to reclaim disk space
+    Compact,
+}
+
+#[derive(Subcommand)]
+enum BrainOp {
+    /// Manage knowledge-graph notes
+    Note {
+        #[command(subcommand)]
+        op: NoteOp,
+    },
+    /// Manage tasks
+    Task {
+        #[command(subcommand)]
+        op: TaskOp,
+    },
+    /// Connect two notes with a directed edge
+    Connect {
+        /// Source note id
+        from: String,
+        /// Target note id
+        to: String,
+        /// Edge relation label (default: related)
+        #[arg(short, long, default_value = "related")]
+        relation: String,
+    },
+    /// List notes that link TO a given note id
+    Backlinks { id: String },
+    /// Show ego-graph for a note (node + neighbours + edges)
+    Graph { id: String },
+    /// Remove a graph edge by its id
+    Disconnect { id: String },
+}
+
+#[derive(Subcommand)]
+enum NoteOp {
+    /// Create a new note
+    Add {
+        /// Note title
+        title: String,
+        /// Note body (Markdown)
+        content: String,
+        /// Tags (repeatable: -t foo -t bar)
+        #[arg(short, long = "tag")]
+        tags: Vec<String>,
+    },
+    /// List notes, optionally filtered by a search query
+    List {
+        /// Full-text search query
+        #[arg(short, long)]
+        query: Option<String>,
+    },
+    /// Show a single note by id
+    Show { id: String },
+    /// Edit a note's title, content, or tags
+    Update {
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        content: Option<String>,
+        /// Replace all tags (repeatable: --tag foo --tag bar)
+        #[arg(long = "tag")]
+        tags: Option<Vec<String>>,
+    },
+    /// Delete a note by id
+    Delete { id: String },
+}
+
+#[derive(Subcommand)]
+enum TaskOp {
+    /// Create a new task
+    Add {
+        /// Task title
+        title: String,
+        /// Priority (lower = more urgent; default 1)
+        #[arg(short, long, default_value_t = 1)]
+        priority: i64,
+        /// Link to a note by id
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// List tasks, optionally filtered by status
+    List {
+        /// Filter by status: pending | in_progress | done | cancelled
+        #[arg(short, long)]
+        status: Option<String>,
+    },
+    /// Mark a task as done
+    Done { id: String },
+    /// Update a task's status, title, or priority
+    Update {
+        id: String,
+        /// New status: pending | in_progress | done | cancelled
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        priority: Option<i64>,
+    },
+    /// Delete a task by id
+    Delete { id: String },
 }
 
 #[derive(Subcommand)]
@@ -104,6 +245,14 @@ enum MemoryOp {
     },
     /// Forget a Warm fact or Cold core memory by id
     Forget { id: String },
+    /// Apply confidence decay to warm facts (time-based half-life).
+    /// Confidence halves every `decay_half_life_days` (default: 30 days).
+    /// Facts below `decay_min_confidence` (default: 0.05) are deleted.
+    Decay {
+        /// Preview what would change without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -165,6 +314,39 @@ enum KeyOp {
     Generate,
 }
 
+#[derive(Subcommand)]
+enum SyncOp {
+    /// Initialise the sync git repo (clone from remote or create local)
+    Init {
+        /// Git remote URL to clone from (optional — omit for local-only)
+        remote: Option<String>,
+        /// Override the sync directory
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Export DB snapshot and push to git remote
+    Push {
+        /// Custom commit message
+        #[arg(short, long)]
+        message: Option<String>,
+        /// Override the sync directory
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Pull from git remote and import snapshot into local DB
+    Pull {
+        /// Override the sync directory
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Show git status of the sync directory
+    Status {
+        /// Override the sync directory
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let _log_guard = init_logging();
@@ -180,10 +362,19 @@ async fn main() -> Result<()> {
         Cmd::Init { identity } => {
             let mut cfg = AppConfig::default();
             if let Some(id) = identity {
-                cfg.identity = id;
+                cfg.identity = id.clone();
             }
-            let path = cfg.save(cli.config.as_deref())?;
-            println!("wrote default config to {}", path.display());
+            // Write a full annotated config instead of bare defaults
+            let path = cli.config.as_deref().map(PathBuf::from)
+                .unwrap_or_else(AppConfig::default_path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let identity_name = cfg.identity.clone();
+            let data_dir = cfg.mnemos.data_dir.display().to_string();
+            std::fs::write(&path, full_config_template(&identity_name, &data_dir))?;
+            println!("wrote config to {}", path.display());
+
             // Seed identity from local SOUL.md / USER.md if present.
             let app = App::boot(cfg).await?;
             let soul = PathBuf::from("SOUL.md");
@@ -193,12 +384,8 @@ async fn main() -> Result<()> {
                 "initialised memory at {}",
                 app.config.mnemos.data_dir.display()
             );
-            if soul.exists() {
-                println!("seeded identity from SOUL.md");
-            }
-            if user.exists() {
-                println!("seeded user profile from USER.md");
-            }
+            if soul.exists() { println!("seeded identity from SOUL.md"); }
+            if user.exists() { println!("seeded user profile from USER.md"); }
         }
         Cmd::Chat { session, no_stream } => {
             let app = App::boot(config).await?;
@@ -249,7 +436,7 @@ async fn main() -> Result<()> {
         Cmd::Memory { op } => {
             // Abrir con embedder (si está configurado) para que `remember` embeba y
             // `search` pueda hacer búsqueda semántica. Sin embedder → solo keyword.
-            let embedder = mnemos_core::build_embedder(&config.embedder);
+            let embedder = mnemos_core::build_embedder(&config.embedder).await;
             let store =
                 mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
             match op {
@@ -307,12 +494,32 @@ async fn main() -> Result<()> {
                     store.cold().delete_core(&id).await?;
                     println!("forgot {id}");
                 }
+                MemoryOp::Decay { dry_run } => {
+                    let report = store.decay_facts(dry_run).await?;
+                    if dry_run {
+                        println!(
+                            "[dry-run] would decay {} facts, prune {} facts",
+                            report.facts_decayed, report.facts_pruned
+                        );
+                    } else {
+                        println!(
+                            "decay complete — {} facts updated, {} facts pruned",
+                            report.facts_decayed, report.facts_pruned
+                        );
+                    }
+                }
             }
         }
         Cmd::Consolidate => {
             let app = App::boot(config).await?;
-            app.consolidate_once().await?;
-            println!("consolidation complete");
+            let report = app.consolidate_once().await?;
+            println!(
+                "consolidation complete — {} episodes → {} facts (+{} promoted to core)",
+                report.episodes_processed, report.facts_created, report.cores_promoted
+            );
+            if report.episodes_purged > 0 {
+                println!("  {} expired episodes purged", report.episodes_purged);
+            }
         }
         Cmd::Daemon => {
             let app = App::boot(config).await?;
@@ -321,6 +528,16 @@ async fn main() -> Result<()> {
             println!(
                 "mnemos daemon running (consolidator + second-brain) — Ctrl-C to stop"
             );
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::{signal, SignalKind};
+                let mut sigterm = signal(SignalKind::terminate()).expect("SIGTERM handler");
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigterm.recv() => {}
+                }
+            }
+            #[cfg(not(unix))]
             tokio::signal::ctrl_c().await?;
             println!("\nshutting down");
         }
@@ -407,7 +624,7 @@ async fn main() -> Result<()> {
         }
         Cmd::Mcp { op } => match op.unwrap_or(MnemosOp::Serve) {
             MnemosOp::Serve => {
-                let embedder = mnemos_core::build_embedder(&config.embedder);
+                let embedder = mnemos_core::build_embedder(&config.embedder).await;
                 let store =
                     mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
                 mnemos_core::mcp_server::serve_stdio(store).await?;
@@ -415,6 +632,259 @@ async fn main() -> Result<()> {
         },
         Cmd::Doctor => doctor(&config).await?,
         Cmd::Backup { to } => backup(&config, to).await?,
+        Cmd::Restore { from } => {
+            let db_path = &config.mnemos.data_dir.join("mnemos.db");
+            if !from.exists() {
+                anyhow::bail!("backup file not found: {}", from.display());
+            }
+            // Safety check: refuse to restore over a live DB without confirmation
+            if db_path.exists() {
+                eprint!(
+                    "This will OVERWRITE {} with {}. Type 'yes' to confirm: ",
+                    db_path.display(),
+                    from.display()
+                );
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                if line.trim() != "yes" {
+                    anyhow::bail!("aborted");
+                }
+            }
+            std::fs::copy(&from, db_path)?;
+            println!("restored {} → {}", from.display(), db_path.display());
+        }
+        Cmd::Sync { op } => {
+            let default_sync_dir = config
+                .sync_dir
+                .clone()
+                .unwrap_or_else(mnemos_core::sync::default_sync_dir);
+            match op {
+                SyncOp::Init { remote, dir } => {
+                    let sync_dir = dir.unwrap_or(default_sync_dir);
+                    mnemos_core::sync::init(&sync_dir, remote.as_deref())?;
+                    println!("sync repo ready: {}", sync_dir.display());
+                }
+                SyncOp::Push { message, dir } => {
+                    let sync_dir = dir.unwrap_or(default_sync_dir);
+                    let embedder = mnemos_core::build_embedder(&config.embedder).await;
+                    let store =
+                        mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder)
+                            .await?;
+                    let report =
+                        mnemos_core::sync::push(&store, &sync_dir, message.as_deref()).await?;
+                    println!("{}", report.message);
+                    println!(
+                        "  facts={} core={} notes={} edges={}",
+                        report.facts, report.core, report.notes, report.edges
+                    );
+                    if let Some(sha) = report.commit_sha {
+                        println!("  commit: {sha}");
+                    }
+                }
+                SyncOp::Pull { dir } => {
+                    let sync_dir = dir.unwrap_or(default_sync_dir);
+                    let embedder = mnemos_core::build_embedder(&config.embedder).await;
+                    let store =
+                        mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder)
+                            .await?;
+                    let report = mnemos_core::sync::pull(&store, &sync_dir).await?;
+                    println!("{}", report.message);
+                    println!(
+                        "  added: facts={} core={} notes={} edges={}",
+                        report.facts, report.core, report.notes, report.edges
+                    );
+                    if let Some(sha) = report.commit_sha {
+                        println!("  at: {sha}");
+                    }
+                }
+                SyncOp::Status { dir } => {
+                    let sync_dir = dir.unwrap_or(default_sync_dir);
+                    let s = mnemos_core::sync::status(&sync_dir)?;
+                    print!("{s}");
+                }
+            }
+        }
+        Cmd::Serve { host, port, rate_limit } => {
+            let app = App::boot(config.clone()).await?;
+            let _consol = app.spawn_consolidator();
+            let api_key = std::env::var("MNEMOS_HTTP_KEY")
+                .ok()
+                .or_else(|| config.http_api_key.clone());
+            if api_key.is_some() {
+                eprintln!("mnemos serve: authentication enabled (X-Api-Key)");
+            } else {
+                eprintln!("mnemos serve: no API key set — all requests are unauthenticated");
+            }
+            let rpm = rate_limit.or(config.http_rate_limit_rpm);
+            mnemos_core::http_server::serve(app.store, &host, port, api_key, rpm).await?;
+        }
+        Cmd::Dashboard { session } => {
+            let embedder = mnemos_core::build_embedder(&config.embedder).await;
+            let store =
+                mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
+            dashboard::run(store, session).await?;
+        }
+        Cmd::Reindex => {
+            let embedder = mnemos_core::build_embedder(&config.embedder).await;
+            if embedder.is_none() {
+                anyhow::bail!("no embedder configured — set embedder.kind in config or use --features fastembed");
+            }
+            let store =
+                mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
+            println!("reindexing with model: {}", store.embedder_model_id().unwrap_or_default());
+            match store.reindex().await {
+                Some(r) => {
+                    println!(
+                        "done — {} facts, {} core memories re-embedded ({} errors)",
+                        r.facts_reindexed, r.core_reindexed, r.errors
+                    );
+                    if r.errors > 0 {
+                        std::process::exit(1);
+                    }
+                }
+                None => println!("no embedder active — nothing to reindex"),
+            }
+        }
+        Cmd::Brain { op } => {
+            let store = mnemos::Mnemos::open(config.mnemos.clone()).await?;
+            match op {
+                BrainOp::Note { op } => match op {
+                    NoteOp::Add { title, content, tags } => {
+                        let note = store.brain().create_note(&title, &content, tags).await?;
+                        println!("{}", note.id);
+                        println!("title: {}", note.title);
+                        if !note.tags.is_empty() {
+                            println!("tags:  {}", note.tags.join(", "));
+                        }
+                    }
+                    NoteOp::List { query } => {
+                        let notes = match query {
+                            Some(q) => store.brain().search_notes(&q, 50).await?,
+                            None    => store.brain().all_notes().await?,
+                        };
+                        if notes.is_empty() {
+                            println!("(no notes)");
+                        } else {
+                            for n in &notes {
+                                let tags = if n.tags.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("  [{}]", n.tags.join(", "))
+                                };
+                                println!("{}\t{}{}", n.id, n.title, tags);
+                            }
+                        }
+                    }
+                    NoteOp::Show { id } => {
+                        match store.brain().get_note(&id).await? {
+                            Some(n) => {
+                                println!("id:      {}", n.id);
+                                println!("title:   {}", n.title);
+                                if !n.tags.is_empty() {
+                                    println!("tags:    {}", n.tags.join(", "));
+                                }
+                                println!("created: {}", n.created_at);
+                                println!("updated: {}", n.updated_at);
+                                println!();
+                                println!("{}", n.content);
+                            }
+                            None => anyhow::bail!("note not found: {id}"),
+                        }
+                    }
+                    NoteOp::Update { id, title, content, tags } => {
+                        match store.brain().update_note(&id, title.as_deref(), content.as_deref(), tags).await? {
+                            Some(n) => {
+                                println!("updated {}", n.id);
+                                println!("title: {}", n.title);
+                            }
+                            None => anyhow::bail!("note not found: {id}"),
+                        }
+                    }
+                    NoteOp::Delete { id } => {
+                        store.brain().delete_note(&id).await?;
+                        println!("deleted {id}");
+                    }
+                },
+                BrainOp::Task { op } => match op {
+                    TaskOp::Add { title, priority, note } => {
+                        let task = store.brain().create_task(&title, priority, note.as_deref(), None).await?;
+                        println!("{}", task.id);
+                        println!("title:    {}", task.title);
+                        println!("priority: {}", task.priority);
+                        println!("status:   {}", task.status);
+                    }
+                    TaskOp::List { status } => {
+                        let tasks = store.brain().list_tasks(status.as_deref()).await?;
+                        if tasks.is_empty() {
+                            println!("(no tasks)");
+                        } else {
+                            for t in &tasks {
+                                println!("{}\t[{}]\tp{}\t{}", t.id, t.status, t.priority, t.title);
+                            }
+                        }
+                    }
+                    TaskOp::Done { id } => {
+                        match store.brain().update_task(&id, None, Some("done"), None).await? {
+                            Some(_) => println!("marked done: {id}"),
+                            None    => anyhow::bail!("task not found: {id}"),
+                        }
+                    }
+                    TaskOp::Update { id, status, title, priority } => {
+                        match store.brain().update_task(&id, title.as_deref(), status.as_deref(), priority).await? {
+                            Some(t) => println!("{}\t[{}]\tp{}\t{}", t.id, t.status, t.priority, t.title),
+                            None    => anyhow::bail!("task not found: {id}"),
+                        }
+                    }
+                    TaskOp::Delete { id } => {
+                        store.brain().delete_task(&id).await?;
+                        println!("deleted {id}");
+                    }
+                },
+                BrainOp::Connect { from, to, relation } => {
+                    let edge = store.brain().connect(&from, &to, &relation).await?;
+                    println!("{}", edge.id);
+                    println!("{} --[{}]--> {}", edge.from_id, edge.relation, edge.to_id);
+                }
+                BrainOp::Backlinks { id } => {
+                    let notes = store.brain().backlinks(&id).await?;
+                    if notes.is_empty() {
+                        println!("(no backlinks)");
+                    } else {
+                        for n in &notes {
+                            println!("{}\t{}", n.id, n.title);
+                        }
+                    }
+                }
+                BrainOp::Graph { id } => {
+                    let g = store.brain().graph(&id).await?;
+                    match &g.root {
+                        Some(root) => println!("root: {} — {}", root.id, root.title),
+                        None => anyhow::bail!("note not found: {id}"),
+                    }
+                    if g.nodes.is_empty() {
+                        println!("(no connections)");
+                    } else {
+                        println!("neighbours:");
+                        for n in &g.nodes {
+                            println!("  {} — {}", n.id, n.title);
+                        }
+                        println!("edges:");
+                        for e in &g.edges {
+                            println!("  {} --[{}]--> {}", e.from_id, e.relation, e.to_id);
+                        }
+                    }
+                }
+                BrainOp::Disconnect { id } => {
+                    store.brain().delete_edge(&id).await?;
+                    println!("deleted edge {id}");
+                }
+            }
+        }
+        Cmd::Compact => {
+            let store = mnemos::Mnemos::open(config.mnemos.clone()).await?;
+            store.compact().await?;
+            println!("database compacted");
+        }
         Cmd::Key { op } => match op {
             KeyOp::Generate => {
                 let key = mnemos::Cipher::generate_key();
@@ -427,6 +897,69 @@ async fn main() -> Result<()> {
         },
     }
     Ok(())
+}
+
+fn full_config_template(identity: &str, data_dir: &str) -> String {
+    format!(
+        r#"# Mnemos configuration — generated by `mnemos init`
+# All fields are optional; uncomment to override the default.
+
+identity: "{identity}"
+
+mnemos:
+  data_dir: "{data_dir}"
+  # hot_ttl_days: 7                 # Hot episodes expire after N days
+  # consolidation_interval_secs: 3600  # How often background consolidation runs
+  # consolidation_batch: 200        # Max episodes to process per cycle
+  # decay_half_life_days: 30.0      # Confidence halves every N days of inactivity (0 = disabled)
+  # decay_min_confidence: 0.05      # Facts below this are deleted during decay
+  # encryption_key: ""              # 64 hex chars — generate with `mnemos key generate`
+  #                                 # Or set via MNEMOS_KEY env variable
+
+# Embedder for semantic search. Requires build with --features fastembed.
+# embedder:
+#   kind: fastembed                 # Local ONNX (multilingual, 384-dim)
+# embedder:
+#   kind: http                      # OpenAI-compatible API
+#   url: "https://api.openai.com/v1/embeddings"
+#   model: "text-embedding-3-small"
+#   api_key_env: OPENAI_API_KEY
+#   dim: 1536
+
+# LLM router — needed for chat, consolidation, and `mnemos ask`
+# llm:
+#   default: claude-sonnet-4-6
+#   providers:
+#     anthropic:
+#       base_url: "https://api.anthropic.com/v1"
+#       api_key_env: ANTHROPIC_API_KEY
+#     openai:
+#       base_url: "https://api.openai.com/v1"
+#       api_key_env: OPENAI_API_KEY
+
+# HTTP REST API
+# http_api_key: ""                  # Require X-Api-Key on /v1/* (or set MNEMOS_HTTP_KEY env)
+# http_rate_limit_rpm: 60           # Max requests per minute per key (0 = unlimited)
+
+# Outbound webhooks after each consolidation cycle
+# webhooks:
+#   - url: "https://hooks.slack.com/services/..."
+#     events: ["consolidation_done"]   # or ["core_promoted"] — omit for all events
+#   - url: "https://ntfy.sh/my-topic"
+#     secret: "mysecret"               # Enables X-Mnemos-Signature: sha256=<hmac>
+#     headers:
+#       Title: "Memory update"
+
+# Git-based DB sync
+# sync_dir: ~/.mnemos/sync          # Override the sync repo directory
+
+# Second-brain file watcher
+# second_brain_roots: []            # Paths to watch and index
+
+# MCP servers exposed to the agent
+# mcp_servers: {{}}
+"#
+    )
 }
 
 async fn doctor(config: &AppConfig) -> Result<()> {
@@ -472,13 +1005,34 @@ async fn doctor(config: &AppConfig) -> Result<()> {
         if enc_key.is_some() { "enabled (XChaCha20-Poly1305)" } else { "disabled" }
     );
 
-    // DB open + counts
-    match mnemos::Mnemos::open(config.mnemos.clone()).await {
+    // DB open + counts + stale vector check
+    let embedder = mnemos_core::build_embedder(&config.embedder).await;
+    let current_model = embedder.as_ref().map(|e| e.model_id());
+    println!(
+        "embedder:      {}",
+        current_model.as_deref().unwrap_or("none (keyword-only)")
+    );
+    match mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await {
         Ok(store) => {
             let facts = store.warm().all().await.map(|v| v.len()).unwrap_or(0);
             let core = store.cold().list_core(None).await.map(|v| v.len()).unwrap_or(0);
             let sessions = store.sessions().list().await.map(|v| v.len()).unwrap_or(0);
             println!("DB:            ok ({sessions} sessions, {facts} facts, {core} core memories)");
+
+            // Warn if vec_items contain vectors from a different model
+            match store.stale_vector_models().await {
+                Ok(stale) if !stale.is_empty() => {
+                    println!(
+                        "WARNING:       vec_items contain stale vectors from old model(s): {:?}",
+                        stale
+                    );
+                    println!(
+                        "               Run `mnemos reindex` to re-embed with the current model."
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => println!("vector check:  failed — {e}"),
+            }
         }
         Err(e) => println!("DB:            FAILED — {e}"),
     }
@@ -500,6 +1054,27 @@ async fn doctor(config: &AppConfig) -> Result<()> {
             );
         }
     }
+
+    // System service status
+    #[cfg(target_os = "linux")]
+    {
+        let active = std::process::Command::new("systemctl")
+            .args(["--user", "is-active", "mnemos"])
+            .output()
+            .map(|o| o.stdout.starts_with(b"active"))
+            .unwrap_or(false);
+        println!("systemd svc:   {}", if active { "active ✓" } else { "inactive (run: systemctl --user start mnemos)" });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let active = std::process::Command::new("launchctl")
+            .args(["list", "ai.digammastudio.mnemos"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        println!("launchd agent: {}", if active { "loaded ✓" } else { "not loaded (run: launchctl load ~/Library/LaunchAgents/ai.digammastudio.mnemos.plist)" });
+    }
+
     Ok(())
 }
 

@@ -13,6 +13,10 @@ http-embeddings = ["mnemos/http-embeddings"]
 
 [dev-dependencies]
 tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tokio.workspace = true
+mnemos.workspace = true
 
 [dependencies]
 tokio.workspace = true
@@ -31,3 +35,9 @@ skills.workspace = true
 agent-core.workspace = true
 second-brain.workspace = true
 chrono.workspace = true
+axum = { version = "0.7", features = ["json", "macros"] }
+tower-http = { version = "0.5", features = ["trace", "cors"] }
+reqwest.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+hex.workspace = true

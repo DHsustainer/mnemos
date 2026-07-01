@@ -1,0 +1,414 @@
+//! Cross-lingual recall evaluation using the real LocalEmbedder (ONNX model).
+//!
+//! Guards:
+//!   - Feature `fastembed` must be enabled at compile time.
+//!   - Env var `MNEMOS_EVAL_REAL=1` must be set at runtime.
+//!
+//! Run:
+//!   MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed \
+//!     --test eval_real_embedder -- --nocapture
+//!
+//! First run downloads the model (~90 MB) to the HF cache; subsequent runs are instant.
+
+use mnemos::{Fact, Mnemos, MnemosConfig};
+use mnemos::embeddings::Embedder;
+use std::sync::Arc;
+use tempfile::TempDir;
+
+fn should_run() -> bool {
+    std::env::var("MNEMOS_EVAL_REAL").as_deref() == Ok("1")
+}
+
+fn recall_at_k(results: &[String], expected: &[&str], k: usize) -> f32 {
+    let top: Vec<String> = results.iter().take(k).map(|s| s.to_lowercase()).collect();
+    let found = expected
+        .iter()
+        .filter(|e| {
+            let e_low = e.to_lowercase();
+            top.iter().any(|r| r.contains(&e_low) || e_low.contains(r.as_str()))
+        })
+        .count();
+    if expected.is_empty() { 1.0 } else { found as f32 / expected.len() as f32 }
+}
+
+// ── shared corpus ─────────────────────────────────────────────────────────────
+
+/// English-only facts used for ES→EN and monolingual EN tests.
+fn corpus_en() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        ("user",    "prefers",   "Rust over other programming languages"),
+        ("project", "stores",    "data persistently in SQLite database"),
+        ("mnemos",  "has",       "three memory layers for short and long term storage"),
+        ("user",    "runs",      "Linux on their laptop"),
+        ("mnemos",  "uses",      "vector embeddings for semantic search"),
+        ("user",    "works",     "with command line development tools"),
+        ("user",    "drinks",    "coffee every morning as a daily habit"),
+        ("tokio",   "provides",  "the async runtime for Rust applications"),
+        ("sqlite",  "supports",  "WAL mode for concurrent read access"),
+        ("mnemos",  "indexes",   "notes and facts in a knowledge graph"),
+    ]
+}
+
+/// Spanish-only facts used for EN→ES and monolingual ES tests.
+fn corpus_es() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        ("usuario",  "prefiere",   "Rust por encima de otros lenguajes de programación"),
+        ("proyecto", "almacena",   "datos de forma persistente en una base de datos SQLite"),
+        ("mnemos",   "tiene",      "tres capas de memoria para almacenamiento a corto y largo plazo"),
+        ("usuario",  "utiliza",    "Linux en su portátil como sistema operativo"),
+        ("mnemos",   "emplea",     "embeddings vectoriales para búsqueda semántica"),
+        ("usuario",  "trabaja",    "con herramientas de línea de comandos"),
+        ("usuario",  "bebe",       "café cada mañana como hábito diario"),
+        ("tokio",    "proporciona","el runtime asíncrono para aplicaciones Rust"),
+        ("sqlite",   "soporta",    "modo WAL para acceso concurrente de lectura"),
+        ("mnemos",   "indexa",     "notas y hechos en un grafo de conocimiento"),
+    ]
+}
+
+/// Build a store seeded with the given facts. Uses LocalEmbedder when `with_embedder` is true.
+#[cfg(feature = "fastembed")]
+async fn build_real_store(
+    facts: &[(&str, &str, &str)],
+    with_embedder: bool,
+) -> (TempDir, Mnemos) {
+    use mnemos::embeddings::fastembed_local::LocalEmbedder;
+    let embedder: Option<Arc<dyn Embedder>> = if with_embedder {
+        match tokio::task::spawn_blocking(LocalEmbedder::new_default).await {
+            Ok(Ok(e)) => Some(Arc::new(e)),
+            Ok(Err(e)) => panic!("LocalEmbedder init failed: {e}"),
+            Err(e) => panic!("spawn_blocking failed: {e}"),
+        }
+    } else {
+        None
+    };
+
+    let dir = TempDir::new().unwrap();
+    let cfg = MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: LocalEmbedder::DEFAULT_DIM,
+        ..Default::default()
+    };
+    let store = Mnemos::open_with_embedder(cfg, embedder).await.unwrap();
+    for (subj, pred, obj) in facts {
+        store.upsert_fact(Fact::new(*subj, *pred, *obj)).await.unwrap();
+    }
+    (dir, store)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Suite 1: monolingual EN baseline — same language as corpus
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(feature = "fastembed")]
+#[tokio::test]
+async fn eval_monolingual_en_baseline() {
+    if !should_run() {
+        eprintln!("SKIP eval_monolingual_en_baseline — set MNEMOS_EVAL_REAL=1 to run");
+        return;
+    }
+
+    let cases: &[(&str, &[&str])] = &[
+        ("programming language preference Rust",
+            &["user prefers Rust over other programming languages"]),
+        ("database storage SQLite persistence",
+            &["project stores data persistently in SQLite database",
+              "sqlite supports WAL mode for concurrent read access"]),
+        ("memory layers short long term storage",
+            &["mnemos has three memory layers for short and long term storage"]),
+        ("semantic search vector embeddings",
+            &["mnemos uses vector embeddings for semantic search"]),
+        ("morning coffee daily habit",
+            &["user drinks coffee every morning as a daily habit"]),
+        ("async runtime Rust applications tokio",
+            &["tokio provides the async runtime for Rust applications"]),
+    ];
+
+    let k = 5;
+    let (_dir, store_kw)  = build_real_store(&corpus_en(), false).await;
+    let (_dir2, store_sem) = build_real_store(&corpus_en(), true).await;
+
+    println!("\n=== MONOLINGUAL EN  recall@{k} — keyword vs hybrid ===");
+    println!("{:<50} {:>8} {:>8}", "Query", "KW", "Hybrid");
+    println!("{}", "-".repeat(70));
+
+    let mut total_kw = 0.0f32;
+    let mut total_hy = 0.0f32;
+
+    for (query, expected) in cases {
+        let kw_hits = store_kw.hybrid_search_facts(query, k).await.unwrap();
+        let kw_texts: Vec<String> = kw_hits.iter().map(|h| h.text.clone()).collect();
+        let rkw = recall_at_k(&kw_texts, expected, k);
+
+        let hy_hits = store_sem.hybrid_search_facts(query, k).await.unwrap();
+        let hy_texts: Vec<String> = hy_hits.iter().map(|h| h.text.clone()).collect();
+        let rhy = recall_at_k(&hy_texts, expected, k);
+
+        total_kw += rkw;
+        total_hy += rhy;
+
+        let mark = if rhy >= 1.0 { "✅" } else if rhy > 0.0 { "⚠️ " } else { "❌" };
+        let q = if query.len() > 48 { &query[..48] } else { query };
+        println!("{mark} {:<48} {:>6.0}%  {:>6.0}%", q, rkw * 100.0, rhy * 100.0);
+    }
+
+    let n = cases.len() as f32;
+    let avg_kw = total_kw / n;
+    let avg_hy = total_hy / n;
+    println!("\nAvg recall@{k}  KW={:.0}%  Hybrid={:.0}%  Δ={:+.0}%",
+        avg_kw * 100.0, avg_hy * 100.0, (avg_hy - avg_kw) * 100.0);
+
+    // Monolingual with real model should be strong.
+    assert!(avg_hy >= 0.5,
+        "monolingual EN hybrid recall@{k} too low: {avg_hy:.2} (expected ≥ 0.50)");
+    assert!(avg_hy >= avg_kw - 0.1,
+        "hybrid should not regress more than 10pp below keyword on monolingual: {avg_hy:.2} vs {avg_kw:.2}");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Suite 2: cross-lingual ES queries → EN corpus
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(feature = "fastembed")]
+#[tokio::test]
+async fn eval_cross_lingual_es_query_en_corpus() {
+    if !should_run() {
+        eprintln!("SKIP eval_cross_lingual_es_query_en_corpus — set MNEMOS_EVAL_REAL=1 to run");
+        return;
+    }
+
+    // Queries in Spanish; the indexed corpus is entirely in English.
+    let cases: &[(&str, &[&str])] = &[
+        ("lenguaje de programación favorito Rust",
+            &["user prefers Rust over other programming languages"]),
+        ("base de datos local almacenamiento persistente",
+            &["project stores data persistently in SQLite database"]),
+        ("capas de memoria corto y largo plazo",
+            &["mnemos has three memory layers for short and long term storage"]),
+        ("búsqueda semántica vectorial",
+            &["mnemos uses vector embeddings for semantic search"]),
+        ("café por la mañana hábito diario",
+            &["user drinks coffee every morning as a daily habit"]),
+        ("runtime asíncrono aplicaciones Rust",
+            &["tokio provides the async runtime for Rust applications"]),
+        ("sistema operativo Linux portátil",
+            &["user runs Linux on their laptop"]),
+        ("herramientas línea de comandos desarrollo",
+            &["user works with command line development tools"]),
+    ];
+
+    let k = 5;
+    let (_dir, store_kw)  = build_real_store(&corpus_en(), false).await;
+    let (_dir2, store_sem) = build_real_store(&corpus_en(), true).await;
+
+    println!("\n=== CROSS-LINGUAL  ES query → EN corpus  recall@{k} ===");
+    println!("{:<50} {:>8} {:>8}", "Query (ES)", "KW", "Hybrid");
+    println!("{}", "-".repeat(70));
+
+    let mut total_kw = 0.0f32;
+    let mut total_hy = 0.0f32;
+
+    for (query, expected) in cases {
+        let kw_hits = store_kw.hybrid_search_facts(query, k).await.unwrap();
+        let kw_texts: Vec<String> = kw_hits.iter().map(|h| h.text.clone()).collect();
+        let rkw = recall_at_k(&kw_texts, expected, k);
+
+        let hy_hits = store_sem.hybrid_search_facts(query, k).await.unwrap();
+        let hy_texts: Vec<String> = hy_hits.iter().map(|h| h.text.clone()).collect();
+        let rhy = recall_at_k(&hy_texts, expected, k);
+
+        total_kw += rkw;
+        total_hy += rhy;
+
+        let mark = if rhy >= 1.0 { "✅" } else if rhy > 0.0 { "⚠️ " } else { "❌" };
+        let q = if query.len() > 48 { &query[..48] } else { query };
+        println!("{mark} {:<48} {:>6.0}%  {:>6.0}%", q, rkw * 100.0, rhy * 100.0);
+    }
+
+    let n = cases.len() as f32;
+    let avg_kw = total_kw / n;
+    let avg_hy = total_hy / n;
+    println!("\nAvg recall@{k}  KW={:.0}%  Hybrid={:.0}%  Δ={:+.0}%",
+        avg_kw * 100.0, avg_hy * 100.0, (avg_hy - avg_kw) * 100.0);
+
+    // Keyword is expected to be near 0 (different language = no token overlap).
+    // The real model should bridge the gap.
+    println!("  keyword cross-lingual recall: {:.0}% (expected near 0)", avg_kw * 100.0);
+    assert!(avg_hy > avg_kw,
+        "hybrid should outperform keyword on cross-lingual ES→EN (hybrid={avg_hy:.2} kw={avg_kw:.2})");
+    assert!(avg_hy >= 0.3,
+        "cross-lingual ES→EN hybrid recall@{k} too low: {avg_hy:.2} (expected ≥ 0.30)");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Suite 3: cross-lingual EN queries → ES corpus
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(feature = "fastembed")]
+#[tokio::test]
+async fn eval_cross_lingual_en_query_es_corpus() {
+    if !should_run() {
+        eprintln!("SKIP eval_cross_lingual_en_query_es_corpus — set MNEMOS_EVAL_REAL=1 to run");
+        return;
+    }
+
+    // Queries in English; the indexed corpus is entirely in Spanish.
+    let cases: &[(&str, &[&str])] = &[
+        ("programming language preference Rust",
+            &["usuario prefiere Rust por encima de otros lenguajes"]),
+        ("persistent database storage SQLite",
+            &["proyecto almacena datos de forma persistente en una base de datos SQLite"]),
+        ("memory layers short long term",
+            &["mnemos tiene tres capas de memoria para almacenamiento a corto y largo plazo"]),
+        ("vector semantic search embeddings",
+            &["mnemos emplea embeddings vectoriales para búsqueda semántica"]),
+        ("coffee morning daily routine",
+            &["usuario bebe café cada mañana como hábito diario"]),
+        ("async runtime Rust",
+            &["tokio proporciona el runtime asíncrono para aplicaciones Rust"]),
+        ("Linux operating system laptop",
+            &["usuario utiliza Linux en su portátil como sistema operativo"]),
+        ("command line tools developer",
+            &["usuario trabaja con herramientas de línea de comandos"]),
+    ];
+
+    let k = 5;
+    let (_dir, store_kw)  = build_real_store(&corpus_es(), false).await;
+    let (_dir2, store_sem) = build_real_store(&corpus_es(), true).await;
+
+    println!("\n=== CROSS-LINGUAL  EN query → ES corpus  recall@{k} ===");
+    println!("{:<50} {:>8} {:>8}", "Query (EN)", "KW", "Hybrid");
+    println!("{}", "-".repeat(70));
+
+    let mut total_kw = 0.0f32;
+    let mut total_hy = 0.0f32;
+
+    for (query, expected) in cases {
+        let kw_hits = store_kw.hybrid_search_facts(query, k).await.unwrap();
+        let kw_texts: Vec<String> = kw_hits.iter().map(|h| h.text.clone()).collect();
+        let rkw = recall_at_k(&kw_texts, expected, k);
+
+        let hy_hits = store_sem.hybrid_search_facts(query, k).await.unwrap();
+        let hy_texts: Vec<String> = hy_hits.iter().map(|h| h.text.clone()).collect();
+        let rhy = recall_at_k(&hy_texts, expected, k);
+
+        total_kw += rkw;
+        total_hy += rhy;
+
+        let mark = if rhy >= 1.0 { "✅" } else if rhy > 0.0 { "⚠️ " } else { "❌" };
+        let q = if query.len() > 48 { &query[..48] } else { query };
+        println!("{mark} {:<48} {:>6.0}%  {:>6.0}%", q, rkw * 100.0, rhy * 100.0);
+    }
+
+    let n = cases.len() as f32;
+    let avg_kw = total_kw / n;
+    let avg_hy = total_hy / n;
+    println!("\nAvg recall@{k}  KW={:.0}%  Hybrid={:.0}%  Δ={:+.0}%",
+        avg_kw * 100.0, avg_hy * 100.0, (avg_hy - avg_kw) * 100.0);
+
+    println!("  keyword cross-lingual recall: {:.0}% (expected near 0)", avg_kw * 100.0);
+    assert!(avg_hy > avg_kw,
+        "hybrid should outperform keyword on cross-lingual EN→ES (hybrid={avg_hy:.2} kw={avg_kw:.2})");
+    assert!(avg_hy >= 0.3,
+        "cross-lingual EN→ES hybrid recall@{k} too low: {avg_hy:.2} (expected ≥ 0.30)");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Suite 4: mixed corpus (EN+ES) — realistic production scenario
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(feature = "fastembed")]
+#[tokio::test]
+async fn eval_mixed_corpus_recall() {
+    if !should_run() {
+        eprintln!("SKIP eval_mixed_corpus_recall — set MNEMOS_EVAL_REAL=1 to run");
+        return;
+    }
+
+    // Production scenario: the KB has both EN and ES facts (user writes in both).
+    // Queries arrive in either language — the model should find the relevant one.
+    let mut mixed: Vec<(&str, &str, &str)> = Vec::new();
+    mixed.extend_from_slice(&corpus_en());
+    // For the mixed corpus, ES facts use different subjects to avoid UNIQUE(subj,pred) collisions.
+    mixed.push(("music_hobby",   "es",        "usuario toca guitarra clásica como hobby"));
+    mixed.push(("ubicacion",     "es",        "usuario vive en Colombia, América del Sur"));
+    mixed.push(("frameworks",    "es",        "el proyecto usa axum y tower-http para HTTP"));
+    mixed.push(("cifrado",       "es",        "mnemos cifra datos sensibles con XChaCha20-Poly1305"));
+    mixed.push(("sincronizacion","es",        "mnemos sincroniza mediante repositorios git"));
+
+    let cases: &[(&str, &[&str])] = &[
+        // EN query hitting ES fact
+        ("classical guitar music instrument hobby",
+            &["usuario toca guitarra clásica como hobby"]),
+        // ES query hitting EN fact
+        ("almacenamiento vectorial búsqueda semántica",
+            &["mnemos uses vector embeddings for semantic search"]),
+        // ES query hitting ES fact
+        ("cifrado en reposo datos sensibles",
+            &["mnemos cifra datos sensibles con XChaCha20-Poly1305"]),
+        // EN query hitting EN fact
+        ("WAL concurrency SQLite journal",
+            &["sqlite supports WAL mode for concurrent read access"]),
+        // Cross-language: EN query hitting ES fact
+        ("git synchronization across machines",
+            &["mnemos sincroniza mediante repositorios git"]),
+        // ES query hitting EN fact
+        ("runtime asíncrono tokio",
+            &["tokio provides the async runtime for Rust applications"]),
+    ];
+
+    let k = 5;
+    let (_dir, store_kw)  = build_real_store(&mixed, false).await;
+    let (_dir2, store_sem) = build_real_store(&mixed, true).await;
+
+    println!("\n=== MIXED EN+ES corpus  recall@{k} ===");
+    println!("{:<50} {:>8} {:>8}", "Query", "KW", "Hybrid");
+    println!("{}", "-".repeat(70));
+
+    let mut total_kw = 0.0f32;
+    let mut total_hy = 0.0f32;
+
+    for (query, expected) in cases {
+        let kw_hits = store_kw.hybrid_search_facts(query, k).await.unwrap();
+        let kw_texts: Vec<String> = kw_hits.iter().map(|h| h.text.clone()).collect();
+        let rkw = recall_at_k(&kw_texts, expected, k);
+
+        let hy_hits = store_sem.hybrid_search_facts(query, k).await.unwrap();
+        let hy_texts: Vec<String> = hy_hits.iter().map(|h| h.text.clone()).collect();
+        let rhy = recall_at_k(&hy_texts, expected, k);
+
+        total_kw += rkw;
+        total_hy += rhy;
+
+        let mark = if rhy >= 1.0 { "✅" } else if rhy > 0.0 { "⚠️ " } else { "❌" };
+        let q = if query.len() > 48 { &query[..48] } else { query };
+        println!("{mark} {:<48} {:>6.0}%  {:>6.0}%", q, rkw * 100.0, rhy * 100.0);
+    }
+
+    let n = cases.len() as f32;
+    let avg_kw = total_kw / n;
+    let avg_hy = total_hy / n;
+    println!("\nAvg recall@{k}  KW={:.0}%  Hybrid={:.0}%  Δ={:+.0}%",
+        avg_kw * 100.0, avg_hy * 100.0, (avg_hy - avg_kw) * 100.0);
+
+    assert!(avg_hy >= 0.3,
+        "mixed corpus hybrid recall@{k} too low: {avg_hy:.2} (expected ≥ 0.30)");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Smoke test (no MNEMOS_EVAL_REAL required): verifies the LocalEmbedder
+// struct and spawn_blocking wiring compile and are accessible from tests.
+// Does NOT initialize the real model.
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(feature = "fastembed")]
+#[tokio::test]
+async fn eval_local_embedder_constants_accessible() {
+    // Just verify the constants are what we expect — no network/model required.
+    assert_eq!(
+        mnemos::embeddings::fastembed_local::LocalEmbedder::DEFAULT_DIM, 384
+    );
+    assert_eq!(
+        mnemos::embeddings::fastembed_local::LocalEmbedder::DEFAULT_MODEL_ID,
+        "Xenova/paraphrase-multilingual-MiniLM-L12-v2"
+    );
+}

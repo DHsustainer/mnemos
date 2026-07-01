@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>ai.digammastudio.mnemos</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/mnemos</string>
+    <string>daemon</string>
+  </array>
+
+  <!-- Restart automatically if it exits -->
+  <key>KeepAlive</key>
+  <true/>
+
+  <!-- Log stdout/stderr to ~/Library/Logs/mnemos/ -->
+  <key>StandardOutPath</key>
+  <string>$(HOME)/Library/Logs/mnemos/mnemos.log</string>
+  <key>StandardErrorPath</key>
+  <string>$(HOME)/Library/Logs/mnemos/mnemos.err</string>
+
+  <!-- Start at login -->
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- Throttle rapid restarts -->
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+</dict>
+</plist>
