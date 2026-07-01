@@ -3,6 +3,7 @@ import type { Tab } from "../App";
 const ITEMS: { id: Tab; label: string; icon: string }[] = [
   { id: "chat", label: "Chat", icon: "◇" },
   { id: "memory", label: "Memory", icon: "◈" },
+  { id: "brain", label: "Brain", icon: "⬡" },
   { id: "sessions", label: "Sessions", icon: "▢" },
   { id: "skills", label: "Skills", icon: "✦" },
   { id: "settings", label: "Settings", icon: "⚙" },

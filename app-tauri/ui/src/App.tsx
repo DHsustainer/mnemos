@@ -6,8 +6,9 @@ import Sidebar from "./components/Sidebar";
 import SkillsPane from "./components/SkillsPane";
 import SettingsPane from "./components/SettingsPane";
 import SessionsPane from "./components/SessionsPane";
+import BrainPane from "./components/BrainPane";
 
-export type Tab = "chat" | "memory" | "skills" | "sessions" | "settings";
+export type Tab = "chat" | "memory" | "skills" | "sessions" | "settings" | "brain";
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("chat");
@@ -46,6 +47,7 @@ export default function App() {
           />
         )}
         {tab === "settings" && <SettingsPane disabled={!booted} />}
+        {tab === "brain" && <BrainPane />}
       </main>
     </div>
   );

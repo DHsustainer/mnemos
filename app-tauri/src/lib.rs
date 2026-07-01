@@ -370,6 +370,133 @@ async fn search_memory(
     Ok(serde_json::json!({ "facts": facts, "core": cores }))
 }
 
+#[tauri::command]
+async fn brain_graph_data(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let notes = app.store.brain().all_notes().await.map_err(|e| e.to_string())?;
+    let edges = app.store.brain().all_edges().await.map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "notes": notes, "edges": edges }))
+}
+
+#[tauri::command]
+async fn brain_create_note(
+    state: State<'_, AppState>,
+    title: String,
+    content: String,
+    tags: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let note = app
+        .store
+        .brain()
+        .create_note(&title, &content, tags)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(note).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn brain_update_note(
+    state: State<'_, AppState>,
+    id: String,
+    title: Option<String>,
+    content: Option<String>,
+    tags: Option<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let note = app
+        .store
+        .brain()
+        .update_note(&id, title.as_deref(), content.as_deref(), tags)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(note).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn brain_delete_note(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store.brain().delete_note(&id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn brain_connect_notes(
+    state: State<'_, AppState>,
+    from_id: String,
+    to_id: String,
+    relation: String,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let edge = app
+        .store
+        .brain()
+        .connect(&from_id, &to_id, &relation)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(edge).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn brain_delete_edge(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store.brain().delete_edge(&id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn brain_list_tasks(
+    state: State<'_, AppState>,
+    status: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let tasks = app
+        .store
+        .brain()
+        .list_tasks(status.as_deref())
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(tasks).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn brain_create_task(
+    state: State<'_, AppState>,
+    title: String,
+    priority: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let task = app
+        .store
+        .brain()
+        .create_task(&title, priority)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(task).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn brain_update_task(
+    state: State<'_, AppState>,
+    id: String,
+    title: Option<String>,
+    status: Option<String>,
+    priority: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let task = app
+        .store
+        .brain()
+        .update_task(&id, title.as_deref(), status.as_deref(), priority)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(task).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn brain_delete_task(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store.brain().delete_task(&id).await.map_err(|e| e.to_string())
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -405,6 +532,16 @@ pub fn run() {
             skills_deactivate,
             get_config,
             save_config,
+            brain_graph_data,
+            brain_create_note,
+            brain_update_note,
+            brain_delete_note,
+            brain_connect_notes,
+            brain_delete_edge,
+            brain_list_tasks,
+            brain_create_task,
+            brain_update_task,
+            brain_delete_task,
         ])
         .run(tauri::generate_context!())
         .expect("error running mnemos desktop");
