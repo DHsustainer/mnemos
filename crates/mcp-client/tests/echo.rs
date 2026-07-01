@@ -1,5 +1,7 @@
 //! Round-trip test using a tiny inline MCP "server" written in shell.
 //! Verifies the transport speaks JSON-RPC correctly and can call tools.
+//! Unix-only: requires bash and executable file permissions.
+#![cfg(unix)]
 
 use mcp_client::McpClient;
 use std::collections::HashMap;
