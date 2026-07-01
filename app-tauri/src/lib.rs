@@ -4,7 +4,7 @@
 
 use agent_core::AgentStreamEvent;
 use futures::StreamExt;
-use mnemos_core::{App, MnemosConfig};
+use mnemos_core::{App, AppConfig};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,7 +27,7 @@ async fn boot(state: State<'_, AppState>) -> Result<String, String> {
     if guard.is_some() {
         return Ok("already booted".into());
     }
-    let cfg = MnemosConfig::load_or_default(None).map_err(|e| e.to_string())?;
+    let cfg = AppConfig::load_or_default(None).map_err(|e| e.to_string())?;
     let app = App::boot(cfg).await.map_err(|e| e.to_string())?;
     let app = Arc::new(app);
     // Best-effort background daemons
@@ -335,7 +335,7 @@ async fn save_config(
     state: State<'_, AppState>,
     config: serde_json::Value,
 ) -> Result<(), String> {
-    let cfg: MnemosConfig = serde_json::from_value(config).map_err(|e| e.to_string())?;
+    let cfg: AppConfig = serde_json::from_value(config).map_err(|e| e.to_string())?;
     cfg.save(None).map_err(|e| e.to_string())?;
     let new_app = App::boot(cfg).await.map_err(|e| e.to_string())?;
     new_app.spawn_consolidator();
@@ -467,7 +467,7 @@ async fn brain_create_task(
     let task = app
         .store
         .brain()
-        .create_task(&title, priority)
+        .create_task(&title, priority.unwrap_or(0), None, None)
         .await
         .map_err(|e| e.to_string())?;
     serde_json::to_value(task).map_err(|e| e.to_string())
