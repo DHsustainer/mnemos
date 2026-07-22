@@ -290,6 +290,9 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
 
 - [ ] Terminar `app-tauri/` como GUI que habla con el motor por MCP/HTTP. (Es tu TUI/GUI,
       lo que engram tiene y tú no.)
+      Estado 2026-07-22: UI (vite+tsc) y backend Rust compilan; binario debug arranca y
+      corre estable (smoke test). Pendiente: revisión funcional de la GUI, bundle/firma
+      (`SIGNING.md`), y decidir si embebe el core o habla HTTP con `mnemos serve`.
 
 ## Fase 6+ — Mejoras (calidad · fidelidad · adopción universal)
 
