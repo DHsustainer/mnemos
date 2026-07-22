@@ -95,6 +95,11 @@ pub struct AppConfig {
     /// Outbound webhooks fired after each consolidation cycle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub webhooks: Vec<WebhookConfig>,
+    /// Model id (`provider/model`) for the background consolidator's LLM synthesizer.
+    /// Point it at a local model (e.g. `ollama/llama3.1`) to keep consolidation off
+    /// any paid API. `None` → fall back to the router `default` model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consolidation_model: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -112,6 +117,7 @@ impl Default for AppConfig {
             sync_dir: None,
             http_rate_limit_rpm: None,
             webhooks: Vec::new(),
+            consolidation_model: None,
         }
     }
 }

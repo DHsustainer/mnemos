@@ -288,9 +288,98 @@ struct ToolCall {
     arguments: Value,
 }
 
+/// Build the advertised tool list for `tools/list`.
+///
+/// Every tool schema here is injected into the MCP client's context on *every*
+/// request, so the count is a fixed per-turn token tax. To cut it, the exposed
+/// set is controlled by `MNEMOS_MCP_PROFILE`:
+///   - `core`     → smallest useful set (read + capture only)
+///   - `standard` → default: everyday memory + brain, minus rare admin tools
+///   - `full`     → everything (historical behaviour)
+///
+/// `MNEMOS_MCP_TOOLS` (comma-separated names) overrides the profile entirely.
+/// Gated tools remain reachable over CLI/HTTP — only their *advertisement* is hidden.
 fn tool_definitions() -> Vec<Value> {
-    [memory::definitions(), brain::definitions()].concat()
+    let all = [memory::definitions(), brain::definitions()].concat();
+
+    // Explicit allowlist wins over the named profile.
+    if let Ok(list) = std::env::var("MNEMOS_MCP_TOOLS") {
+        let allow: std::collections::HashSet<String> = list
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !allow.is_empty() {
+            return all
+                .into_iter()
+                .filter(|t| {
+                    t.get("name")
+                        .and_then(|n| n.as_str())
+                        .is_some_and(|n| allow.contains(n))
+                })
+                .collect();
+        }
+    }
+
+    match std::env::var("MNEMOS_MCP_PROFILE").ok().as_deref() {
+        Some("full") => all,
+        Some("core") => filter_by_name(all, CORE_TOOLS),
+        _ => filter_by_name(all, STANDARD_TOOLS),
+    }
 }
+
+fn filter_by_name(tools: Vec<Value>, allowed: &[&str]) -> Vec<Value> {
+    tools
+        .into_iter()
+        .filter(|t| {
+            t.get("name")
+                .and_then(|n| n.as_str())
+                .is_some_and(|n| allowed.contains(&n))
+        })
+        .collect()
+}
+
+/// Smallest useful set: read + capture, nothing else.
+const CORE_TOOLS: &[&str] = &[
+    "mnemos_search",
+    "memory_recall",
+    "memory_recall_core",
+    "mnemos_remember",
+    "memory_learn",
+    "mnemos_record_episode",
+    "mnemos_recent",
+    "mnemos_core",
+    "mnemos_facts",
+    "brain_search",
+];
+
+/// Default profile: core + everyday brain/graph and light memory tools. Excludes
+/// rare admin/maintenance tools (consolidate, prune, export, import,
+/// define_identity, get/update_profile) — still reachable via CLI/HTTP or
+/// `MNEMOS_MCP_PROFILE=full`.
+const STANDARD_TOOLS: &[&str] = &[
+    "mnemos_search",
+    "memory_recall",
+    "memory_recall_core",
+    "mnemos_remember",
+    "memory_learn",
+    "mnemos_record_episode",
+    "mnemos_recent",
+    "mnemos_core",
+    "mnemos_facts",
+    "brain_search",
+    "mnemos_identity",
+    "mnemos_active_skills",
+    "memory_forget",
+    "memory_stats",
+    "brain_create_note",
+    "brain_update_note",
+    "brain_create_task",
+    "brain_list_tasks",
+    "brain_connect",
+    "brain_backlinks",
+    "brain_graph",
+];
 
 async fn call_tool(store: &Mnemos, name: &str, args: Value) -> anyhow::Result<String> {
     if name.starts_with("brain_") {
@@ -307,6 +396,37 @@ mod memory {
     use serde::Serialize;
     use serde_json::{json, Value};
 
+    /// `memory_recall` is a *preview* for context injection, not a full dump:
+    /// each hit is truncated and the whole reply is capped, so recall stays cheap
+    /// in tokens. Full content is available via mnemos_search / mnemos_core.
+    const RECALL_MAX_CHARS_PER_HIT: usize = 240;
+    const RECALL_MAX_TOTAL_CHARS: usize = 1600;
+
+    fn truncate_chars(s: &str, max: usize) -> String {
+        if s.chars().count() <= max {
+            s.to_string()
+        } else {
+            let head: String = s.chars().take(max).collect();
+            format!("{head}…")
+        }
+    }
+
+    /// Render hits as `- <line>` bullets under a per-hit and total char budget.
+    fn budgeted_lines(texts: impl Iterator<Item = String>) -> String {
+        let mut out = String::new();
+        for t in texts {
+            if out.len() >= RECALL_MAX_TOTAL_CHARS {
+                out.push_str("- …");
+                break;
+            }
+            out.push_str("- ");
+            out.push_str(&truncate_chars(t.trim(), RECALL_MAX_CHARS_PER_HIT));
+            out.push('\n');
+        }
+        out.truncate(out.trim_end().len());
+        out
+    }
+
     pub fn definitions() -> Vec<Value> {
         vec![
             json!({
@@ -322,8 +442,14 @@ mod memory {
             }),
             json!({
                 "name": "mnemos_facts",
-                "description": "All Warm semantic facts",
-                "inputSchema": { "type": "object", "properties": {} }
+                "description": "Warm semantic facts (capped). Pass `query` to filter, `limit` to cap.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string" },
+                        "limit": { "type": "integer", "default": 50 }
+                    }
+                }
             }),
             json!({
                 "name": "mnemos_core",
@@ -522,7 +648,22 @@ mod memory {
                 Ok(serde_json::to_string(&recent)?)
             }
             "mnemos_facts" => {
-                let facts = store.warm().all().await?;
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(50)
+                    .clamp(1, 500);
+                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let facts = if query.trim().is_empty() {
+                    store.warm().page(limit, 0).await?
+                } else {
+                    let kws: Vec<String> = query
+                        .split(|c: char| !c.is_alphanumeric())
+                        .filter(|t| t.len() >= 2)
+                        .map(|t| t.to_lowercase())
+                        .collect();
+                    store.warm().search(&kws, limit).await?
+                };
                 Ok(serde_json::to_string(&facts)?)
             }
             "mnemos_core" => {
@@ -725,23 +866,13 @@ mod memory {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                 let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10) as usize;
                 let hits = store.hybrid_search_facts(query, limit).await?;
-                let text = hits
-                    .iter()
-                    .map(|h| format!("- {}", h.text))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                Ok(text)
+                Ok(budgeted_lines(hits.into_iter().map(|h| h.text)))
             }
             "memory_recall_core" => {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                 let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10) as usize;
                 let hits = store.hybrid_search_core(query, limit).await?;
-                let text = hits
-                    .iter()
-                    .map(|h| format!("- {}", h.text))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                Ok(text)
+                Ok(budgeted_lines(hits.into_iter().map(|h| h.text)))
             }
             other => anyhow::bail!("unknown memory tool: {other}"),
         }

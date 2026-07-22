@@ -6,6 +6,9 @@ app-tauri/ui/dist/
 app-tauri/gen/
 .DS_Store
 
+# Estado local de wrangler (regenerable)
+cloudflare/.wrangler/
+
 # Modelos descargados por fastembed (regenerables)
 **/.fastembed_cache/
 .fastembed_cache/

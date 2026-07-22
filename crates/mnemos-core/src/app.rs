@@ -61,15 +61,24 @@ impl App {
         Ok(self.agent.chat(session_id, message).await?)
     }
 
-    pub fn spawn_consolidator(&self) -> JoinHandle<()> {
-        let kind = if self.router.config().default.is_some() {
+    /// Choose the consolidation synthesizer. Uses the LLM synthesizer when a
+    /// `consolidation_model` is configured (e.g. `ollama/llama3.1`, keeping
+    /// consolidation off any paid API) or when the router has a default model;
+    /// otherwise falls back to the heuristic synthesizer (no LLM calls).
+    fn synthesizer_kind(&self) -> SynthesizerKind {
+        let model = self.config.consolidation_model.clone();
+        if model.is_some() || self.router.config().default.is_some() {
             SynthesizerKind::Llm {
                 router: self.router.clone(),
-                model: None,
+                model,
             }
         } else {
             SynthesizerKind::Heuristic
-        };
+        }
+    }
+
+    pub fn spawn_consolidator(&self) -> JoinHandle<()> {
+        let kind = self.synthesizer_kind();
         background::spawn(
             self.store.clone(),
             kind,
@@ -105,14 +114,7 @@ impl App {
     }
 
     pub async fn consolidate_once(&self) -> Result<mnemos::consolidator::ConsolidationReport> {
-        let kind = if self.router.config().default.is_some() {
-            SynthesizerKind::Llm {
-                router: self.router.clone(),
-                model: None,
-            }
-        } else {
-            SynthesizerKind::Heuristic
-        };
+        let kind = self.synthesizer_kind();
         let report = background::run_once(&self.store, &kind)
             .await
             .map_err(|e| crate::error::Error::Other(e.to_string()))?;

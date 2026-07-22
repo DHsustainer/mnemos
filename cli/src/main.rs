@@ -981,6 +981,13 @@ mnemos:
 #     openai:
 #       base_url: "https://api.openai.com/v1"
 #       api_key_env: OPENAI_API_KEY
+#     ollama:
+#       base_url: "http://localhost:11434"    # Local, no API key, zero cost
+
+# Run background consolidation on a LOCAL model so it never touches your paid
+# subscription. Form: provider/model. Needs the `ollama` provider above + the
+# model pulled (`ollama pull llama3.1`). Omit to use the router `default` model.
+# consolidation_model: "ollama/llama3.1"
 
 # HTTP REST API
 # http_api_key: ""                  # Require X-Api-Key on /v1/* (or set MNEMOS_HTTP_KEY env)

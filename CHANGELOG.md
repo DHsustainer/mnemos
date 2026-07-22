@@ -8,6 +8,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- MCP tool-exposure profiles to cut per-turn token cost: `MNEMOS_MCP_PROFILE` =
+  `core` (10 tools) / `standard` (21, default) / `full` (all 28); or an explicit
+  `MNEMOS_MCP_TOOLS` allowlist. Gated tools stay reachable over CLI/HTTP.
+- `consolidation_model` config — route the background consolidator's LLM
+  synthesizer to a local model (e.g. `ollama/llama3.1`) so consolidation never
+  touches a paid API.
 - `mnemos brain note add/list/show/update/delete` — full CLI for knowledge-graph notes
 - `mnemos brain task add/list/done/update/delete` — full CLI for tasks
 - `mnemos brain connect <from> <to>` — create directed edge between notes
@@ -34,6 +40,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - HTTP API hardening: rate limiting, CORS, per-request tracing (tower-http)
 - ARM Linux binaries in CI (aarch64-linux via `cross`)
 - `mnemos init` writes a fully annotated YAML config
+
+### Changed
+- `mnemos_facts` MCP tool is now capped (`limit`, default 50) and accepts an
+  optional `query` filter — no longer dumps every Warm fact into context.
+- `memory_recall` / `memory_recall_core` outputs are budgeted (per-hit + total
+  char caps) — recall is a cheap preview; full content stays in search tools.
 
 ### Fixed
 - `mnemos brain task done <id>` now errors if the task id does not exist (was silent)
