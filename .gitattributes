@@ -1,0 +1,5 @@
+# El sha256 de index.json se calcula sobre los bytes exactos de SKILL.md.
+# Sin esto, el checkout en Windows (autocrlf) convierte LF→CRLF y el checksum
+# no cuadra (test installs_and_validates_sha256 rojo en windows-latest).
+# Cualquier registry real debe llevar la misma regla.
+skills-registry/** text eol=lf
