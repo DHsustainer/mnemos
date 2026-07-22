@@ -24,3 +24,6 @@ skills.workspace = true
 agent-core.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
+
+[dev-dependencies]
+serde_yaml.workspace = true

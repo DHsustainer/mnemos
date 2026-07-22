@@ -1068,6 +1068,26 @@ async fn doctor(config: &AppConfig) -> Result<()> {
         "embedder:      {}",
         current_model.as_deref().unwrap_or("none (keyword-only)")
     );
+    // Smoke test: probar que el modelo realmente embebe (detecta el init
+    // intermitente de ONNX Runtime antes de que lo sufra un cliente MCP).
+    if let Some(e) = embedder.as_ref() {
+        let t0 = std::time::Instant::now();
+        match e.embed("mnemos doctor probe").await {
+            Ok(v) if v.len() == e.dim() => {
+                println!(
+                    "embed test:    ok ({}d, {}ms)",
+                    v.len(),
+                    t0.elapsed().as_millis()
+                );
+            }
+            Ok(v) => println!(
+                "embed test:    WARNING — dimension mismatch (got {}, expected {})",
+                v.len(),
+                e.dim()
+            ),
+            Err(err) => println!("embed test:    FAILED — {err} (search degrada a keyword)"),
+        }
+    }
     match mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await {
         Ok(store) => {
             let facts = store.warm().all().await.map(|v| v.len()).unwrap_or(0);
@@ -1280,4 +1300,30 @@ async fn stream_to_stdout(app: &App, session: &str, prompt: &str) -> Result<()> 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// La config anotada que escribe `mnemos init` DEBE poder cargarla el propio
+    /// binario — tanto tal cual (todo comentado) como al descomentar campos sueltos
+    /// (regresión: `hot_ttl_days` sin default de serde rompía el load tras init).
+    #[test]
+    fn init_template_parses_as_app_config() {
+        let tpl = full_config_template("mnemos", "/tmp/mnemos-test");
+        let cfg: AppConfig = serde_yaml::from_str(&tpl).expect("template must parse");
+        assert_eq!(cfg.identity, "mnemos");
+
+        let uncommented = tpl.replace(
+            "# embedder:\n#   kind: fastembed",
+            "embedder:\n  kind: fastembed",
+        );
+        let cfg: AppConfig =
+            serde_yaml::from_str(&uncommented).expect("template with embedder must parse");
+        assert!(matches!(
+            cfg.embedder,
+            mnemos_core::config::EmbedderConfig::Fastembed
+        ));
+    }
 }

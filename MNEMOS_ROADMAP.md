@@ -250,12 +250,13 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
 - [x] **Búsqueda híbrida (RRF):** `hybrid_search_facts/core` fusiona coseno + FTS con
       Reciprocal Rank Fusion (K=60); CLI `memory search` muestra un único ranking. Degrada
       a keyword-solo sin embedder. Test: `hybrid_search_fuses_and_ranks`.
-- [ ] **🐛 A investigar — flakiness del runtime ONNX (fastembed):** en el binario release
-      de este entorno, `LocalEmbedder::new_default()` carga el modelo de forma intermitente
-      (a veces embebe OK, a veces el proceso falla y ni crea la DB). El eval test pasa
-      consistentemente, así que es runtime/entorno (¿presión de recursos? ¿ORT init?), no
-      lógica. Mitigaciones a evaluar: precarga/validación en `doctor`, caché de modelo en
-      ruta fija (`FASTEMBED_CACHE_DIR`), o capturar panics de ORT y degradar a keyword.
+- [x] **🐛 RESUELTO (2026-07-22) — flakiness del runtime ONNX (fastembed):** causa raíz:
+      el cache del modelo era `.fastembed_cache` **relativo al CWD** — lanzado por un
+      cliente MCP (cwd arbitrario/no escribible) a veces cacheaba y a veces re-descargaba
+      o fallaba. Fix: cache determinista `$FASTEMBED_CACHE_DIR` → `~/.mnemos/models/fastembed`
+      + smoke test de embed en `doctor` (5/5 estable, 4–9 ms). De paso: `mnemos init`
+      escribía config que el binario no podía cargar (campos sin default de serde) y
+      `vec_items` sin migración de `model_id` — ambos arreglados con tests.
 - [ ] Benchmark recall semántico vs FTS-solo sobre tu corpus real.
 
 ## Fase 3 — Cutover a producción ✅ COMPLETADA (2026-06-30)

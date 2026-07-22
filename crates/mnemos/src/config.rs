@@ -3,9 +3,13 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MnemosConfig {
+    #[serde(default = "default_data_dir")]
     pub data_dir: PathBuf,
+    #[serde(default = "default_hot_ttl_days")]
     pub hot_ttl_days: i64,
+    #[serde(default = "default_embedding_dim")]
     pub embedding_dim: usize,
+    #[serde(default = "default_consolidation_interval_secs")]
     pub consolidation_interval_secs: u64,
     /// Maximum number of recent Hot episodes to consider when consolidating in one cycle.
     #[serde(default = "default_consolidation_batch")]
@@ -46,17 +50,32 @@ fn default_decay_min_confidence() -> f32 {
     0.05
 }
 
+fn default_data_dir() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".mnemos")
+        .join("mnemos")
+}
+
+fn default_hot_ttl_days() -> i64 {
+    7
+}
+
+fn default_embedding_dim() -> usize {
+    384
+}
+
+fn default_consolidation_interval_secs() -> u64 {
+    3600
+}
+
 impl Default for MnemosConfig {
     fn default() -> Self {
-        let data_dir = dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".mnemos")
-            .join("mnemos");
         Self {
-            data_dir,
-            hot_ttl_days: 7,
-            embedding_dim: 384,
-            consolidation_interval_secs: 3600,
+            data_dir: default_data_dir(),
+            hot_ttl_days: default_hot_ttl_days(),
+            embedding_dim: default_embedding_dim(),
+            consolidation_interval_secs: default_consolidation_interval_secs(),
             consolidation_batch: default_consolidation_batch(),
             max_tool_output_chars: default_tool_truncate(),
             encryption_key: None,

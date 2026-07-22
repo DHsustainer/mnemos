@@ -110,12 +110,30 @@ pub mod fastembed_local {
         /// Dimension of the default model.
         pub const DEFAULT_DIM: usize = 384;
 
+        /// Deterministic model-cache directory. fastembed's default is
+        /// `.fastembed_cache` relative to the CWD — for a binary launched by an
+        /// MCP client (arbitrary, possibly unwritable cwd) that makes model init
+        /// intermittent: sometimes cache-hit, sometimes re-download or failure.
+        /// Order: `$FASTEMBED_CACHE_DIR` (upstream convention) → `~/.mnemos/models/fastembed`.
+        pub fn cache_dir() -> std::path::PathBuf {
+            if let Ok(dir) = std::env::var("FASTEMBED_CACHE_DIR") {
+                return std::path::PathBuf::from(dir);
+            }
+            match dirs::home_dir() {
+                Some(home) => home.join(".mnemos").join("models").join("fastembed"),
+                None => std::path::PathBuf::from(".fastembed_cache"),
+            }
+        }
+
         /// Blocking constructor: loads the ONNX model from cache (or downloads it).
         /// Always call this via `tokio::task::spawn_blocking` when inside an async context
         /// — ONNX Runtime init is CPU-heavy and will starve the executor if called inline.
         pub fn new_default() -> Result<Self> {
+            let cache = Self::cache_dir();
+            let _ = std::fs::create_dir_all(&cache);
             let opts =
                 fastembed::InitOptions::new(fastembed::EmbeddingModel::ParaphraseMLMiniLML12V2)
+                    .with_cache_dir(cache)
                     .with_show_download_progress(false);
             let model = fastembed::TextEmbedding::try_new(opts)
                 .map_err(|e| crate::error::Error::Other(format!("fastembed init: {e}")))?;
@@ -129,7 +147,11 @@ pub mod fastembed_local {
         /// Blocking constructor for a custom model. Use via `spawn_blocking`.
         pub fn new_with(model: fastembed::EmbeddingModel, dim: usize) -> Result<Self> {
             let model_id = format!("{model:?}");
-            let opts = fastembed::InitOptions::new(model).with_show_download_progress(false);
+            let cache = Self::cache_dir();
+            let _ = std::fs::create_dir_all(&cache);
+            let opts = fastembed::InitOptions::new(model)
+                .with_cache_dir(cache)
+                .with_show_download_progress(false);
             let m = fastembed::TextEmbedding::try_new(opts)
                 .map_err(|e| crate::error::Error::Other(format!("fastembed init: {e}")))?;
             Ok(Self {

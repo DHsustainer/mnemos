@@ -48,6 +48,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   char caps) — recall is a cheap preview; full content stays in search tools.
 
 ### Fixed
+- ONNX/fastembed flakiness root-caused and fixed: the model cache was
+  `.fastembed_cache` **relative to the CWD**, so a binary launched by an MCP
+  client (arbitrary cwd) would intermittently re-download or fail to load the
+  model. Cache is now deterministic: `$FASTEMBED_CACHE_DIR` or
+  `~/.mnemos/models/fastembed`.
+- `mnemos doctor` now runs an embed smoke test (dimension + latency) so a
+  broken ONNX runtime is caught before an MCP client suffers it.
+- `mnemos init` wrote a config the binary could not load back
+  (`MnemosConfig` required `hot_ttl_days`/`embedding_dim`/
+  `consolidation_interval_secs` with no serde defaults). All fields now
+  default; regression test parses the generated template.
+- `vec_items` migration: DBs created before the `model_id` provenance column
+  get it added in-place (previously `mnemos reindex` failed on every row).
 - `mnemos brain task done <id>` now errors if the task id does not exist (was silent)
 - `mcp_server.rs` split into `mod memory` + `mod brain` inline sub-modules
 - `install.sh` now distinguishes GitHub API rate-limit from network failure

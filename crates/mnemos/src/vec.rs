@@ -44,6 +44,18 @@ impl VecStore {
         )
         .execute(&pool)
         .await?;
+        // Migración in-place para DBs anteriores a la columna de procedencia:
+        // ALTER falla con "duplicate column name" si ya existe — ese caso se ignora;
+        // cualquier otro error sí se propaga.
+        if let Err(e) =
+            sqlx::query("ALTER TABLE vec_items ADD COLUMN model_id TEXT NOT NULL DEFAULT 'unknown'")
+                .execute(&pool)
+                .await
+        {
+            if !e.to_string().contains("duplicate column name") {
+                return Err(e.into());
+            }
+        }
         Ok(Self { pool, dim })
     }
 

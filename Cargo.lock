@@ -4611,6 +4611,7 @@ dependencies = [
  "mnemos-core",
  "ratatui",
  "serde_json",
+ "serde_yaml",
  "skills",
  "tokio",
  "tracing",
