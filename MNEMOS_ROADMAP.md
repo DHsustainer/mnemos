@@ -167,8 +167,9 @@ El modelo de datos debe nacer con estos campos aunque la lógica se implemente d
       binario y comando `gnostor`→`mnemos`, paquete `mnemos-cli`, data dir `~/.gnostor`→`~/.mnemos`,
       `Cargo.toml repository`→`DHsustainer/mnemos`, subcomando MCP → `mnemos mcp serve`. Build verde.
 - [x] README enfocado solo en Mnemos.
-- [ ] Fijar fecha de corte (sugerido 2026-08-31).
-- [ ] `mnemos/` Go (en `~/Sites/Labs/gnostor/`) → marcar "maintenance only".
+- [x] Fecha de corte FIJADA: **2026-08-31** (2026-07-22).
+- [x] `mnemos/` Go (en `~/Sites/Labs/gnostor/`) → marcado "maintenance only"
+      (`gnostor/mnemos/MAINTENANCE.md`, 2026-07-22).
 
 ## Fase 1 — Paridad de capacidades MCP ✅ COMPLETADA (2026-06-30)
 
@@ -196,7 +197,9 @@ El modelo de datos debe nacer con estos campos aunque la lógica se implemente d
 - [x] 15 integration tests, todos verdes.
 
 **Pendiente de Fase 1:**
-- [ ] `mnemos_search` ya usa hybrid internamente (RRF) — verificar que clientes reciben el ranking unificado.
+- [x] `mnemos_search` vía MCP devolvía keyword-only pese a su descripción — arreglado
+      (2026-07-22): ahora usa `hybrid_search_facts/core` (RRF) como `/v1/search` y
+      `memory_recall`; verificado en vivo (query EN rankea memorias ES por stdio).
 - [ ] `memory_share` — pendiente (export + descripción, backburner para cutover).
 
 ## Fase 2 — Activar vectores (rápido, alto impacto)
@@ -271,6 +274,9 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
 - [x] **Symlink repuntado:** `~/.local/bin/mnemos` → `…/mnemos/target/release/mnemos` (Rust).
 - [x] Verificado: `mnemos doctor` OK, MCP stdio responde `tools/call memory_stats` correctamente.
 - [ ] Periodo de gracia: correr Rust en producción N días estable.
+      **Arrancó de verdad el 2026-07-22**: embedder fastembed activado en
+      `~/.mnemos/config.yaml` (antes producción corría keyword-only), DB
+      reindexada, flakiness ONNX resuelta.
 - [ ] Verificar que **Hermes autostart** sigue conectando (próxima sesión Hermes).
 
 ## Fase 4 — Diferenciadores (robar de engram & co.)

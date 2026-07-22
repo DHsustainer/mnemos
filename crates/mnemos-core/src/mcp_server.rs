@@ -463,7 +463,7 @@ mod memory {
             }),
             json!({
                 "name": "mnemos_search",
-                "description": "Hybrid search (semantic + keyword) across Warm facts and Cold core memories",
+                "description": "Hybrid search (semantic + keyword, RRF-fused) across Warm facts and Cold core memories. Returns ranked hits {id, text, score}.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["query"],
@@ -673,23 +673,18 @@ mod memory {
             }
             "mnemos_search" => {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-                let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10);
-                let kws: Vec<String> = query
-                    .split(|c: char| !c.is_alphanumeric())
-                    .filter(|t| t.len() >= 2)
-                    .map(|t| t.to_lowercase())
-                    .collect();
-                let facts = store.warm().search(&kws, limit).await?;
-                let cores = store.cold().search_core(&kws, limit).await?;
+                let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10) as usize;
+                // Ranking híbrido RRF (semántica + keyword), igual que memory_recall —
+                // sin embedder degrada a keyword-solo. Cada hit lleva id (para citar /
+                // forget), texto y score de fusión.
+                let facts = store.hybrid_search_facts(query, limit).await?;
+                let core = store.hybrid_search_core(query, limit).await?;
                 #[derive(Serialize)]
-                struct Out<'a> {
-                    facts: &'a [mnemos::Fact],
-                    core: &'a [mnemos::CoreMemory],
+                struct Out {
+                    facts: Vec<mnemos::SemHit>,
+                    core: Vec<mnemos::SemHit>,
                 }
-                Ok(serde_json::to_string(&Out {
-                    facts: &facts,
-                    core: &cores,
-                })?)
+                Ok(serde_json::to_string(&Out { facts, core })?)
             }
             "mnemos_remember" => {
                 let cat = args

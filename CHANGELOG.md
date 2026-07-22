@@ -48,6 +48,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   char caps) — recall is a cheap preview; full content stays in search tools.
 
 ### Fixed
+- `mnemos_search` (MCP) now actually returns the hybrid RRF ranking
+  (semantic + keyword) its description promised — it was keyword-only.
+  Output is ranked hits `{id, text, payload, score}` for facts and core,
+  matching `/v1/search` and `memory_recall`.
 - ONNX/fastembed flakiness root-caused and fixed: the model cache was
   `.fastembed_cache` **relative to the CWD**, so a binary launched by an MCP
   client (arbitrary cwd) would intermittently re-download or fail to load the
