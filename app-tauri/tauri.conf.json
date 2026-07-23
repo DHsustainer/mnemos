@@ -41,12 +41,9 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "signingIdentity": "$APPLE_SIGNING_IDENTITY",
-      "providerShortName": "$APPLE_TEAM_ID",
       "entitlements": null
     },
     "windows": {
-      "certificateThumbprint": "$WINDOWS_CERT_THUMBPRINT",
       "digestAlgorithm": "sha256",
       "timestampUrl": "http://timestamp.digicert.com"
     },

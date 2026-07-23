@@ -104,3 +104,14 @@ Tauri's updater needs a `latest.json` like this hosted at the endpoint:
 
 Tauri Action (`tauri-apps/tauri-action`) generates this automatically when
 `includeUpdaterJson: true`. Add it to the release workflow when ready.
+
+## Nota (2026-07-23): sin firma por defecto
+
+`tauri.conf.json` ya NO fija `signingIdentity` ni `certificateThumbprint`:
+con esos campos apuntando a env vars inexistentes, `codesign`/`signtool`
+fallaban en CI sin certificados. Ahora los bundles salen **sin firmar** por
+defecto (el job `tauri bundle` pasa en las 3 plataformas). Para firmar:
+macOS lee `APPLE_SIGNING_IDENTITY`/`APPLE_CERTIFICATE` del entorno
+automáticamente; en Windows, pasa el thumbprint vía
+`cargo tauri build --config '{"bundle":{"windows":{"certificateThumbprint":"..."}}}'`
+cuando existan los secrets.
