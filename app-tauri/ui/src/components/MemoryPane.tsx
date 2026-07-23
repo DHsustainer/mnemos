@@ -6,18 +6,175 @@ const PAGE_SIZE = 25;
 
 type Page = { items: any[]; total: number; offset: number; limit: number };
 
+type Stats = {
+  facts: number;
+  core_memories: number;
+  episodes: number;
+  brain_notes: number;
+  vector_items: number;
+};
+
+type SemHit = {
+  id: string;
+  text: string;
+  payload: string | null;
+  score: number;
+};
+
+function fmtDate(iso?: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? "—" : d.toLocaleString();
+}
+
+function Meter({ value, label }: { value: number; label: string }) {
+  const pct = Math.round(Math.max(0, Math.min(1, value)) * 100);
+  return (
+    <span className="inline-flex items-center gap-1" title={`${label}: ${value.toFixed(2)}`}>
+      <span className="text-muted">{label}</span>
+      <span className="w-16 h-1.5 bg-border rounded-full overflow-hidden inline-block">
+        <span
+          className="block h-full bg-accent rounded-full"
+          style={{ width: `${pct}%` }}
+        />
+      </span>
+    </span>
+  );
+}
+
+function DeleteButton({ onClick }: { onClick: () => void }) {
+  const [arming, setArming] = useState(false);
+  useEffect(() => {
+    if (!arming) return;
+    const t = setTimeout(() => setArming(false), 2500);
+    return () => clearTimeout(t);
+  }, [arming]);
+  return (
+    <button
+      onClick={() => (arming ? onClick() : setArming(true))}
+      className={`text-xs px-2 py-0.5 rounded border ${
+        arming
+          ? "border-red-400 text-red-400"
+          : "border-border text-muted hover:text-red-400"
+      }`}
+    >
+      {arming ? "confirm" : "forget"}
+    </button>
+  );
+}
+
+function FactCard({ fact, onForget }: { fact: any; onForget?: () => void }) {
+  return (
+    <div className="border border-border rounded-md p-3 bg-panel text-sm">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <span className="text-accent">{fact.subject}</span>{" "}
+          <span className="text-muted italic">{fact.predicate}</span>{" "}
+          <span className="text-gray-100">{fact.object}</span>
+        </div>
+        {onForget && <DeleteButton onClick={onForget} />}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted items-center">
+        <Meter value={fact.confidence ?? 0} label="confidence" />
+        {typeof fact.trust_level === "number" && (
+          <Meter value={fact.trust_level} label="trust" />
+        )}
+        <span title={fact.id}>src: {fact.source_agent || "?"}</span>
+        <span>updated {fmtDate(fact.updated_at)}</span>
+      </div>
+    </div>
+  );
+}
+
+function CoreCard({ core, onForget }: { core: any; onForget?: () => void }) {
+  return (
+    <div className="border border-border rounded-md p-3 bg-panel text-sm">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <span className="inline-block text-xs px-1.5 py-0.5 rounded bg-border text-accent mr-2 align-middle">
+            {core.category}
+          </span>
+          <span className="text-gray-100 whitespace-pre-wrap">{core.content}</span>
+        </div>
+        {onForget && <DeleteButton onClick={onForget} />}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted items-center">
+        <Meter value={core.importance ?? 0} label="importance" />
+        <span title={core.id}>src: {core.source_agent || "?"}</span>
+        <span>updated {fmtDate(core.updated_at)}</span>
+      </div>
+    </div>
+  );
+}
+
+function EpisodeCard({ ep }: { ep: any }) {
+  const role = typeof ep.role === "string" ? ep.role : JSON.stringify(ep.role);
+  return (
+    <div className="border border-border rounded-md p-3 bg-panel text-sm">
+      <div className="flex items-center gap-2 text-xs text-muted mb-1">
+        <span
+          className={`px-1.5 py-0.5 rounded ${
+            role === "user" ? "bg-accent/20 text-accent" : "bg-border text-gray-300"
+          }`}
+        >
+          {role}
+        </span>
+        <span>{fmtDate(ep.created_at)}</span>
+        {ep.expires_at && <span>expires {fmtDate(ep.expires_at)}</span>}
+      </div>
+      <div className="text-gray-100 whitespace-pre-wrap break-words">
+        {ep.content}
+      </div>
+    </div>
+  );
+}
+
+function HitCard({ hit, kind }: { hit: SemHit; kind: "fact" | "core" }) {
+  return (
+    <div className="border border-border rounded-md p-3 bg-panel text-sm">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <span
+            className={`inline-block text-xs px-1.5 py-0.5 rounded mr-2 align-middle ${
+              kind === "fact" ? "bg-border text-yellow-300" : "bg-border text-accent"
+            }`}
+          >
+            {kind}
+          </span>
+          <span className="text-gray-100 whitespace-pre-wrap">{hit.text}</span>
+        </div>
+        <span className="text-xs text-muted shrink-0" title="RRF fusion score">
+          {hit.score.toFixed(4)}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export default function MemoryPane({ session }: { session: string }) {
-  const [layer, setLayer] = useState<Layer>("hot");
+  const [layer, setLayer] = useState<Layer>("cold");
   const [page, setPage] = useState<Page>({ items: [], total: 0, offset: 0, limit: PAGE_SIZE });
-  const [searchItems, setSearchItems] = useState<any[]>([]);
+  const [hits, setHits] = useState<{ kind: "fact" | "core"; hit: SemHit }[]>([]);
+  const [searched, setSearched] = useState(false);
   const [offset, setOffset] = useState(0);
   const [query, setQuery] = useState("");
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [consolidating, setConsolidating] = useState(false);
   const [remember, setRemember] = useState({
     category: "preferences",
     content: "",
     importance: 0.7,
   });
   const [error, setError] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+
+  async function loadStats() {
+    try {
+      setStats(await invoke<Stats>("memory_stats"));
+    } catch {
+      /* stats are decoration; the pane works without them */
+    }
+  }
 
   async function refresh(off = offset) {
     setError(null);
@@ -39,15 +196,19 @@ export default function MemoryPane({ session }: { session: string }) {
           await invoke<Page>("list_core", { limit: PAGE_SIZE, offset: off })
         );
       } else if (layer === "search") {
-        const r = await invoke<{ facts: any[]; core: any[] }>("search_memory", {
-          query,
-          limit: 50,
-        });
-        setSearchItems([
-          ...r.facts.map((f) => ({ _kind: "fact", ...f })),
-          ...r.core.map((c) => ({ _kind: "core", ...c })),
-        ]);
+        if (!query.trim()) return;
+        const r = await invoke<{ facts: SemHit[]; core: SemHit[] }>(
+          "search_memory",
+          { query, limit: 25 }
+        );
+        const merged = [
+          ...r.facts.map((hit) => ({ kind: "fact" as const, hit })),
+          ...r.core.map((hit) => ({ kind: "core" as const, hit })),
+        ].sort((a, b) => b.hit.score - a.hit.score);
+        setHits(merged);
+        setSearched(true);
       }
+      loadStats();
     } catch (e) {
       setError(String(e));
     }
@@ -55,9 +216,13 @@ export default function MemoryPane({ session }: { session: string }) {
 
   useEffect(() => {
     setOffset(0);
-    refresh(0);
+    if (layer !== "search") refresh(0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layer, session]);
+
+  useEffect(() => {
+    loadStats();
+  }, []);
 
   async function saveCore() {
     if (!remember.content.trim()) return;
@@ -76,6 +241,29 @@ export default function MemoryPane({ session }: { session: string }) {
     }
   }
 
+  async function forget(kind: "fact" | "core", id: string) {
+    try {
+      await invoke(kind === "fact" ? "forget_fact" : "forget_core", { id });
+      refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function consolidate() {
+    setConsolidating(true);
+    setError(null);
+    try {
+      const report = await invoke<any>("consolidate_now");
+      setStatusNote(`consolidated: ${JSON.stringify(report)}`.slice(0, 200));
+      refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setConsolidating(false);
+    }
+  }
+
   function changePage(delta: number) {
     if (layer === "search") return;
     const next = Math.max(0, Math.min(page.total - 1, offset + delta * PAGE_SIZE));
@@ -83,10 +271,36 @@ export default function MemoryPane({ session }: { session: string }) {
     refresh(next);
   }
 
-  const items = layer === "search" ? searchItems : page.items;
-
   return (
     <div className="h-full flex flex-col">
+      {stats && (
+        <div className="border-b border-border px-4 py-2 flex gap-4 text-xs text-muted items-center flex-wrap">
+          <span>
+            <span className="text-gray-200">{stats.episodes}</span> episodes
+          </span>
+          <span>
+            <span className="text-gray-200">{stats.facts}</span> facts
+          </span>
+          <span>
+            <span className="text-gray-200">{stats.core_memories}</span> core
+          </span>
+          <span>
+            <span className="text-gray-200">{stats.brain_notes}</span> notes
+          </span>
+          <span>
+            <span className="text-gray-200">{stats.vector_items}</span> vectors
+          </span>
+          <button
+            onClick={consolidate}
+            disabled={consolidating}
+            className="ml-auto px-2 py-0.5 rounded border border-border hover:border-accent disabled:opacity-40"
+            title="Run one Hot → Warm consolidation cycle now"
+          >
+            {consolidating ? "consolidating…" : "consolidate now"}
+          </button>
+        </div>
+      )}
+
       <div className="border-b border-border p-3 flex gap-2 items-center flex-wrap">
         {(["hot", "warm", "cold", "search"] as Layer[]).map((l) => (
           <button
@@ -108,7 +322,8 @@ export default function MemoryPane({ session }: { session: string }) {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && refresh()}
-              placeholder="query"
+              placeholder="hybrid search (semantic + keyword)…"
+              autoFocus
             />
             <button
               onClick={() => refresh()}
@@ -188,18 +403,40 @@ export default function MemoryPane({ session }: { session: string }) {
         </div>
       )}
 
-      <div className="flex-1 overflow-auto p-4 space-y-2 font-mono text-xs">
-        {error && <div className="text-red-400">{error}</div>}
-        {!error && items.length === 0 && (
-          <div className="text-muted">empty</div>
-        )}
-        {items.map((it: any, i) => (
-          <div key={i} className="border border-border rounded-md p-2 bg-panel">
-            <pre className="whitespace-pre-wrap">
-              {JSON.stringify(it, null, 2)}
-            </pre>
+      <div className="flex-1 overflow-auto p-4 space-y-2">
+        {error && <div className="text-red-400 text-sm">{error}</div>}
+        {statusNote && !error && (
+          <div className="text-xs text-muted border border-border rounded px-2 py-1 bg-panel">
+            {statusNote}
           </div>
-        ))}
+        )}
+
+        {layer === "search" ? (
+          !searched ? (
+            <div className="text-muted text-sm">
+              Type a query — results fuse semantic (cosine) and keyword (FTS)
+              rankings via RRF. Works cross-language (ES ↔ EN).
+            </div>
+          ) : hits.length === 0 ? (
+            <div className="text-muted text-sm">no results</div>
+          ) : (
+            hits.map(({ kind, hit }) => (
+              <HitCard key={`${kind}-${hit.id}`} hit={hit} kind={kind} />
+            ))
+          )
+        ) : page.items.length === 0 && !error ? (
+          <div className="text-muted text-sm">empty</div>
+        ) : layer === "hot" ? (
+          page.items.map((ep: any) => <EpisodeCard key={ep.id} ep={ep} />)
+        ) : layer === "warm" ? (
+          page.items.map((f: any) => (
+            <FactCard key={f.id} fact={f} onForget={() => forget("fact", f.id)} />
+          ))
+        ) : (
+          page.items.map((c: any) => (
+            <CoreCard key={c.id} core={c} onForget={() => forget("core", c.id)} />
+          ))
+        )}
       </div>
     </div>
   );

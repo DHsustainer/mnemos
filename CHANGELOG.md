@@ -41,7 +41,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ARM Linux binaries in CI (aarch64-linux via `cross`)
 - `mnemos init` writes a fully annotated YAML config
 
+### Added (desktop app)
+- Memory pane rebuilt: live stats bar (episodes/facts/core/notes/vectors),
+  one-click consolidation with inline report, human-readable cards per layer
+  (facts as subject–predicate–object with confidence/trust meters, core with
+  category and importance, episodes with role and timestamps), two-step
+  `forget` buttons, and hybrid search results ranked by RRF score.
+- Settings: embedder toggle (off / fastembed local ONNX) in form mode.
+- The desktop app now compiles with the `fastembed` feature — semantic search
+  works in the GUI out of the box.
+- New IPC commands: `forget_fact`, `forget_core`, `memory_stats`,
+  `consolidate_now`; `search_memory` now returns the hybrid RRF ranking
+  (was keyword-only, same bug as MCP's `mnemos_search`).
+
 ### Changed
+- `fastembed` now uses rustls instead of native-tls: no more `openssl-sys`,
+  so builds need no `OPENSSL_DIR`/`libssl-dev` on any platform (protoc was
+  never actually required).
 - `mnemos_facts` MCP tool is now capped (`limit`, default 50) and accepts an
   optional `query` filter — no longer dumps every Warm fact into context.
 - `memory_recall` / `memory_recall_core` outputs are budgeted (per-hit + total

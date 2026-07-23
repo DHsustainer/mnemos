@@ -34,6 +34,11 @@ arrow-array = { workspace = true, optional = true }
 arrow-schema = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
-fastembed = { version = "4", optional = true }
+# rustls en lugar de native-tls: sin openssl-sys, compila igual en Linux/macOS/Windows
+# sin OPENSSL_DIR ni libssl-dev (solo descarga el modelo; la inferencia es local).
+fastembed = { version = "4", optional = true, default-features = false, features = [
+    "ort-download-binaries",
+    "hf-hub-rustls-tls",
+] }
 chacha20poly1305 = "0.10"
 hex = "0.4"

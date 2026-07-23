@@ -211,6 +211,30 @@ export default function SettingsPane({ disabled }: { disabled: boolean }) {
             </div>
           </section>
 
+          <section className="space-y-2">
+            <h2 className="text-sm font-medium">Embeddings (semantic search)</h2>
+            <div className="text-xs text-muted">
+              Local ONNX model, multilingual (ES ↔ EN), no API key. Without it,
+              search degrades to keyword-only. HTTP embedders are configurable
+              in JSON mode.
+            </div>
+            <div className="flex gap-2">
+              {(["none", "fastembed"] as const).map((k) => (
+                <button
+                  key={k}
+                  onClick={() => setCfg({ ...cfg, embedder: { kind: k } })}
+                  className={`text-xs px-3 py-1 rounded border ${
+                    (cfg.embedder?.kind || "none") === k
+                      ? "border-accent text-accent"
+                      : "border-border text-muted hover:text-accent"
+                  }`}
+                >
+                  {k === "none" ? "off (keyword-only)" : "fastembed (local ONNX)"}
+                </button>
+              ))}
+            </div>
+          </section>
+
           <section className="space-y-3">
             <h2 className="text-sm font-medium">Second brain roots</h2>
             <div className="text-xs text-muted">

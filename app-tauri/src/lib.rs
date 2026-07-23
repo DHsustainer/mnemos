@@ -354,20 +354,46 @@ async fn search_memory(
     limit: i64,
 ) -> Result<serde_json::Value, String> {
     let app = require(&*state.app.lock().await)?;
-    let kws = agent_core::extract_keywords(&query);
+    // Ranking híbrido RRF (semántica + keyword), igual que MCP y /v1/search.
+    // Sin embedder degrada a keyword-solo.
+    let k = limit.max(1) as usize;
     let facts = app
         .store
-        .warm()
-        .search(&kws, limit)
+        .hybrid_search_facts(&query, k)
         .await
         .map_err(|e| e.to_string())?;
     let cores = app
         .store
-        .cold()
-        .search_core(&kws, limit)
+        .hybrid_search_core(&query, k)
         .await
         .map_err(|e| e.to_string())?;
     Ok(serde_json::json!({ "facts": facts, "core": cores }))
+}
+
+#[tauri::command]
+async fn forget_fact(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store.forget_fact(&id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn forget_core(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store.forget_core(&id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn memory_stats(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let stats = app.store.stats().await.map_err(|e| e.to_string())?;
+    serde_json::to_value(stats).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn consolidate_now(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let report = app.consolidate_once().await.map_err(|e| e.to_string())?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -519,6 +545,10 @@ pub fn run() {
             list_core,
             remember,
             search_memory,
+            forget_fact,
+            forget_core,
+            memory_stats,
+            consolidate_now,
             sessions_list,
             session_upsert,
             session_delete,

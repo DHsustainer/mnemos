@@ -226,6 +226,8 @@ opera en el binario Rust.
 
 > Nota toolchain: hubo que resolver `openssl-sys` (lo arrastra `hf-hub`, el descargador
 > de modelos de fastembed, vía native-tls) → de ahí `OPENSSL_DIR`/`PKG_CONFIG_PATH`.
+> **OBSOLETO (2026-07-22):** fastembed ahora usa rustls — ya no hace falta ninguna
+> env var; `cargo build --release -p mnemos-cli --features mnemos-core/fastembed` a secas.
 
 ### ✅ Almacén vectorial RESUELTO sin LanceDB (2026-06-30)
 
@@ -292,11 +294,17 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
 
 ## Fase 5 — Cliente de escritorio
 
-- [ ] Terminar `app-tauri/` como GUI que habla con el motor por MCP/HTTP. (Es tu TUI/GUI,
-      lo que engram tiene y tú no.)
-      Estado 2026-07-22: UI (vite+tsc) y backend Rust compilan; binario debug arranca y
-      corre estable (smoke test). Pendiente: revisión funcional de la GUI, bundle/firma
-      (`SIGNING.md`), y decidir si embebe el core o habla HTTP con `mnemos serve`.
+- [x] GUI funcional COMPLETA (2026-07-22). Arquitectura: embebe el core (mnemos-core
+      in-process), no habla HTTP — decidido y funcionando. Panes: Chat (streaming +
+      tools), Memory (rehecho: stats, tarjetas por capa, forget, consolidate,
+      búsqueda híbrida con scores), Brain (grafo force-directed + notas + tareas),
+      Sessions, Skills, Settings (form + JSON, toggle de embedder). El binario
+      desktop compila con fastembed (semántica en la GUI out of the box).
+      Verificado en vivo vía accessibility tree: boot ready, navegación, consolidate
+      end-to-end con reporte. Nota dev: el build debug usa `devUrl` (:5173) — para
+      probarlo hace falta `npm run dev` en `app-tauri/ui`, o build release.
+- [ ] Bundle + firma (`SIGNING.md`) — el job `tauri bundle` de CI (workflow_dispatch)
+      y `release.yml` ya existen; falta probarlos con la feature fastembed.
 
 ## Fase 6+ — Mejoras (calidad · fidelidad · adopción universal)
 

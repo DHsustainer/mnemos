@@ -24,7 +24,7 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures = "0.3"
-mnemos-core = { path = "../crates/mnemos-core" }
+mnemos-core = { path = "../crates/mnemos-core", features = ["fastembed"] }
 mnemos = { path = "../crates/mnemos" }
 agent-core = { path = "../crates/agent-core" }
 skills = { path = "../crates/skills" }
