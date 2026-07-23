@@ -260,7 +260,11 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
       + smoke test de embed en `doctor` (5/5 estable, 4–9 ms). De paso: `mnemos init`
       escribía config que el binario no podía cargar (campos sin default de serde) y
       `vec_items` sin migración de `model_id` — ambos arreglados con tests.
-- [ ] Benchmark recall semántico vs FTS-solo sobre tu corpus real.
+- [x] Benchmark recall semántico vs FTS-solo (2026-07-22, embedder ONNX real,
+      `MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed --test eval_real_embedder -- --nocapture`):
+      monolingüe EN: KW 100% / híbrido 100%; corpus mixto ES+EN: KW 83% / híbrido 100%
+      (+17); cross-lingüe: KW 62% / híbrido **100% (+38)**. El híbrido nunca pierde.
+      Nota: el corpus personal en producción aún es pequeño — re-medir cuando crezca.
 
 ## Fase 3 — Cutover a producción ✅ COMPLETADA (2026-06-30)
 
