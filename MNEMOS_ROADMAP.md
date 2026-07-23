@@ -303,8 +303,16 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
       Verificado en vivo vía accessibility tree: boot ready, navegación, consolidate
       end-to-end con reporte. Nota dev: el build debug usa `devUrl` (:5173) — para
       probarlo hace falta `npm run dev` en `app-tauri/ui`, o build release.
-- [ ] Bundle + firma (`SIGNING.md`) — el job `tauri bundle` de CI (workflow_dispatch)
-      y `release.yml` ya existen; falta probarlos con la feature fastembed.
+- [x] Bundle verificado en CI (2026-07-23): `tauri bundle` VERDE en ubuntu + macos +
+      windows con fastembed. Fixes por el camino: hooks corren con cwd=frontend dir
+      (`npm run build` a secas), `frontendDist: "ui/dist"` (relativo al config dir),
+      y bundles **sin firmar por defecto** (la firma con env vars inexistentes
+      rompía codesign/signtool). Artefactos: deb/AppImage 268MB, dmg 30MB, msi 25MB.
+- [ ] Firma de código real (`SIGNING.md`) — requiere certificados Apple/Windows;
+      se activa por env (macOS) o `--config` (Windows) cuando existan los secrets.
+- [x] Instalación local Ubuntu (2026-07-23): binario release en
+      `~/.local/bin/mnemos-desktop` + `mnemos.desktop` + iconos hicolor —
+      la app aparece en el menú de aplicaciones y arranca con la UI embebida.
 
 ## Fase 6+ — Mejoras (calidad · fidelidad · adopción universal)
 
