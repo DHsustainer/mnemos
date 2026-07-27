@@ -301,8 +301,28 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
       Sessions, Skills, Settings (form + JSON, toggle de embedder). El binario
       desktop compila con fastembed (semántica en la GUI out of the box).
       Verificado en vivo vía accessibility tree: boot ready, navegación, consolidate
-      end-to-end con reporte. Nota dev: el build debug usa `devUrl` (:5173) — para
-      probarlo hace falta `npm run dev` en `app-tauri/ui`, o build release.
+      end-to-end con reporte.
+- [x] **⚠️ Cómo compilar el desktop (2026-07-27).** Hay que usar el CLI de Tauri:
+
+      ```bash
+      cd app-tauri && cargo tauri build --no-bundle   # binario en target/release/mnemos-desktop
+      ```
+
+      `cargo build --release -p mnemos-tauri` **no sirve**: compila sin error y produce
+      un binario que arranca, pero apunta a `devUrl` (:5173) en vez de empotrar
+      `ui/dist`, así que la ventana muestra *"Could not connect to localhost:
+      Connection refused"* si no tienes el servidor de Vite corriendo. Solo el CLI de
+      Tauri pone el entorno que activa el modo producción del codegen. La nota vieja
+      —"el build debug usa devUrl […] o build release"— era falsa: el release a pelo
+      cae en el mismo agujero.
+
+      Para comprobar cuál está empotrado, sin abrir la ventana: poner un oyente en el
+      5173 y lanzar la app. Si llega un `GET /`, el binario está en modo dev.
+      Ojo: mirar `ss`/`netstat` después del arranque no vale — el intento fallido dura
+      milisegundos y no deja rastro.
+
+      `app-tauri` es un **workspace aparte**; `cargo -p mnemos-tauri` desde la raíz del
+      repo no encuentra el paquete.
 - [x] Bundle verificado en CI (2026-07-23): `tauri bundle` VERDE en ubuntu + macos +
       windows con fastembed. Fixes por el camino: hooks corren con cwd=frontend dir
       (`npm run build` a secas), `frontendDist: "ui/dist"` (relativo al config dir),

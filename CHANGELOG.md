@@ -90,6 +90,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   char caps) — recall is a cheap preview; full content stays in search tools.
 
 ### Fixed
+- Desktop app built with plain `cargo build --release -p mnemos-tauri` shipped a binary
+  pointing at `devUrl` (:5173) instead of the embedded `ui/dist`, so the window showed
+  "Could not connect to localhost: Connection refused" unless a Vite dev server happened
+  to be running. It compiles and launches either way, which is what makes it easy to miss.
+  The desktop binary must be built with the Tauri CLI (`cd app-tauri && cargo tauri build
+  --no-bundle`), which sets the environment that switches the codegen to production. Note
+  `app-tauri` is a separate workspace, so `-p mnemos-tauri` from the repo root finds
+  nothing. Documented in the roadmap, including how to tell which mode a binary is in.
 - Recall eval harness measured against unreachable ground truth. The corpus collided
   `(mnemos, has)` three times on purpose to exercise dedup, but the eval cases expected
   all three "layer facts" to be retrievable — the upsert keeps only the last one, so two
