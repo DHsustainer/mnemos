@@ -322,9 +322,27 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
 
 ### 🧪 Calidad del propio sistema (la base — sin esto, vuelas a ciegas)
 
-- [ ] **Harness de evals de recall.** Set de prueba (corpus + queries + memoria esperada).
-      Medir **recall@k** y la degradación a FTS. Es lo que prueba que el tiering+embeddings
-      *funcionan*, no solo que compilan. **← prioridad #1.**
+- [x] **Harness de evals de recall** (2026-07-27). `recall_eval` mide recall@1/@3/@5 de
+      keyword-solo vs híbrido sobre el mismo corpus y **fija suelos**: si el recall baja,
+      el test falla. Verificado inyectando una regresión real (quitar la lista semántica
+      de la fusión → híbrido 89%→75% → falla). Antes solo imprimía números y afirmaba
+      `avg > 0.3`, así que una caída de 100% a 40% pasaba verde.
+      - 🐛 **Encontrado y arreglado por el camino:** el ground truth apuntaba a filas
+        inexistentes. El corpus colisionaba `(mnemos, has)` tres veces a propósito para
+        ejercitar el dedup, pero los casos esperaban los tres "layer facts" — el upsert
+        solo deja uno. Se medía contra un objetivo inalcanzable, así que el "58% keyword"
+        histórico no significaba nada. Corpus de recall con claves únicas + guardia
+        `ground_truth_is_reachable` para que no vuelva.
+      - Números reales (HashEmbedder, ground truth alcanzable): keyword 75% / híbrido 89%
+        a k=5. **Ojo:** la ventaja del híbrido aquí **no es semántica** — el pool
+        (`(k*4).max(20)`) cubre el corpus entero de 20 facts, así que RRF puntúa todo y
+        el acierto es suerte del hash. Fijado en `semantic_pool_covers_whole_corpus` para
+        que nadie lo lea como "los embeddings funcionan". La calidad semántica de verdad
+        sigue midiéndose en `eval_real_embedder` (cross-lingüe 62%→100%).
+      - Degradación a FTS fijada: sin embedder, el híbrido devuelve **exactamente** el
+        ranking keyword (`degrades_to_keyword_without_embedder`).
+      - Pendiente para cerrarlo del todo: corpus **mayor que el pool** (para que el
+        híbrido tenga que discriminar de verdad) y evals de recall sobre Cold/core.
 - [ ] **Tests de no-pérdida de datos.** Probar que consolidación/decay/forget NUNCA pierden
       lo que debían conservar (para "fiel").
 - [ ] **Benchmark Pi vs servidor.** Latencia + memoria en una Raspberry Pi real. Valida
@@ -391,8 +409,9 @@ El pago:
 
 ### Top 3 honesto
 
-1. **Harness de evals de recall** — sin esto no sabes si Mnemos es bueno.
-2. **Procedencia + citas** — convierte "memoria" en "memoria fiel"; barato.
+1. ~~**Harness de evals de recall**~~ — ✅ hecho (2026-07-27): mide recall@k y falla ante
+   regresiones. Queda ampliar el corpus por encima del pool y cubrir Cold/core.
+2. **Procedencia + citas** — convierte "memoria" en "memoria fiel"; barato. **← ahora #1.**
 3. **Cifrado + privacidad** — derecho universal por defecto; te abre a CUALQUIER usuario.
 
 ## Decommission (tras paridad verificada)

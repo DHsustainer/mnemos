@@ -8,6 +8,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Recall evals are now a regression gate, not a printout. `recall_eval` measures
+  recall@1/@3/@5 for keyword-only vs hybrid over the same corpus and pins floors, so a
+  drop fails the build — the previous `assert!(avg > 0.3)` let a 100%→40% regression pass
+  green. Verified by injecting a real regression (dropping the semantic list from the RRF
+  fusion takes hybrid@5 from 89% to 75% and fails). Also pins the FTS degradation: with no
+  embedder, hybrid search returns exactly the keyword ranking. Note recorded in
+  `semantic_pool_covers_whole_corpus`: with a hash embedder the hybrid's edge on this
+  corpus is an artefact of the candidate pool covering all 20 facts, not semantics —
+  real semantic quality is measured in `eval_real_embedder` (cross-lingual 62% → 100%).
 - Shared embedder over IPC — `mnemos daemon` now publishes its ONNX embedder on a
   Unix socket (`~/.mnemos/run/embed.sock`, override with `MNEMOS_EMBED_SOCKET`) and
   every other process borrows it instead of loading its own copy. The model costs
@@ -81,6 +90,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   char caps) — recall is a cheap preview; full content stays in search tools.
 
 ### Fixed
+- Recall eval harness measured against unreachable ground truth. The corpus collided
+  `(mnemos, has)` three times on purpose to exercise dedup, but the eval cases expected
+  all three "layer facts" to be retrievable — the upsert keeps only the last one, so two
+  of the three targets did not exist in the store. The harness was scoring against rows
+  it had itself deleted, which makes the historical "58% keyword recall" meaningless.
+  The recall corpus now uses unique keys, dedup gets its own collision fixture, and
+  `ground_truth_is_reachable` fails if any expected text is missing from the store.
+  Real numbers on reachable ground truth: keyword 75%, hybrid 89% at k=5.
 - `mnemos_search` (MCP) now actually returns the hybrid RRF ranking
   (semantic + keyword) its description promised — it was keyword-only.
   Output is ranked hits `{id, text, payload, score}` for facts and core,
