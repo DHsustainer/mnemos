@@ -10,7 +10,7 @@ pub mod mcp_server;
 pub mod sync;
 pub mod webhook;
 
-pub use app::{build_embedder, App};
+pub use app::{build_embedder, build_embedder_local, App};
 pub use background::{run_once as consolidate_once, SynthesizerKind};
 pub use config::AppConfig;
 pub use error::{Error, Result};

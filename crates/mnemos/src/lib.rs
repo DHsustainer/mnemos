@@ -11,6 +11,7 @@ pub mod cipher;
 pub mod cold;
 pub mod config;
 pub mod consolidator;
+pub mod embed_ipc;
 pub mod embeddings;
 pub mod error;
 pub mod hot;

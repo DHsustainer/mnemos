@@ -19,8 +19,24 @@ pub struct App {
 }
 
 impl App {
+    /// Boot a client process: borrows the daemon's embedder when one is listening.
     pub async fn boot(config: AppConfig) -> Result<Self> {
         let embedder = build_embedder(&config.embedder).await;
+        Self::boot_with_embedder(config, embedder).await
+    }
+
+    /// Boot the long-lived daemon. Always loads the model in-process because this is
+    /// the process that publishes it to everyone else — borrowing here would either
+    /// deadlock against itself or chain onto a second daemon that should not exist.
+    pub async fn boot_daemon(config: AppConfig) -> Result<Self> {
+        let embedder = build_embedder_local(&config.embedder).await;
+        Self::boot_with_embedder(config, embedder).await
+    }
+
+    async fn boot_with_embedder(
+        config: AppConfig,
+        embedder: Option<Arc<dyn Embedder>>,
+    ) -> Result<Self> {
         let store = Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
         let router = Arc::new(Router::from_config(config.llm.clone())?);
         let mcp = McpManager::new();
@@ -74,6 +90,21 @@ impl App {
             }
         } else {
             SynthesizerKind::Heuristic
+        }
+    }
+
+    /// Publish this process's embedder on the IPC socket so short-lived processes
+    /// (MCP servers, CLI commands) can borrow it instead of loading their own ~1.1 GB
+    /// copy of the model. Returns `None` when there is nothing to share or when
+    /// another server already holds the socket.
+    pub async fn spawn_embed_server(&self) -> Option<JoinHandle<()>> {
+        let embedder = self.store.embedder()?.clone();
+        match mnemos::embed_ipc::serve(embedder).await {
+            Ok(handle) => Some(handle),
+            Err(e) => {
+                tracing::warn!("shared embedder not published: {e}");
+                None
+            }
         }
     }
 
@@ -147,9 +178,52 @@ impl App {
 }
 
 /// Build the configured embedder, returning `None` for keyword-only search.
+///
+/// For `Fastembed` this prefers the embedder published by a running `mnemos daemon`
+/// over loading a second copy of the ONNX model: the model costs ~1.1 GB of *private*
+/// resident memory per process (ONNX Runtime copies the weights into its own arena
+/// instead of mapping the file), and every MCP client spawns its own `mnemos`, so
+/// loading locally everywhere makes RAM scale with the number of open sessions.
+///
+/// Falls back to a local model when no daemon is listening, so nothing breaks when
+/// the daemon is down — it just costs the gigabyte again.
+pub async fn build_embedder(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
+    if matches!(cfg, EmbedderConfig::Fastembed) {
+        if let Some(shared) = connect_shared_embedder().await {
+            return Some(shared);
+        }
+    }
+    build_embedder_local(cfg).await
+}
+
+/// Try the daemon's shared embedder. `None` on any failure — the caller falls back.
+async fn connect_shared_embedder() -> Option<Arc<dyn Embedder>> {
+    // The expected model id guards vector compatibility: a daemon serving a different
+    // model would silently produce vectors that are not comparable with what is already
+    // stored. When this binary lacks the fastembed feature there is nothing to compare
+    // against, and borrowing whatever the daemon serves is strictly better than no
+    // semantic search at all.
+    #[cfg(feature = "fastembed")]
+    let expected = Some(mnemos::embeddings::fastembed_local::LocalEmbedder::DEFAULT_MODEL_ID);
+    #[cfg(not(feature = "fastembed"))]
+    let expected: Option<&str> = None;
+
+    match mnemos::embed_ipc::DaemonEmbedder::connect(expected).await {
+        Ok(e) => {
+            tracing::info!(model = %e.model_id(), "using the daemon's shared embedder");
+            Some(Arc::new(e))
+        }
+        Err(e) => {
+            tracing::debug!("shared embedder unavailable ({e}); loading a local model");
+            None
+        }
+    }
+}
+
+/// Build the embedder in-process, always loading the model locally.
 /// Async because fastembed init is blocking (ONNX Runtime + possible model download);
 /// it runs via `spawn_blocking` to avoid starving the tokio executor.
-pub async fn build_embedder(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
+pub async fn build_embedder_local(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
     match cfg {
         EmbedderConfig::None => None,
         EmbedderConfig::Fastembed => {

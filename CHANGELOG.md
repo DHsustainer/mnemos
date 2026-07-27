@@ -8,6 +8,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Shared embedder over IPC — `mnemos daemon` now publishes its ONNX embedder on a
+  Unix socket (`~/.mnemos/run/embed.sock`, override with `MNEMOS_EMBED_SOCKET`) and
+  every other process borrows it instead of loading its own copy. The model costs
+  ~1.1 GB of *private* resident memory per process, so with one MCP server per
+  client the old behaviour made RAM scale with the number of open sessions
+  (5 processes ≈ 5.4 GB). A client now starts in ~30 MB and ~0.03 s instead of
+  ~1.1 GB and ~1.8 s. Falls back to loading locally when no daemon is listening,
+  and refuses to connect if the daemon serves a different model, since vectors
+  from different models are not comparable.
 - MCP tool-exposure profiles to cut per-turn token cost: `MNEMOS_MCP_PROFILE` =
   `core` (10 tools) / `standard` (21, default) / `full` (all 28); or an explicit
   `MNEMOS_MCP_TOOLS` allowlist. Gated tools stay reachable over CLI/HTTP.

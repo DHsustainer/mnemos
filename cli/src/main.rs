@@ -531,10 +531,17 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Daemon => {
-            let app = App::boot(config).await?;
+            let app = App::boot_daemon(config).await?;
             let _consol = app.spawn_consolidator();
             let _sb = app.spawn_second_brain().await?;
+            let embed_server = app.spawn_embed_server().await;
             println!("mnemos daemon running (consolidator + second-brain) — Ctrl-C to stop");
+            if embed_server.is_some() {
+                println!(
+                    "  embedder compartido en {}",
+                    mnemos::embed_ipc::socket_path().display()
+                );
+            }
             #[cfg(unix)]
             {
                 use tokio::signal::unix::{signal, SignalKind};
@@ -546,6 +553,11 @@ async fn main() -> Result<()> {
             }
             #[cfg(not(unix))]
             tokio::signal::ctrl_c().await?;
+            // Solo si este proceso llegó a ser el dueño: un segundo daemon que se apaga
+            // no debe borrarle el socket al que sigue vivo.
+            if embed_server.is_some() {
+                mnemos::embed_ipc::cleanup_socket();
+            }
             println!("\nshutting down");
         }
         Cmd::Sessions { op } => {

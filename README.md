@@ -611,6 +611,30 @@ cargo build --release -p mnemos-cli --features mnemos-core/fastembed
 | `fastembed` | ONNX local (`paraphrase-multilingual-MiniLM-L12-v2`) | Solo primer uso | No |
 | `http-embeddings` | Endpoint OpenAI-compatible | Sí | Sí |
 
+#### Embedder compartido
+
+El modelo ONNX ocupa ~1.1 GB residentes **por proceso**: ONNX Runtime copia los pesos
+a su propia arena en lugar de mapear el fichero, así que no se comparte ni una página.
+Como cada cliente MCP arranca su propio `mnemos`, cargarlo en todos hacía que la RAM
+creciera con el número de sesiones abiertas.
+
+`mnemos daemon` publica su embedder en un socket Unix y el resto de procesos lo piden
+prestado:
+
+```
+~/.mnemos/run/embed.sock        # override: MNEMOS_EMBED_SOCKET
+```
+
+| | Sin daemon | Con daemon |
+|---|---|---|
+| RSS de un cliente | ~1.1 GB | ~30 MB |
+| Arranque | ~1.8 s | ~0.03 s |
+
+Si no hay daemon escuchando, cada proceso carga su propio modelo como antes — no se
+rompe nada, solo vuelve a costar el gigabyte. El cliente rechaza la conexión si el
+daemon sirve un modelo distinto del esperado: vectores de modelos distintos no son
+comparables y mezclarlos degradaría la búsqueda en silencio.
+
 ### Tests
 
 ```bash
