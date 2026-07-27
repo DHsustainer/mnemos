@@ -15,7 +15,7 @@ struct AppState {
     app: Mutex<Option<Arc<App>>>,
 }
 
-fn require<'a>(app: &'a Option<Arc<App>>) -> Result<Arc<App>, String> {
+fn require(app: &Option<Arc<App>>) -> Result<Arc<App>, String> {
     app.as_ref()
         .cloned()
         .ok_or_else(|| "app not booted; call boot first".to_string())

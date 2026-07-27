@@ -71,9 +71,9 @@ export default function SessionsPane({
 
   return (
     <div className="h-full overflow-auto p-6 space-y-4">
-      <div className="border border-border bg-panel rounded p-3 flex flex-wrap gap-2 items-end">
+      <div className="border border-border bg-surface rounded p-3 flex flex-wrap gap-2 items-end">
         <div className="flex flex-col">
-          <label className="text-xs text-muted">new session id</label>
+          <label className="text-xs text-text-muted">new session id</label>
           <input
             value={draft.id}
             onChange={(e) => setDraft({ ...draft, id: e.target.value })}
@@ -82,7 +82,7 @@ export default function SessionsPane({
           />
         </div>
         <div className="flex flex-col">
-          <label className="text-xs text-muted">label (optional)</label>
+          <label className="text-xs text-text-muted">label (optional)</label>
           <input
             value={draft.label}
             onChange={(e) => setDraft({ ...draft, label: e.target.value })}
@@ -91,7 +91,7 @@ export default function SessionsPane({
         </div>
         <button
           onClick={create}
-          className="text-xs px-3 py-1 rounded bg-accent text-bg"
+          className="text-xs px-3 py-1 rounded bg-cold text-bg"
           disabled={disabled}
         >
           create
@@ -99,39 +99,39 @@ export default function SessionsPane({
       </div>
 
       {status && (
-        <div className="text-xs text-muted border border-border rounded px-2 py-1 bg-panel">
+        <div className="text-xs text-text-muted border border-border rounded px-2 py-1 bg-surface">
           {status}
         </div>
       )}
 
       <div className="space-y-2">
         {sessions.length === 0 && (
-          <div className="text-muted text-sm">no sessions yet</div>
+          <div className="text-text-muted text-sm">no sessions yet</div>
         )}
         {sessions.map((s) => (
           <div
             key={s.id}
             className={`border rounded p-3 text-sm flex justify-between items-center gap-3 ${
               s.id === active
-                ? "border-accent bg-panel"
-                : "border-border bg-panel"
+                ? "border-cold bg-surface"
+                : "border-border bg-surface"
             }`}
           >
             <div className="flex-1 min-w-0">
               <div className="font-medium truncate">
                 {s.id}
                 {s.id === active && (
-                  <span className="ml-2 text-xs text-accent">● active</span>
+                  <span className="ml-2 text-xs text-cold">● active</span>
                 )}
               </div>
-              <div className="text-xs text-muted">
+              <div className="text-xs text-text-muted">
                 {s.label || "—"} · started {new Date(s.started_at).toLocaleString()}
               </div>
             </div>
             <div className="flex items-center gap-2">
               <button
                 onClick={() => onSelect(s.id)}
-                className="text-xs px-2 py-1 rounded border border-border hover:border-accent"
+                className="text-xs px-2 py-1 rounded border border-border hover:border-cold"
               >
                 use
               </button>
@@ -146,7 +146,7 @@ export default function SessionsPane({
               </button>
               <button
                 onClick={() => remove(s.id)}
-                className="text-xs px-2 py-1 rounded border border-border text-muted hover:text-red-400"
+                className="text-xs px-2 py-1 rounded border border-border text-text-muted hover:text-danger"
               >
                 delete
               </button>

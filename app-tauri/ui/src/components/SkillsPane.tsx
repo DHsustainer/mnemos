@@ -125,7 +125,7 @@ export default function SkillsPane({
   return (
     <div className="h-full overflow-auto p-6 space-y-6">
       {status && (
-        <div className="text-xs text-muted border border-border rounded px-2 py-1 bg-panel">
+        <div className="text-xs text-text-muted border border-border rounded px-2 py-1 bg-surface">
           {status}
         </div>
       )}
@@ -134,17 +134,17 @@ export default function SkillsPane({
         <header className="flex justify-between items-center mb-3">
           <h2 className="text-sm font-medium">
             Installed skills{" "}
-            <span className="text-muted text-xs">({installed.length})</span>
+            <span className="text-text-muted text-xs">({installed.length})</span>
           </h2>
           <button
             onClick={refresh}
-            className="text-xs text-muted hover:text-accent"
+            className="text-xs text-text-muted hover:text-cold"
           >
             refresh
           </button>
         </header>
         {installed.length === 0 && (
-          <div className="text-muted text-sm">
+          <div className="text-text-muted text-sm">
             none installed yet — search the registry below.
           </div>
         )}
@@ -152,19 +152,19 @@ export default function SkillsPane({
           {installed.map((s) => (
             <div
               key={s.id}
-              className="border border-border bg-panel rounded p-3 text-sm flex justify-between items-start gap-3"
+              className="border border-border bg-surface rounded p-3 text-sm flex justify-between items-start gap-3"
             >
               <div>
                 <div className="font-medium">
                   {s.id}{" "}
-                  <span className="text-muted text-xs">v{s.version}</span>{" "}
-                  <span className="text-xs text-accent">{s.trust}</span>
+                  <span className="text-text-muted text-xs">v{s.version}</span>{" "}
+                  <span className="text-xs text-cold">{s.trust}</span>
                 </div>
                 {s.description && (
-                  <div className="text-muted text-xs">{s.description}</div>
+                  <div className="text-text-muted text-xs">{s.description}</div>
                 )}
                 {s.tags && s.tags.length > 0 && (
-                  <div className="text-xs text-muted/70 mt-1">
+                  <div className="text-xs text-text-muted/70 mt-1">
                     {s.tags.map((t) => `#${t}`).join(" ")}
                   </div>
                 )}
@@ -173,7 +173,7 @@ export default function SkillsPane({
                 {isActive(s.id) ? (
                   <button
                     onClick={() => deactivate(s.id)}
-                    className="text-xs px-2 py-1 rounded bg-accent text-bg"
+                    className="text-xs px-2 py-1 rounded bg-cold text-bg"
                     disabled={disabled}
                   >
                     active — drop
@@ -181,7 +181,7 @@ export default function SkillsPane({
                 ) : (
                   <button
                     onClick={() => activate(s.id)}
-                    className="text-xs px-2 py-1 rounded border border-border hover:border-accent"
+                    className="text-xs px-2 py-1 rounded border border-border hover:border-cold"
                     disabled={disabled}
                   >
                     use in session
@@ -189,7 +189,7 @@ export default function SkillsPane({
                 )}
                 <button
                   onClick={() => uninstall(s.id)}
-                  className="text-xs px-2 py-1 rounded border border-border text-muted hover:text-red-400"
+                  className="text-xs px-2 py-1 rounded border border-border text-text-muted hover:text-danger"
                   disabled={disabled || busy}
                 >
                   uninstall
@@ -209,11 +209,11 @@ export default function SkillsPane({
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && doSearch()}
               placeholder="search"
-              className="bg-panel border border-border rounded px-2 py-1 text-sm"
+              className="bg-surface border border-border rounded px-2 py-1 text-sm"
             />
             <button
               onClick={doSearch}
-              className="text-xs px-2 py-1 rounded bg-accent text-bg"
+              className="text-xs px-2 py-1 rounded bg-cold text-bg"
               disabled={busy}
             >
               search
@@ -228,7 +228,7 @@ export default function SkillsPane({
           </div>
         </header>
         {registry.length === 0 && (
-          <div className="text-muted text-sm">
+          <div className="text-text-muted text-sm">
             click <em>sync</em> to fetch the registry, then search.
           </div>
         )}
@@ -238,24 +238,24 @@ export default function SkillsPane({
             return (
               <div
                 key={s.id}
-                className="border border-border bg-panel rounded p-3 text-sm flex justify-between items-start gap-3"
+                className="border border-border bg-surface rounded p-3 text-sm flex justify-between items-start gap-3"
               >
                 <div>
                   <div className="font-medium">
                     {s.id}{" "}
-                    <span className="text-muted text-xs">v{s.version}</span>
+                    <span className="text-text-muted text-xs">v{s.version}</span>
                   </div>
                   {s.description && (
-                    <div className="text-muted text-xs">{s.description}</div>
+                    <div className="text-text-muted text-xs">{s.description}</div>
                   )}
                 </div>
                 <div className="flex gap-2">
                   {inst ? (
-                    <span className="text-xs text-muted">installed</span>
+                    <span className="text-xs text-text-muted">installed</span>
                   ) : (
                     <button
                       onClick={() => install(s.id)}
-                      className="text-xs px-2 py-1 rounded bg-accent text-bg"
+                      className="text-xs px-2 py-1 rounded bg-cold text-bg"
                       disabled={busy}
                     >
                       install

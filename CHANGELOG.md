@@ -51,6 +51,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `mnemos init` writes a fully annotated YAML config
 
 ### Added (desktop app)
+- Shared UI design system: every colour is now an HSL token declared with
+  `<alpha-value>` (surfaces, text, memory layers, roles), so Tailwind's opacity
+  utilities work on the tokens instead of forcing arbitrary hex values — which is
+  exactly how the panes had drifted out of alignment. On top of it, a set of
+  primitives under `components/ui/` (button, card, dialog, select, switch, tabs,
+  tooltip, scroll-area, segmented control, search field, empty/loading states,
+  and shared layout pieces) replaces the per-pane markup. Layout rule: flat, not
+  nested — no card inside a card, grouping by whitespace rather than dividers.
 - Memory pane rebuilt: live stats bar (episodes/facts/core/notes/vectors),
   one-click consolidation with inline report, human-readable cards per layer
   (facts as subject–predicate–object with confidence/trust meters, core with

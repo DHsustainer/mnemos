@@ -1,13 +1,225 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { Check, Plug, RotateCw } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import { Field, PAGE_INSET_X, Section } from "@/components/ui/layout";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { ErrorState, LoaderPanel } from "@/components/ui/states";
+
+/*
+  Radix reserva la cadena vacía en `SelectItem` para "sin selección", así que
+  un valor vacío necesita un centinela propio. Se traduce en la frontera: el
+  config sigue guardando `null`, no este literal.
+*/
+const NONE = "__none__";
 
 type Cfg = any;
+
+/**
+ * Catálogo de proveedores. `id` es la clave que espera `llm-router`
+ * (`crates/llm-router/src/router.rs`), así que lo que se guarda aquí es
+ * directamente lo que el router sabe instanciar — no hay traducción intermedia
+ * que se pueda desincronizar.
+ */
+interface ProviderSpec {
+  readonly id: string;
+  readonly name: string;
+  readonly blurb: string;
+  /** Local = no necesita clave, solo una URL donde escuchar. */
+  readonly local?: boolean;
+  readonly defaultKeyEnv?: string;
+  readonly defaultBaseUrl?: string;
+  readonly models: readonly string[];
+  readonly accent: "hot" | "warm" | "cold" | "success";
+}
+
+const PROVIDERS: readonly ProviderSpec[] = [
+  {
+    id: "anthropic",
+    name: "Claude",
+    blurb: "Anthropic — Claude Opus, Sonnet y Haiku.",
+    defaultKeyEnv: "ANTHROPIC_API_KEY",
+    models: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
+    accent: "warm",
+  },
+  {
+    id: "openai",
+    name: "OpenAI",
+    blurb: "GPT y modelos de razonamiento.",
+    defaultKeyEnv: "OPENAI_API_KEY",
+    models: ["gpt-5", "gpt-5-mini", "o4-mini"],
+    accent: "success",
+  },
+  {
+    id: "google",
+    name: "Gemini",
+    blurb: "Google — familia Gemini.",
+    defaultKeyEnv: "GEMINI_API_KEY",
+    models: ["gemini-2.5-pro", "gemini-2.5-flash"],
+    accent: "cold",
+  },
+  {
+    id: "ollama",
+    name: "Modelos locales",
+    blurb: "Ollama en tu máquina. Sin clave y sin coste por token.",
+    local: true,
+    defaultBaseUrl: "http://localhost:11434",
+    models: ["llama3.1", "qwen2.5-coder", "mistral"],
+    accent: "hot",
+  },
+  {
+    id: "openai-compat",
+    name: "opencode go",
+    blurb:
+      "Cualquier servidor con API compatible con OpenAI: opencode go, LM Studio, vLLM, un proxy propio.",
+    local: true,
+    defaultBaseUrl: "http://localhost:4096/v1",
+    defaultKeyEnv: "OPENCODE_API_KEY",
+    models: [],
+    accent: "cold",
+  },
+];
+
+/** Un proveedor cuenta como conectado cuando tiene con qué autenticarse o a
+ *  dónde llamar. Se mira el config, no la red: probar la conexión de verdad
+ *  necesita una llamada que el backend todavía no expone. */
+function isConfigured(p: ProviderSpec, cfg: any): boolean {
+  const entry = cfg?.llm?.providers?.[p.id];
+  if (!entry) return false;
+  if (p.local) return Boolean(entry.base_url);
+  return Boolean(entry.api_key || entry.api_key_env);
+}
+
+function ProviderCard({
+  spec,
+  entry,
+  onChange,
+  onDisconnect,
+}: {
+  spec: ProviderSpec;
+  entry: any | undefined;
+  onChange: (field: string, value: string) => void;
+  onDisconnect: () => void;
+}) {
+  const connected = Boolean(
+    entry && (spec.local ? entry.base_url : entry.api_key || entry.api_key_env)
+  );
+
+  return (
+    <div className="space-y-3 py-4">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-2">
+            <span
+              className="size-2 rounded-full"
+              style={{ background: `hsl(var(--${spec.accent}))` }}
+            />
+            <span className="text-sm font-medium text-text">{spec.name}</span>
+            {connected ? (
+              <Badge variant="success">
+                <Check size={10} />
+                conectado
+              </Badge>
+            ) : (
+              <Badge variant="neutral">sin configurar</Badge>
+            )}
+          </div>
+          <p className="text-xs leading-relaxed text-text-dim">{spec.blurb}</p>
+        </div>
+        {entry ? (
+          <Button variant="text" size="sm" onClick={onDisconnect}>
+            Quitar
+          </Button>
+        ) : (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() =>
+              onChange(
+                spec.local ? "base_url" : "api_key_env",
+                spec.local ? spec.defaultBaseUrl ?? "" : spec.defaultKeyEnv ?? ""
+              )
+            }
+          >
+            <Plug size={13} />
+            Conectar
+          </Button>
+        )}
+      </div>
+
+      {entry && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          {spec.local ? (
+            <Field label="URL del servidor" hint="Dónde escucha el modelo.">
+              <Input
+                value={entry.base_url ?? ""}
+                placeholder={spec.defaultBaseUrl}
+                onChange={(e) => onChange("base_url", e.target.value)}
+              />
+            </Field>
+          ) : (
+            <Field
+              label="Variable de entorno"
+              hint="Recomendado: la clave no se guarda en el config."
+            >
+              <Input
+                value={entry.api_key_env ?? ""}
+                placeholder={spec.defaultKeyEnv}
+                onChange={(e) => onChange("api_key_env", e.target.value)}
+              />
+            </Field>
+          )}
+
+          <Field
+            label={spec.local ? "Clave (si la pide)" : "Clave literal"}
+            hint={
+              spec.local
+                ? "La mayoría de servidores locales no la necesitan."
+                : "Se guarda en claro en el config. Prefiere la variable."
+            }
+          >
+            <Input
+              type="password"
+              value={entry.api_key ?? ""}
+              placeholder="—"
+              onChange={(e) => onChange("api_key", e.target.value)}
+            />
+          </Field>
+
+          {!spec.local && (
+            <Field label="Base URL" hint="Solo si usas un proxy o una región.">
+              <Input
+                value={entry.base_url ?? ""}
+                placeholder="por defecto"
+                onChange={(e) => onChange("base_url", e.target.value)}
+              />
+            </Field>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function SettingsPane({ disabled }: { disabled: boolean }) {
   const [cfg, setCfg] = useState<Cfg | null>(null);
   const [raw, setRaw] = useState("");
   const [status, setStatus] = useState<string | null>(null);
-  const [mode, setMode] = useState<"form" | "json">("form");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [mode, setMode] = useState<"providers" | "general" | "json">(
+    "providers"
+  );
 
   async function load() {
     try {
@@ -15,7 +227,7 @@ export default function SettingsPane({ disabled }: { disabled: boolean }) {
       setCfg(c);
       setRaw(JSON.stringify(c, null, 2));
     } catch (e) {
-      setStatus(String(e));
+      setError(String(e));
     }
   }
 
@@ -25,271 +237,253 @@ export default function SettingsPane({ disabled }: { disabled: boolean }) {
 
   async function save() {
     setStatus(null);
+    setError(null);
     let body: Cfg;
     if (mode === "json") {
       try {
         body = JSON.parse(raw);
       } catch (e) {
-        setStatus(`JSON parse error: ${e}`);
+        setError(`El JSON no es válido: ${e}`);
         return;
       }
     } else {
       body = cfg;
     }
+    setSaving(true);
     try {
       await invoke("save_config", { config: body });
-      setStatus("saved");
-      load();
+      setStatus("Guardado. El agente se reinició con la nueva configuración.");
+      await load();
     } catch (e) {
-      setStatus(`save failed: ${e}`);
+      setError(`No se pudo guardar: ${e}`);
+    } finally {
+      setSaving(false);
     }
   }
 
-  function updateProvider(name: string, field: string, value: string) {
-    if (!cfg) return;
-    const providers = { ...(cfg.llm?.providers || {}) };
-    providers[name] = { ...providers[name], [field]: value };
-    setCfg({ ...cfg, llm: { ...cfg.llm, providers } });
+  function updateProvider(id: string, field: string, value: string) {
+    setCfg((prev: Cfg) => {
+      const providers = { ...(prev.llm?.providers ?? {}) };
+      const next = { ...(providers[id] ?? {}), [field]: value };
+      // Un campo vacío se borra en vez de guardarse como "": así el config no
+      // acumula claves muertas que luego confunden al leerlo.
+      if (!value) delete next[field];
+      providers[id] = next;
+      return { ...prev, llm: { ...prev.llm, providers } };
+    });
   }
 
-  function addProvider(name: string) {
-    if (!cfg) return;
-    const providers = { ...(cfg.llm?.providers || {}) };
-    if (providers[name]) return;
-    providers[name] = { api_key_env: `${name.toUpperCase()}_API_KEY` };
-    setCfg({ ...cfg, llm: { ...cfg.llm, providers } });
+  function removeProvider(id: string) {
+    setCfg((prev: Cfg) => {
+      const providers = { ...(prev.llm?.providers ?? {}) };
+      delete providers[id];
+      return { ...prev, llm: { ...prev.llm, providers } };
+    });
   }
 
-  function removeProvider(name: string) {
-    if (!cfg) return;
-    const providers = { ...(cfg.llm?.providers || {}) };
-    delete providers[name];
-    setCfg({ ...cfg, llm: { ...cfg.llm, providers } });
-  }
+  // Modelos ofrecidos en los desplegables: los del catálogo de cada proveedor
+  // conectado, más lo que ya hubiera configurado (que puede ser un modelo local
+  // con un nombre que no está en ninguna lista).
+  const modelOptions = useMemo(() => {
+    if (!cfg) return [];
+    const out = new Set<string>();
+    for (const p of PROVIDERS) {
+      if (!isConfigured(p, cfg)) continue;
+      for (const m of p.models) out.add(`${p.id}/${m}`);
+    }
+    for (const v of [cfg.llm?.default, cfg.llm?.fallback]) {
+      if (v) out.add(v);
+    }
+    return [...out].sort();
+  }, [cfg]);
 
-  if (!cfg) {
-    return (
-      <div className="h-full flex items-center justify-center text-muted">
-        loading config…
-      </div>
-    );
-  }
+  if (!cfg) return <LoaderPanel label="Cargando configuración" />;
+
+  const connectedCount = PROVIDERS.filter((p) => isConfigured(p, cfg)).length;
 
   return (
-    <div className="h-full overflow-auto p-6 space-y-6">
-      <header className="flex items-center justify-between">
-        <h1 className="text-lg">Settings</h1>
-        <div className="flex gap-2 items-center">
-          <button
-            onClick={() => setMode(mode === "form" ? "json" : "form")}
-            className="text-xs px-2 py-1 rounded border border-border"
-          >
-            {mode === "form" ? "JSON" : "form"}
-          </button>
-          <button
-            onClick={save}
-            className="text-xs px-3 py-1 rounded bg-accent text-bg"
-          >
-            save &amp; reboot
-          </button>
-        </div>
-      </header>
-      {status && (
-        <div className="text-xs text-muted border border-border rounded px-2 py-1 bg-panel">
-          {status}
-        </div>
-      )}
-
-      {mode === "json" ? (
-        <textarea
-          value={raw}
-          onChange={(e) => setRaw(e.target.value)}
-          className="w-full h-[60vh] bg-panel border border-border rounded p-3 text-xs font-mono"
+    <div className="flex h-full flex-col">
+      <div
+        className={`flex shrink-0 flex-wrap items-center gap-3 border-b border-border py-2.5 ${PAGE_INSET_X}`}
+      >
+        <SegmentedControl
+          value={mode}
+          onChange={setMode}
+          options={[
+            { value: "providers", label: "Proveedores" },
+            { value: "general", label: "General" },
+            { value: "json", label: "JSON" },
+          ]}
         />
-      ) : (
-        <>
-          <section className="space-y-3">
-            <h2 className="text-sm font-medium">Identity</h2>
-            <div className="grid grid-cols-2 gap-2 max-w-xl">
-              <label className="text-xs text-muted">identity name</label>
-              <input
-                value={cfg.identity || ""}
-                onChange={(e) => setCfg({ ...cfg, identity: e.target.value })}
-                className="bg-panel border border-border rounded px-2 py-1 text-sm"
-              />
-            </div>
-          </section>
+        <span className="text-xs text-text-dim">
+          {connectedCount} de {PROVIDERS.length} conectados
+        </span>
+        <div className="ml-auto flex items-center gap-2">
+          <Button variant="ghost" size="icon-sm" onClick={load} title="Recargar">
+            <RotateCw size={14} />
+          </Button>
+          <Button onClick={save} disabled={saving}>
+            {saving ? "Guardando…" : "Guardar y reiniciar"}
+          </Button>
+        </div>
+      </div>
 
-          <section className="space-y-3">
-            <h2 className="text-sm font-medium">LLM router</h2>
-            <div className="grid grid-cols-2 gap-2 max-w-xl items-center">
-              <label className="text-xs text-muted">default model</label>
-              <input
-                value={cfg.llm?.default || ""}
-                onChange={(e) =>
-                  setCfg({
-                    ...cfg,
-                    llm: { ...cfg.llm, default: e.target.value },
-                  })
-                }
-                placeholder="anthropic/claude-opus-4-7"
-                className="bg-panel border border-border rounded px-2 py-1 text-sm"
-              />
-              <label className="text-xs text-muted">fallback model</label>
-              <input
-                value={cfg.llm?.fallback || ""}
-                onChange={(e) =>
-                  setCfg({
-                    ...cfg,
-                    llm: { ...cfg.llm, fallback: e.target.value },
-                  })
-                }
-                placeholder="openai/gpt-4o"
-                className="bg-panel border border-border rounded px-2 py-1 text-sm"
-              />
+      <div className={`min-h-0 flex-1 overflow-y-auto py-5 ${PAGE_INSET_X}`}>
+        <div className="mx-auto max-w-2xl space-y-8">
+          {error && <ErrorState title="Configuración" detail={error} />}
+          {status && (
+            <div className="flex items-center gap-2 text-xs text-success">
+              <Check size={13} />
+              {status}
             </div>
+          )}
 
-            <div className="space-y-2">
-              {Object.entries(cfg.llm?.providers || {}).map(
-                ([name, prov]: [string, any]) => (
-                  <div
-                    key={name}
-                    className="border border-border bg-panel rounded p-3 space-y-1"
-                  >
-                    <div className="flex justify-between items-center">
-                      <div className="font-medium text-sm">{name}</div>
-                      <button
-                        onClick={() => removeProvider(name)}
-                        className="text-xs text-muted hover:text-red-400"
-                      >
-                        remove
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-3 gap-2 text-xs items-center">
-                      <span className="text-muted">API key env</span>
-                      <input
-                        value={prov.api_key_env || ""}
-                        onChange={(e) =>
-                          updateProvider(name, "api_key_env", e.target.value)
-                        }
-                        className="col-span-2 bg-bg border border-border rounded px-2 py-1"
-                      />
-                      <span className="text-muted">API key (literal)</span>
-                      <input
-                        value={prov.api_key || ""}
-                        onChange={(e) =>
-                          updateProvider(name, "api_key", e.target.value)
-                        }
-                        type="password"
-                        className="col-span-2 bg-bg border border-border rounded px-2 py-1"
-                      />
-                      <span className="text-muted">base URL</span>
-                      <input
-                        value={prov.base_url || ""}
-                        onChange={(e) =>
-                          updateProvider(name, "base_url", e.target.value)
-                        }
-                        className="col-span-2 bg-bg border border-border rounded px-2 py-1"
-                      />
-                    </div>
-                  </div>
-                )
-              )}
-              <div className="flex gap-2">
-                {["anthropic", "openai", "google", "ollama", "openai-compat"].map(
-                  (p) => (
-                    <button
-                      key={p}
-                      onClick={() => addProvider(p)}
-                      className="text-xs px-2 py-1 rounded border border-border text-muted hover:text-accent"
+          {mode === "providers" && (
+            <>
+              <Section
+                title="Modelos"
+                description="Cuál se usa por defecto y a cuál caer si el primero falla."
+              >
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Modelo por defecto">
+                    <Select
+                      value={cfg.llm?.default ?? NONE}
+                      onValueChange={(v) =>
+                        setCfg({
+                          ...cfg,
+                          llm: { ...cfg.llm, default: v === NONE ? null : v },
+                        })
+                      }
                     >
-                      + {p}
-                    </button>
-                  )
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={NONE}>— sin definir —</SelectItem>
+                        {modelOptions.map((m) => (
+                          <SelectItem key={m} value={m}>
+                            {m}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label="Modelo de respaldo">
+                    <Select
+                      value={cfg.llm?.fallback ?? NONE}
+                      onValueChange={(v) =>
+                        setCfg({
+                          ...cfg,
+                          llm: { ...cfg.llm, fallback: v === NONE ? null : v },
+                        })
+                      }
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={NONE}>— sin definir —</SelectItem>
+                        {modelOptions.map((m) => (
+                          <SelectItem key={m} value={m}>
+                            {m}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                </div>
+                {modelOptions.length === 0 && (
+                  <p className="text-xs text-text-dim">
+                    Conecta un proveedor abajo para poder elegir modelo.
+                  </p>
                 )}
-              </div>
-            </div>
-          </section>
+              </Section>
 
-          <section className="space-y-2">
-            <h2 className="text-sm font-medium">Embeddings (semantic search)</h2>
-            <div className="text-xs text-muted">
-              Local ONNX model, multilingual (ES ↔ EN), no API key. Without it,
-              search degrades to keyword-only. HTTP embedders are configurable
-              in JSON mode.
-            </div>
-            <div className="flex gap-2">
-              {(["none", "fastembed"] as const).map((k) => (
-                <button
-                  key={k}
-                  onClick={() => setCfg({ ...cfg, embedder: { kind: k } })}
-                  className={`text-xs px-3 py-1 rounded border ${
-                    (cfg.embedder?.kind || "none") === k
-                      ? "border-accent text-accent"
-                      : "border-border text-muted hover:text-accent"
-                  }`}
-                >
-                  {k === "none" ? "off (keyword-only)" : "fastembed (local ONNX)"}
-                </button>
-              ))}
-            </div>
-          </section>
+              <Section
+                title="Proveedores"
+                description="Cada uno guarda dónde llamar y con qué autenticarse. Lo que se escribe aquí es lo que el router usa tal cual."
+              >
+                <div>
+                  {PROVIDERS.map((spec, i) => (
+                    <div key={spec.id}>
+                      {/* Un solo filete entre tarjetas, nunca antes de la
+                          primera: el sistema separa por espacio y sólo cae al
+                          borde cuando la lista lo pide de verdad. */}
+                      {i > 0 && <Separator />}
+                      <ProviderCard
+                        spec={spec}
+                        entry={cfg.llm?.providers?.[spec.id]}
+                        onChange={(f, v) => updateProvider(spec.id, f, v)}
+                        onDisconnect={() => removeProvider(spec.id)}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </Section>
+            </>
+          )}
 
-          <section className="space-y-3">
-            <h2 className="text-sm font-medium">Second brain roots</h2>
-            <div className="text-xs text-muted">
-              Folders Mnemos watches and indexes into Warm memory.
-            </div>
-            {(cfg.second_brain_roots || []).map((p: string, i: number) => (
-              <div key={i} className="flex gap-2 items-center">
-                <input
-                  value={p}
-                  onChange={(e) => {
-                    const next = [...(cfg.second_brain_roots || [])];
-                    next[i] = e.target.value;
-                    setCfg({ ...cfg, second_brain_roots: next });
-                  }}
-                  className="flex-1 bg-panel border border-border rounded px-2 py-1 text-sm"
-                />
-                <button
-                  onClick={() => {
-                    const next = (cfg.second_brain_roots || []).filter(
-                      (_: any, j: number) => j !== i
-                    );
-                    setCfg({ ...cfg, second_brain_roots: next });
-                  }}
-                  className="text-xs text-muted hover:text-red-400"
-                >
-                  remove
-                </button>
-              </div>
-            ))}
-            <button
-              onClick={() =>
-                setCfg({
-                  ...cfg,
-                  second_brain_roots: [...(cfg.second_brain_roots || []), ""],
-                })
-              }
-              className="text-xs px-2 py-1 rounded border border-border"
+          {mode === "general" && (
+            <Section
+              title="Identidad"
+              description="Cómo se llama el agente y con qué modelo consolida en segundo plano."
             >
-              + add path
-            </button>
-          </section>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Nombre">
+                  <Input
+                    value={cfg.identity ?? ""}
+                    onChange={(e) =>
+                      setCfg({ ...cfg, identity: e.target.value })
+                    }
+                  />
+                </Field>
+                <Field
+                  label="Modelo de consolidación"
+                  hint="Apúntalo a un modelo local para que consolidar no toque una API de pago."
+                >
+                  <Select
+                    value={cfg.consolidation_model ?? NONE}
+                    onValueChange={(v) =>
+                      setCfg({
+                        ...cfg,
+                        consolidation_model: v === NONE ? null : v,
+                      })
+                    }
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NONE}>
+                        — usar el modelo por defecto —
+                      </SelectItem>
+                      {modelOptions.map((m) => (
+                        <SelectItem key={m} value={m}>
+                          {m}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+              </div>
+            </Section>
+          )}
 
-          <section className="space-y-2">
-            <h2 className="text-sm font-medium">Skills registry</h2>
-            <input
-              value={cfg.skills_registry || ""}
-              onChange={(e) =>
-                setCfg({ ...cfg, skills_registry: e.target.value })
-              }
-              className="w-full max-w-xl bg-panel border border-border rounded px-2 py-1 text-sm"
-              placeholder="https://github.com/mnemos/skills-registry"
-            />
-          </section>
-        </>
-      )}
+          {mode === "json" && (
+            <Section
+              title="Configuración en crudo"
+              description="Para lo que el formulario no cubre. Se valida al guardar."
+            >
+              <textarea
+                value={raw}
+                onChange={(e) => setRaw(e.target.value)}
+                spellCheck={false}
+                className="h-[58vh] w-full rounded-md border border-border bg-bg p-3 font-mono text-xs text-text focus:border-warm focus:outline-none"
+              />
+            </Section>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

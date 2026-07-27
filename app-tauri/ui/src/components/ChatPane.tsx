@@ -133,7 +133,7 @@ export default function ChatPane({
     <div className="flex h-full flex-col">
       <div ref={scrollRef} className="flex-1 overflow-auto p-6 space-y-4">
         {turns.length === 0 && (
-          <div className="text-muted text-sm">
+          <div className="text-text-muted text-sm">
             Configure a provider + API key in Settings, then ask anything.
           </div>
         )}
@@ -145,29 +145,29 @@ export default function ChatPane({
             <div
               className={`inline-block max-w-[80%] px-4 py-2 rounded-2xl text-sm align-top ${
                 t.role === "user"
-                  ? "bg-accent text-bg whitespace-pre-wrap"
-                  : "bg-panel border border-border text-gray-100 prose prose-invert prose-sm max-w-none"
+                  ? "bg-cold text-bg whitespace-pre-wrap"
+                  : "bg-surface border border-border text-text prose prose-invert prose-sm max-w-none"
               }`}
             >
               {t.role === "assistant" ? (
                 t.text ? (
                   <Markdown>{t.text}</Markdown>
                 ) : t.streaming ? (
-                  <span className="text-muted">…</span>
+                  <span className="text-text-muted">…</span>
                 ) : null
               ) : (
                 t.text
               )}
               {t.role === "assistant" && t.tools.length > 0 && (
-                <div className="mt-2 text-xs text-muted space-y-1">
+                <div className="mt-2 text-xs text-text-muted space-y-1">
                   {t.tools.map((tool, j) => (
                     <div key={j} className="flex items-center gap-1">
                       <span
                         className={
                           tool.status === "error"
-                            ? "text-red-400"
+                            ? "text-danger"
                             : tool.status === "done"
-                            ? "text-accent"
+                            ? "text-cold"
                             : "text-yellow-400"
                         }
                       >
@@ -177,7 +177,7 @@ export default function ChatPane({
                         {tool.server}::{tool.tool}
                       </span>
                       {tool.preview && (
-                        <span className="text-muted/70 truncate max-w-[24ch]">
+                        <span className="text-text-muted/70 truncate max-w-[24ch]">
                           {tool.preview}
                         </span>
                       )}
@@ -192,7 +192,7 @@ export default function ChatPane({
       <div className="border-t border-border p-4">
         <div className="flex gap-2">
           <textarea
-            className="flex-1 resize-none bg-panel border border-border rounded-md px-3 py-2 text-sm focus:outline-none focus:border-accent"
+            className="flex-1 resize-none bg-surface border border-border rounded-md px-3 py-2 text-sm focus:outline-none focus:border-cold"
             rows={2}
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -212,7 +212,7 @@ export default function ChatPane({
           <button
             onClick={send}
             disabled={disabled || busy}
-            className="px-4 py-2 rounded-md bg-accent text-bg text-sm font-medium disabled:opacity-50"
+            className="px-4 py-2 rounded-md bg-cold text-bg text-sm font-medium disabled:opacity-50"
           >
             {busy ? "…" : "Send"}
           </button>

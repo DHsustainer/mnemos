@@ -31,10 +31,10 @@ function Meter({ value, label }: { value: number; label: string }) {
   const pct = Math.round(Math.max(0, Math.min(1, value)) * 100);
   return (
     <span className="inline-flex items-center gap-1" title={`${label}: ${value.toFixed(2)}`}>
-      <span className="text-muted">{label}</span>
-      <span className="w-16 h-1.5 bg-border rounded-full overflow-hidden inline-block">
+      <span className="text-text-muted">{label}</span>
+      <span className="w-16 h-1.5 bg-surface-2 rounded-full overflow-hidden inline-block">
         <span
-          className="block h-full bg-accent rounded-full"
+          className="block h-full bg-cold rounded-full"
           style={{ width: `${pct}%` }}
         />
       </span>
@@ -54,8 +54,8 @@ function DeleteButton({ onClick }: { onClick: () => void }) {
       onClick={() => (arming ? onClick() : setArming(true))}
       className={`text-xs px-2 py-0.5 rounded border ${
         arming
-          ? "border-red-400 text-red-400"
-          : "border-border text-muted hover:text-red-400"
+          ? "border-danger text-danger"
+          : "border-border text-text-muted hover:text-danger"
       }`}
     >
       {arming ? "confirm" : "forget"}
@@ -65,16 +65,16 @@ function DeleteButton({ onClick }: { onClick: () => void }) {
 
 function FactCard({ fact, onForget }: { fact: any; onForget?: () => void }) {
   return (
-    <div className="border border-border rounded-md p-3 bg-panel text-sm">
+    <div className="border border-border rounded-md p-3 bg-surface text-sm">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <span className="text-accent">{fact.subject}</span>{" "}
-          <span className="text-muted italic">{fact.predicate}</span>{" "}
-          <span className="text-gray-100">{fact.object}</span>
+          <span className="text-cold">{fact.subject}</span>{" "}
+          <span className="text-text-muted italic">{fact.predicate}</span>{" "}
+          <span className="text-text">{fact.object}</span>
         </div>
         {onForget && <DeleteButton onClick={onForget} />}
       </div>
-      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted items-center">
+      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-muted items-center">
         <Meter value={fact.confidence ?? 0} label="confidence" />
         {typeof fact.trust_level === "number" && (
           <Meter value={fact.trust_level} label="trust" />
@@ -88,17 +88,17 @@ function FactCard({ fact, onForget }: { fact: any; onForget?: () => void }) {
 
 function CoreCard({ core, onForget }: { core: any; onForget?: () => void }) {
   return (
-    <div className="border border-border rounded-md p-3 bg-panel text-sm">
+    <div className="border border-border rounded-md p-3 bg-surface text-sm">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <span className="inline-block text-xs px-1.5 py-0.5 rounded bg-border text-accent mr-2 align-middle">
+          <span className="inline-block text-xs px-1.5 py-0.5 rounded bg-surface-2 text-cold mr-2 align-middle">
             {core.category}
           </span>
-          <span className="text-gray-100 whitespace-pre-wrap">{core.content}</span>
+          <span className="text-text whitespace-pre-wrap">{core.content}</span>
         </div>
         {onForget && <DeleteButton onClick={onForget} />}
       </div>
-      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted items-center">
+      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-muted items-center">
         <Meter value={core.importance ?? 0} label="importance" />
         <span title={core.id}>src: {core.source_agent || "?"}</span>
         <span>updated {fmtDate(core.updated_at)}</span>
@@ -110,11 +110,11 @@ function CoreCard({ core, onForget }: { core: any; onForget?: () => void }) {
 function EpisodeCard({ ep }: { ep: any }) {
   const role = typeof ep.role === "string" ? ep.role : JSON.stringify(ep.role);
   return (
-    <div className="border border-border rounded-md p-3 bg-panel text-sm">
-      <div className="flex items-center gap-2 text-xs text-muted mb-1">
+    <div className="border border-border rounded-md p-3 bg-surface text-sm">
+      <div className="flex items-center gap-2 text-xs text-text-muted mb-1">
         <span
           className={`px-1.5 py-0.5 rounded ${
-            role === "user" ? "bg-accent/20 text-accent" : "bg-border text-gray-300"
+            role === "user" ? "bg-cold/20 text-cold" : "bg-surface-2 text-text-muted"
           }`}
         >
           {role}
@@ -122,7 +122,7 @@ function EpisodeCard({ ep }: { ep: any }) {
         <span>{fmtDate(ep.created_at)}</span>
         {ep.expires_at && <span>expires {fmtDate(ep.expires_at)}</span>}
       </div>
-      <div className="text-gray-100 whitespace-pre-wrap break-words">
+      <div className="text-text whitespace-pre-wrap break-words">
         {ep.content}
       </div>
     </div>
@@ -131,19 +131,19 @@ function EpisodeCard({ ep }: { ep: any }) {
 
 function HitCard({ hit, kind }: { hit: SemHit; kind: "fact" | "core" }) {
   return (
-    <div className="border border-border rounded-md p-3 bg-panel text-sm">
+    <div className="border border-border rounded-md p-3 bg-surface text-sm">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <span
             className={`inline-block text-xs px-1.5 py-0.5 rounded mr-2 align-middle ${
-              kind === "fact" ? "bg-border text-yellow-300" : "bg-border text-accent"
+              kind === "fact" ? "bg-surface-2 text-yellow-300" : "bg-surface-2 text-cold"
             }`}
           >
             {kind}
           </span>
-          <span className="text-gray-100 whitespace-pre-wrap">{hit.text}</span>
+          <span className="text-text whitespace-pre-wrap">{hit.text}</span>
         </div>
-        <span className="text-xs text-muted shrink-0" title="RRF fusion score">
+        <span className="text-xs text-text-muted shrink-0" title="RRF fusion score">
           {hit.score.toFixed(4)}
         </span>
       </div>
@@ -274,26 +274,26 @@ export default function MemoryPane({ session }: { session: string }) {
   return (
     <div className="h-full flex flex-col">
       {stats && (
-        <div className="border-b border-border px-4 py-2 flex gap-4 text-xs text-muted items-center flex-wrap">
+        <div className="border-b border-border px-4 py-2 flex gap-4 text-xs text-text-muted items-center flex-wrap">
           <span>
-            <span className="text-gray-200">{stats.episodes}</span> episodes
+            <span className="text-text">{stats.episodes}</span> episodes
           </span>
           <span>
-            <span className="text-gray-200">{stats.facts}</span> facts
+            <span className="text-text">{stats.facts}</span> facts
           </span>
           <span>
-            <span className="text-gray-200">{stats.core_memories}</span> core
+            <span className="text-text">{stats.core_memories}</span> core
           </span>
           <span>
-            <span className="text-gray-200">{stats.brain_notes}</span> notes
+            <span className="text-text">{stats.brain_notes}</span> notes
           </span>
           <span>
-            <span className="text-gray-200">{stats.vector_items}</span> vectors
+            <span className="text-text">{stats.vector_items}</span> vectors
           </span>
           <button
             onClick={consolidate}
             disabled={consolidating}
-            className="ml-auto px-2 py-0.5 rounded border border-border hover:border-accent disabled:opacity-40"
+            className="ml-auto px-2 py-0.5 rounded border border-border hover:border-cold disabled:opacity-40"
             title="Run one Hot → Warm consolidation cycle now"
           >
             {consolidating ? "consolidating…" : "consolidate now"}
@@ -308,8 +308,8 @@ export default function MemoryPane({ session }: { session: string }) {
             onClick={() => setLayer(l)}
             className={`px-3 py-1 rounded-md text-sm ${
               layer === l
-                ? "bg-accent text-bg"
-                : "bg-panel text-gray-300 border border-border"
+                ? "bg-cold text-bg"
+                : "bg-surface text-text-muted border border-border"
             }`}
           >
             {l.toUpperCase()}
@@ -318,7 +318,7 @@ export default function MemoryPane({ session }: { session: string }) {
         {layer === "search" && (
           <>
             <input
-              className="bg-panel border border-border rounded-md px-2 py-1 text-sm flex-1"
+              className="bg-surface border border-border rounded-md px-2 py-1 text-sm flex-1"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && refresh()}
@@ -327,14 +327,14 @@ export default function MemoryPane({ session }: { session: string }) {
             />
             <button
               onClick={() => refresh()}
-              className="px-3 py-1 rounded-md text-sm bg-accent text-bg"
+              className="px-3 py-1 rounded-md text-sm bg-cold text-bg"
             >
               Search
             </button>
           </>
         )}
         {layer !== "search" && page.total > PAGE_SIZE && (
-          <div className="ml-auto flex items-center gap-2 text-xs text-muted">
+          <div className="ml-auto flex items-center gap-2 text-xs text-text-muted">
             <button
               onClick={() => changePage(-1)}
               disabled={offset === 0}
@@ -359,9 +359,9 @@ export default function MemoryPane({ session }: { session: string }) {
       {layer === "cold" && (
         <div className="border-b border-border p-3 flex gap-2 flex-wrap items-end">
           <div className="flex flex-col">
-            <label className="text-xs text-muted">category</label>
+            <label className="text-xs text-text-muted">category</label>
             <input
-              className="bg-panel border border-border rounded px-2 py-1 text-sm"
+              className="bg-surface border border-border rounded px-2 py-1 text-sm"
               value={remember.category}
               onChange={(e) =>
                 setRemember({ ...remember, category: e.target.value })
@@ -369,13 +369,13 @@ export default function MemoryPane({ session }: { session: string }) {
             />
           </div>
           <div className="flex flex-col">
-            <label className="text-xs text-muted">importance</label>
+            <label className="text-xs text-text-muted">importance</label>
             <input
               type="number"
               step={0.05}
               min={0}
               max={1}
-              className="bg-panel border border-border rounded px-2 py-1 text-sm w-24"
+              className="bg-surface border border-border rounded px-2 py-1 text-sm w-24"
               value={remember.importance}
               onChange={(e) =>
                 setRemember({
@@ -386,7 +386,7 @@ export default function MemoryPane({ session }: { session: string }) {
             />
           </div>
           <input
-            className="flex-1 bg-panel border border-border rounded px-2 py-1 text-sm"
+            className="flex-1 bg-surface border border-border rounded px-2 py-1 text-sm"
             placeholder="content to remember…"
             value={remember.content}
             onChange={(e) =>
@@ -396,7 +396,7 @@ export default function MemoryPane({ session }: { session: string }) {
           />
           <button
             onClick={saveCore}
-            className="px-3 py-1 rounded-md bg-accent text-bg text-sm"
+            className="px-3 py-1 rounded-md bg-cold text-bg text-sm"
           >
             Remember
           </button>
@@ -404,28 +404,28 @@ export default function MemoryPane({ session }: { session: string }) {
       )}
 
       <div className="flex-1 overflow-auto p-4 space-y-2">
-        {error && <div className="text-red-400 text-sm">{error}</div>}
+        {error && <div className="text-danger text-sm">{error}</div>}
         {statusNote && !error && (
-          <div className="text-xs text-muted border border-border rounded px-2 py-1 bg-panel">
+          <div className="text-xs text-text-muted border border-border rounded px-2 py-1 bg-surface">
             {statusNote}
           </div>
         )}
 
         {layer === "search" ? (
           !searched ? (
-            <div className="text-muted text-sm">
+            <div className="text-text-muted text-sm">
               Type a query — results fuse semantic (cosine) and keyword (FTS)
               rankings via RRF. Works cross-language (ES ↔ EN).
             </div>
           ) : hits.length === 0 ? (
-            <div className="text-muted text-sm">no results</div>
+            <div className="text-text-muted text-sm">no results</div>
           ) : (
             hits.map(({ kind, hit }) => (
               <HitCard key={`${kind}-${hit.id}`} hit={hit} kind={kind} />
             ))
           )
         ) : page.items.length === 0 && !error ? (
-          <div className="text-muted text-sm">empty</div>
+          <div className="text-text-muted text-sm">empty</div>
         ) : layer === "hot" ? (
           page.items.map((ep: any) => <EpisodeCard key={ep.id} ep={ep} />)
         ) : layer === "warm" ? (

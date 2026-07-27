@@ -2,39 +2,158 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+  Sistema de color de Mnemos.
+
+  Todo sale del logo: la placa da la rampa de superficies (neutros con tinte
+  violeta, no azul-negro) y las tres capas de memoria dan los tres acentos.
+  Ese mapeo es lo que hace coherente la interfaz — un color no decora, dice
+  de qué capa estás hablando.
+
+    Hot   ámbar   episodios efímeros
+    Warm  malva   hechos consolidados · también el color de acción
+    Cold  azul    identidad y memorias core
+
+  Los semánticos (éxito/aviso/peligro) son los tonos de los nodos del grafo,
+  así que un estado en un botón y un nodo en el lienzo hablan el mismo idioma.
+*/
+
 @layer base {
   :root {
-    --background: 222 47% 5%;
-    --foreground: 213 31% 91%;
-    --panel: 222 47% 7%;
-    --border: 215 28% 17%;
-    --input: 215 28% 17%;
-    --ring: 263 70% 50%;
-    --primary: 263 70% 50%;
-    --primary-foreground: 210 40% 98%;
-    --secondary: 215 28% 17%;
-    --secondary-foreground: 213 31% 91%;
-    --muted: 215 28% 17%;
-    --muted-foreground: 215 20% 55%;
-    --accent: 160 60% 70%;
-    --accent-foreground: 222 47% 5%;
-    --destructive: 0 62% 55%;
-    --destructive-foreground: 210 40% 98%;
-    --card: 222 47% 7%;
-    --card-foreground: 213 31% 91%;
+    /* Superficies */
+    --bg: 240 20% 7%;
+    --surface: 240 19% 10%;
+    --surface-2: 240 19% 14%;
+    --surface-3: 240 21% 18%;
+    --border: 240 19% 23%;
+    --border-strong: 240 16% 29%;
+
+    /* Texto */
+    --text: 234 28% 93%;
+    --text-muted: 228 15% 66%;
+    --text-dim: 230 12% 48%;
+
+    /* Capas de memoria */
+    --hot: 21 85% 73%;
+    --warm: 260 79% 71%;
+    --cold: 221 89% 72%;
+
+    /* Semánticos */
+    --success: 160 59% 56%;
+    --warning: 39 87% 60%;
+    --danger: 4 74% 60%;
+
+    --radius: 0.625rem;
+
+    /*
+      Contrato de shadcn/ui, como *alias* de lo de arriba — no como una segunda
+      paleta. Los componentes que genera el CLI vienen escritos contra estos
+      nombres; redefinirlos aquí deja que se peguen sin tocar y sin que la
+      paleta se duplique en dos sitios que luego se desincronizan.
+
+      Ojo con la semántica de shadcn, que no es la intuitiva:
+        --primary   es la acción de marca (aquí, el malva del logo)
+        --accent    NO es un color de marca: es el relleno de hover
+        --muted     es una superficie, no un texto
+    */
+    --background: var(--bg);
+    --foreground: var(--text);
+    --card: var(--surface);
+    --card-foreground: var(--text);
+    --popover: var(--surface);
+    --popover-foreground: var(--text);
+    --primary: var(--warm);
+    /* El malva es claro: encima va texto oscuro, no blanco. */
+    --primary-foreground: var(--bg);
+    --secondary: var(--surface-2);
+    --secondary-foreground: var(--text);
+    --muted: var(--surface-2);
+    --muted-foreground: var(--text-muted);
+    --accent: var(--surface-2);
+    --accent-foreground: var(--text);
+    --destructive: var(--danger);
+    --destructive-foreground: var(--bg);
+    --input: var(--border);
+    --ring: var(--warm);
   }
 }
 
-html, body, #root { height: 100%; }
+html,
+body,
+#root {
+  height: 100%;
+}
 
 body {
   margin: 0;
-  font-family: 'Inter', system-ui, sans-serif;
+  font-family: "Inter", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
-  background: hsl(var(--background));
-  color: hsl(var(--foreground));
+  text-rendering: optimizeLegibility;
+  background: hsl(var(--bg));
+  color: hsl(var(--text));
 }
 
-::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-thumb { background: hsl(var(--border)); border-radius: 4px; }
-::-webkit-scrollbar-track { background: transparent; }
+/* Un solo anillo de foco para toda la app: visible con teclado, no con ratón.
+   Antes cada control inventaba el suyo y varios no tenían ninguno. */
+:focus-visible {
+  outline: 2px solid hsl(var(--ring) / 0.75);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+::selection {
+  background: hsl(var(--warm) / 0.32);
+  color: hsl(var(--text));
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: hsl(var(--border-strong));
+  border-radius: 6px;
+  /* El borde transparente adelgaza el pulgar sin estrechar el área de agarre. */
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--text-dim));
+  background-clip: content-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@layer components {
+  /* Placeholder uniforme: antes cada input traía su propio gris. */
+  .placeholder-dim::placeholder {
+    color: hsl(var(--text-dim));
+  }
+}
+
+@layer utilities {
+  /* Entrada suave para paneles y mensajes que aparecen. */
+  @keyframes mnemos-rise {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  .animate-rise {
+    animation: mnemos-rise 0.18s ease-out;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .animate-rise {
+      animation: none;
+    }
+  }
+}

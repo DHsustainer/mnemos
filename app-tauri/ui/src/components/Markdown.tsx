@@ -41,7 +41,7 @@ export default function Markdown({ children }: { children: string }) {
           return (
             <a
               href={href}
-              className="text-accent underline"
+              className="text-cold underline"
               target="_blank"
               rel="noreferrer"
             >
@@ -57,7 +57,7 @@ export default function Markdown({ children }: { children: string }) {
           );
         },
         th({ children }) {
-          return <th className="border border-border px-2 py-1 bg-panel">{children}</th>;
+          return <th className="border border-border px-2 py-1 bg-surface">{children}</th>;
         },
         td({ children }) {
           return <td className="border border-border px-2 py-1">{children}</td>;
