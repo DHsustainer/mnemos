@@ -8,9 +8,25 @@
 //!
 //! Si algún día la escala lo exige, esta misma interfaz (`open`/`upsert`/`search`) puede
 //! respaldarse con `sqlite-vec` o un índice ANN sin tocar a los llamadores.
+//!
+//! # La norma vive con el vector
+//!
+//! El coseno necesita `‖v‖`, que solo depende del vector almacenado — no de la consulta.
+//! Recalcularlo en cada búsqueda cuesta una pasada extra sobre **toda** la colección por
+//! consulta (con el dot product son tres pasadas por fila en vez de dos). Se guarda junto
+//! al BLOB y se calcula una sola vez, al escribir: es la misma idea que la escala por fila
+//! de los pesos cuantizados —el factor de desnormalización viaja con los datos, no se
+//! deriva en el camino caliente.
 
 use crate::error::Result;
 use sqlx::{Row, SqlitePool};
+
+/// Centinela de `vec_items.norm` para filas escritas antes de que existiera la columna.
+/// Se usa `-1` y no `0` porque `0` es la norma legítima del vector nulo: con `0` como
+/// defecto no habría forma de distinguir "sin calcular" de "vector nulo", y las filas
+/// antiguas puntuarían 0 en silencio.
+#[cfg_attr(not(test), allow(dead_code))]
+const NORM_UNSET: f32 = -1.0;
 
 #[derive(Debug, Clone)]
 pub struct SearchHit {
@@ -39,24 +55,53 @@ impl VecStore {
                 payload    TEXT,
                 embedding  BLOB NOT NULL,
                 model_id   TEXT NOT NULL DEFAULT 'unknown',
+                norm       REAL NOT NULL DEFAULT -1,
                 PRIMARY KEY (collection, id)
             )",
         )
         .execute(&pool)
         .await?;
-        // Migración in-place para DBs anteriores a la columna de procedencia:
-        // ALTER falla con "duplicate column name" si ya existe — ese caso se ignora;
-        // cualquier otro error sí se propaga.
-        if let Err(e) =
-            sqlx::query("ALTER TABLE vec_items ADD COLUMN model_id TEXT NOT NULL DEFAULT 'unknown'")
-                .execute(&pool)
-                .await
-        {
-            if !e.to_string().contains("duplicate column name") {
-                return Err(e.into());
-            }
+        // Migraciones in-place para DBs anteriores a estas columnas.
+        add_column(&pool, "model_id TEXT NOT NULL DEFAULT 'unknown'").await?;
+        add_column(&pool, "norm REAL NOT NULL DEFAULT -1").await?;
+
+        // Índice parcial sobre las filas pendientes de norma: una vez rellenadas el
+        // índice queda vacío, así que el chequeo de arranque deja de costar un escaneo
+        // de la tabla y el backfill no se paga en cada apertura.
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_vec_norm_pending ON vec_items(norm) WHERE norm < 0",
+        )
+        .execute(&pool)
+        .await?;
+
+        let store = Self { pool, dim };
+        store.backfill_norms().await?;
+        Ok(store)
+    }
+
+    /// Calcula la norma de las filas heredadas (`norm < 0`). Es un no-op después de la
+    /// primera pasada, y la búsqueda funciona igual mientras tanto: sin norma guardada
+    /// cae al cálculo al vuelo, así que el backfill es una optimización, no un requisito.
+    async fn backfill_norms(&self) -> Result<usize> {
+        let pending: Vec<(String, String, Vec<u8>)> =
+            sqlx::query_as("SELECT collection, id, embedding FROM vec_items WHERE norm < 0")
+                .fetch_all(&self.pool)
+                .await?;
+        if pending.is_empty() {
+            return Ok(0);
         }
-        Ok(Self { pool, dim })
+        let n = pending.len();
+        for (collection, id, blob) in pending {
+            let norm = l2_norm(&bytes_to_f32_vec(&blob));
+            sqlx::query("UPDATE vec_items SET norm = ?1 WHERE collection = ?2 AND id = ?3")
+                .bind(norm)
+                .bind(&collection)
+                .bind(&id)
+                .execute(&self.pool)
+                .await?;
+        }
+        tracing::info!("vec_items: norma precalculada para {n} vectores heredados");
+        Ok(n)
     }
 
     /// Inserta o actualiza (id es único por colección). Idempotente por (collection, id).
@@ -69,15 +114,17 @@ impl VecStore {
         items: Vec<(String, String, Option<String>, Vec<f32>)>,
     ) -> Result<()> {
         for (id, text, payload, vec) in items {
+            let norm = l2_norm(&vec);
             let blob = f32_vec_to_bytes(&vec);
             sqlx::query(
-                "INSERT INTO vec_items (collection, id, text, payload, embedding, model_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO vec_items (collection, id, text, payload, embedding, model_id, norm)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(collection, id) DO UPDATE SET
                     text = excluded.text,
                     payload = excluded.payload,
                     embedding = excluded.embedding,
-                    model_id = excluded.model_id",
+                    model_id = excluded.model_id,
+                    norm = excluded.norm",
             )
             .bind(collection)
             .bind(id)
@@ -85,6 +132,7 @@ impl VecStore {
             .bind(payload)
             .bind(blob)
             .bind(model_id)
+            .bind(norm)
             .execute(&self.pool)
             .await?;
         }
@@ -109,7 +157,7 @@ impl VecStore {
         }
 
         let rows = sqlx::query(
-            "SELECT id, text, payload, embedding FROM vec_items
+            "SELECT id, text, payload, embedding, norm FROM vec_items
              WHERE collection = ?1 AND model_id = ?2",
         )
         .bind(collection)
@@ -124,7 +172,11 @@ impl VecStore {
             if v.len() != query.len() {
                 continue;
             }
-            let score = cosine(&query, q_norm, &v);
+            // Norma guardada; solo se recalcula en filas heredadas que el backfill no
+            // haya alcanzado (o si el vector se escribió por fuera de `upsert`).
+            let stored: f32 = row.get("norm");
+            let v_norm = if stored < 0.0 { l2_norm(&v) } else { stored };
+            let score = cosine(&query, q_norm, &v, v_norm);
             hits.push(SearchHit {
                 id: row.get("id"),
                 text: row.get("text"),
@@ -167,18 +219,33 @@ fn bytes_to_f32_vec(b: &[u8]) -> Vec<f32> {
         .collect()
 }
 
+/// Añade una columna ignorando el error de "ya existe" (SQLite no tiene
+/// `ADD COLUMN IF NOT EXISTS`). Cualquier otro error sí se propaga.
+async fn add_column(pool: &SqlitePool, decl: &str) -> Result<()> {
+    if let Err(e) = sqlx::query(&format!("ALTER TABLE vec_items ADD COLUMN {decl}"))
+        .execute(pool)
+        .await
+    {
+        if !e.to_string().contains("duplicate column name") {
+            return Err(e.into());
+        }
+    }
+    Ok(())
+}
+
 fn l2_norm(v: &[f32]) -> f32 {
     v.iter().map(|x| x * x).sum::<f32>().sqrt()
 }
 
-/// Coseno con la norma de la consulta precomputada.
-fn cosine(query: &[f32], query_norm: f32, other: &[f32]) -> f32 {
-    let dot: f32 = query.iter().zip(other).map(|(a, b)| a * b).sum();
-    let on = l2_norm(other);
-    if on == 0.0 {
+/// Coseno con **ambas** normas ya calculadas: la de la consulta (una vez por búsqueda)
+/// y la del vector almacenado (una vez en su vida, al escribirlo). El camino caliente
+/// queda reducido al producto escalar.
+fn cosine(query: &[f32], query_norm: f32, other: &[f32], other_norm: f32) -> f32 {
+    if other_norm == 0.0 {
         return 0.0;
     }
-    dot / (query_norm * on)
+    let dot: f32 = query.iter().zip(other).map(|(a, b)| a * b).sum();
+    dot / (query_norm * other_norm)
 }
 
 #[cfg(test)]
@@ -195,6 +262,124 @@ mod tests {
     fn cosine_identical_is_one() {
         let v = vec![1.0f32, 2.0, 3.0];
         let n = l2_norm(&v);
-        assert!((cosine(&v, n, &v) - 1.0).abs() < 1e-6);
+        assert!((cosine(&v, n, &v, n) - 1.0).abs() < 1e-6);
+    }
+
+    async fn memory_store() -> VecStore {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        VecStore::open(pool, 3).await.unwrap()
+    }
+
+    async fn seed(store: &VecStore, id: &str, v: Vec<f32>) {
+        store
+            .upsert("c", "m", vec![(id.into(), format!("text {id}"), None, v)])
+            .await
+            .unwrap();
+    }
+
+    /// La norma guardada tiene que ser la del vector escrito; si `upsert` la olvidara,
+    /// las filas nuevas quedarían con el centinela y la búsqueda volvería al cálculo al
+    /// vuelo sin que nadie se enterase.
+    #[tokio::test]
+    async fn upsert_stores_the_norm() {
+        let store = memory_store().await;
+        seed(&store, "a", vec![3.0, 4.0, 0.0]).await;
+
+        let (norm,): (f32,) = sqlx::query_as("SELECT norm FROM vec_items WHERE id = 'a'")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert!((norm - 5.0).abs() < 1e-6, "‖(3,4,0)‖ = 5, fue {norm}");
+    }
+
+    /// Un upsert sobre un id existente tiene que reescribir la norma. Si se quedara la
+    /// vieja, el coseno se dividiría por la magnitud del vector anterior y el ranking
+    /// saldría mal sin ningún error visible.
+    #[tokio::test]
+    async fn upsert_refreshes_the_norm() {
+        let store = memory_store().await;
+        seed(&store, "a", vec![3.0, 4.0, 0.0]).await;
+        seed(&store, "a", vec![1.0, 0.0, 0.0]).await;
+
+        let (norm,): (f32,) = sqlx::query_as("SELECT norm FROM vec_items WHERE id = 'a'")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert!(
+            (norm - 1.0).abs() < 1e-6,
+            "la norma debe seguir al vector nuevo, fue {norm}"
+        );
+    }
+
+    /// Filas heredadas (centinela `-1`): la búsqueda debe dar exactamente el mismo score
+    /// que con la norma guardada. Es la garantía de que la migración no cambia resultados.
+    #[tokio::test]
+    async fn legacy_rows_score_the_same() {
+        let store = memory_store().await;
+        seed(&store, "a", vec![3.0, 4.0, 0.0]).await;
+        let with_norm = store
+            .search("c", "m", vec![3.0, 4.0, 0.0], 1)
+            .await
+            .unwrap()[0]
+            .score;
+
+        // Devuelve la fila al estado previo a la columna.
+        sqlx::query("UPDATE vec_items SET norm = ?1")
+            .bind(NORM_UNSET)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        let legacy = store
+            .search("c", "m", vec![3.0, 4.0, 0.0], 1)
+            .await
+            .unwrap()[0]
+            .score;
+
+        assert!(
+            (with_norm - legacy).abs() < 1e-6,
+            "la norma precalculada cambió el score: {with_norm} vs {legacy}"
+        );
+    }
+
+    /// El backfill rellena el centinela al abrir, y `open` sobre una DB ya migrada no
+    /// tiene nada que hacer.
+    #[tokio::test]
+    async fn backfill_fills_the_sentinel_once() {
+        let store = memory_store().await;
+        seed(&store, "a", vec![3.0, 4.0, 0.0]).await;
+        seed(&store, "b", vec![0.0, 0.0, 2.0]).await;
+        sqlx::query("UPDATE vec_items SET norm = ?1")
+            .bind(NORM_UNSET)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+
+        assert_eq!(store.backfill_norms().await.unwrap(), 2);
+        assert_eq!(
+            store.backfill_norms().await.unwrap(),
+            0,
+            "debe ser idempotente"
+        );
+
+        let norms: Vec<(f32,)> = sqlx::query_as("SELECT norm FROM vec_items ORDER BY id")
+            .fetch_all(&store.pool)
+            .await
+            .unwrap();
+        assert!((norms[0].0 - 5.0).abs() < 1e-6);
+        assert!((norms[1].0 - 2.0).abs() < 1e-6);
+    }
+
+    /// El vector nulo tiene norma 0 legítima y debe puntuar 0 — no confundirse con el
+    /// centinela ni dividir por cero.
+    #[tokio::test]
+    async fn zero_vector_scores_zero() {
+        let store = memory_store().await;
+        seed(&store, "z", vec![0.0, 0.0, 0.0]).await;
+        let hits = store
+            .search("c", "m", vec![1.0, 0.0, 0.0], 5)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].score, 0.0);
     }
 }
