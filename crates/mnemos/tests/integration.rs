@@ -152,6 +152,128 @@ async fn consolidator_extracts_heuristic_fact() {
     assert!(report.episodes_purged >= 1);
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Calor de uso — promoción por evidencia medida
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Dispara un ciclo de consolidación con un episodio expirado que el sintetizador
+/// heurístico ignora: así el ciclo corre entero sin crear facts que ensucien el conteo.
+async fn expired_noop_episode(store: &Mnemos, session: &str) {
+    let mut ep = Episode::new(session, Role::User, "buenos días");
+    ep.created_at = chrono::Utc::now() - chrono::Duration::days(30);
+    store.hot().append(ep).await.unwrap();
+}
+
+/// La regla que añade el calor: un fact de un solo origen no se promociona por muy
+/// seguro que sea, pero sí en cuanto el recall lo devuelve una y otra vez. Es la
+/// diferencia entre "se dijo dos veces" y "hizo falta tres veces".
+#[tokio::test]
+async fn heat_promotes_a_fact_that_a_single_source_would_not() {
+    let (_d, store) = fresh().await;
+    let fact = store.learn_fact("user", "prefiere", "Rust").await.unwrap();
+    let c = Consolidator::new(store.clone(), HeuristicSynthesizer);
+
+    // Control: confianza 1.0 pero un solo origen y cero uso → no promociona.
+    expired_noop_episode(&store, "s1").await;
+    let report = c.run_once().await.unwrap();
+    assert_eq!(
+        report.cores_promoted, 0,
+        "sin episodios múltiples ni uso medido no hay evidencia que promocionar"
+    );
+
+    // El recall lo devuelve tres veces: uso medido por encima del umbral.
+    for _ in 0..3 {
+        store
+            .heat()
+            .touch(mnemos::FACTS_COLLECTION, std::slice::from_ref(&fact.id))
+            .await
+            .unwrap();
+    }
+
+    expired_noop_episode(&store, "s2").await;
+    let report = c.run_once().await.unwrap();
+    assert_eq!(report.cores_promoted, 1, "el uso medido debe promocionarlo");
+
+    let cores = store.cold().list_core(Some("consolidated")).await.unwrap();
+    assert!(cores.iter().any(|c| c.content.contains("Rust")));
+}
+
+/// El enfriamiento cierra el ciclo, no lo abre. Si se enfriara primero, este mismo fact
+/// —tocado justo por encima del umbral— llegaría a la promoción con el calor ya partido
+/// por la mitad y no entraría: el umbral declarado valdría en realidad el doble.
+#[tokio::test]
+async fn cooling_runs_after_promotion_not_before() {
+    let (_d, store) = fresh().await;
+    let fact = store.learn_fact("user", "usa", "Neovim").await.unwrap();
+    for _ in 0..3 {
+        store
+            .heat()
+            .touch(mnemos::FACTS_COLLECTION, std::slice::from_ref(&fact.id))
+            .await
+            .unwrap();
+    }
+
+    expired_noop_episode(&store, "s1").await;
+    let c = Consolidator::new(store.clone(), HeuristicSynthesizer);
+    let report = c.run_once().await.unwrap();
+
+    assert_eq!(report.cores_promoted, 1);
+    let heat = store
+        .heat()
+        .get_many(mnemos::FACTS_COLLECTION, std::slice::from_ref(&fact.id))
+        .await
+        .unwrap();
+    assert_eq!(heat[&fact.id].heat, 1, "3 accesos enfriados a la mitad → 1");
+}
+
+/// Un ciclo sin nada que consolidar sigue enfriando: el olvido no depende de que haya
+/// conversación nueva.
+#[tokio::test]
+async fn idle_cycle_still_cools() {
+    let (_d, store) = fresh().await;
+    let fact = store.learn_fact("user", "bebe", "café").await.unwrap();
+    for _ in 0..4 {
+        store
+            .heat()
+            .touch(mnemos::FACTS_COLLECTION, std::slice::from_ref(&fact.id))
+            .await
+            .unwrap();
+    }
+
+    let c = Consolidator::new(store.clone(), HeuristicSynthesizer);
+    let report = c.run_once().await.unwrap();
+    assert_eq!(report.episodes_processed, 0, "no había nada que consolidar");
+    assert_eq!(report.heat.cooled, 1);
+
+    let heat = store
+        .heat()
+        .get_many(mnemos::FACTS_COLLECTION, std::slice::from_ref(&fact.id))
+        .await
+        .unwrap();
+    assert_eq!(heat[&fact.id].heat, 2);
+}
+
+/// Borrar un fact borra su calor. Sin esto, un id reutilizado heredaría el uso del
+/// difunto y podría promocionar solo.
+#[tokio::test]
+async fn forget_fact_clears_its_heat() {
+    let (_d, store) = fresh().await;
+    let fact = store.learn_fact("user", "toca", "guitarra").await.unwrap();
+    store
+        .heat()
+        .touch(mnemos::FACTS_COLLECTION, std::slice::from_ref(&fact.id))
+        .await
+        .unwrap();
+
+    store.forget_fact(&fact.id).await.unwrap();
+    let heat = store
+        .heat()
+        .get_many(mnemos::FACTS_COLLECTION, std::slice::from_ref(&fact.id))
+        .await
+        .unwrap();
+    assert!(heat.is_empty());
+}
+
 #[tokio::test]
 async fn semantic_search_roundtrip_with_embedder() {
     // Plumbing end-to-end del almacén vectorial (vec.rs): upsert_fact/put_core embeben y

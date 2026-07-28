@@ -26,7 +26,7 @@
 //! `ground_truth_is_reachable` impide que la confusión vuelva.
 
 use mnemos::embeddings::Embedder;
-use mnemos::{Fact, HashEmbedder, Mnemos, MnemosConfig};
+use mnemos::{Fact, HashEmbedder, Mnemos, MnemosConfig, RecallOptions};
 use std::sync::Arc;
 use tempfile::TempDir;
 
@@ -369,6 +369,222 @@ fn keywords_of(query: &str) -> Vec<String> {
         .filter(|w| w.chars().count() > 2)
         .map(|w| w.to_lowercase())
         .collect()
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// cache_route — cuánta calidad cuesta preferir lo que ya está en contexto
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Recall medio con unas opciones dadas, sin registrar uso (medir no debe calentar).
+async fn mean_recall_with(store: &Mnemos, cases: &[Case], opts: &RecallOptions) -> f32 {
+    let mut total = 0.0f32;
+    for case in cases {
+        let r = store.recall_facts(case.query, opts).await.unwrap();
+        let texts: Vec<String> = r.hits.iter().map(|h| h.text.clone()).collect();
+        total += recall_at_k(&texts, case.expected, opts.k);
+    }
+    total / cases.len() as f32
+}
+
+/// Consultas de "sesiones anteriores": lo que el usuario preguntó antes, que no es lo
+/// que se está midiendo ahora. Tocan facts del corpus distintos de los esperados por
+/// `eval_cases`, que es justo lo que crea un working set contra el que `cache_route`
+/// tiene que decidir de verdad.
+fn prior_session_queries() -> &'static [&'static str] {
+    &[
+        "guitarra clásica café por la mañana",
+        "tokio runtime asíncrono de Rust",
+        "Arch Linux instalado en el portátil",
+        "Neovim editor preferido",
+    ]
+}
+
+/// Calienta el almacén como lo haría el uso real.
+///
+/// **Calentar con las mismas consultas que se miden hace la medición vacía**: lo caliente
+/// pasa a ser exactamente el top-k de cada consulta, el relleno max-rank reproduce el
+/// ranking real y salen 0 sustituciones y 100% de acuerdo — números que parecen decir
+/// "cache_route es gratis" cuando en realidad dicen "no había nada que sustituir". Por eso
+/// el calentamiento usa otras consultas: es el escenario honesto —un working set heredado
+/// de sesiones pasadas— y el único en que la telemetría tiene algo que informar.
+async fn warm_up(store: &Mnemos) {
+    let opts = RecallOptions {
+        k: 5,
+        touch: true,
+        ..Default::default()
+    };
+    for q in prior_session_queries() {
+        store.recall_facts(q, &opts).await.unwrap();
+    }
+}
+
+/// Medido el 2026-07-27 (HashEmbedder, J=2, M=12, calentado con `prior_session_queries`):
+///
+/// ```text
+/// recall  off 89%  →  on 75%      agree 70%   swap 30%   kl 2.83
+/// ```
+///
+/// **El veredicto es que `cache_route` no sale a cuenta en este corpus**, y por eso viene
+/// apagado. Catorce puntos de recall es un precio altísimo por la estabilidad de contexto,
+/// y la telemetría dice exactamente de dónde sale: el 30% de los puestos los ocupa algo
+/// que no estaba en el top-k real, y la KL de 2.83 confirma que lo desplazado no era
+/// relleno del final sino masa de score de arriba.
+///
+/// Dos avisos para no sobreinterpretar el número:
+///
+/// - el corpus (20 facts) es **más pequeño que el pool** de candidatos, así que el
+///   ranking "verdadero" ya ordena el almacén entero y el working set heredado compite
+///   con todo — el mismo sesgo que documenta `semantic_pool_covers_whole_corpus`;
+/// - con `HashEmbedder` el orden semántico es ruido determinista, no significado, así que
+///   esto mide la **mecánica** del relleno, no si preferir lo residente ayuda con
+///   embeddings reales.
+///
+/// Los suelos quedan fijados en lo medido: sirven para detectar que la mecánica cambió,
+/// no para bendecir la opción. Antes de encenderla en producción hay que repetir esto con
+/// el embedder ONNX y un corpus mayor que el pool.
+const CACHE_ROUTE_FLOOR_AT_5: f32 = 0.75;
+/// Acuerdo mínimo con el top-k verdadero antes de considerar que el relleno se
+/// descontroló: por debajo, está reescribiendo el ranking en vez de estabilizarlo.
+const CACHE_ROUTE_AGREE_FLOOR: f32 = 0.70;
+/// Techo del daño: lo que `cache_route` puede costar frente al ranking real. Si un cambio
+/// lo empeora más allá de esto, el test lo caza aunque el suelo absoluto se respete.
+const CACHE_ROUTE_MAX_COST: f32 = 0.15;
+
+/// Con `cache_route` apagado el recall **es** la búsqueda híbrida: mismo ranking, acuerdo
+/// total, divergencia cero. Es la garantía de que la telemetría no miente sobre el caso
+/// base y de que la opción es opt-in de verdad.
+#[tokio::test]
+async fn cache_route_off_is_the_plain_ranking() {
+    let embedder: Arc<dyn Embedder> = Arc::new(HashEmbedder::new(64));
+    let (_d, store) = build_recall_store(Some(embedder)).await;
+    let cases = eval_cases();
+    warm_up(&store).await;
+
+    let opts = RecallOptions {
+        k: 5,
+        touch: false,
+        ..Default::default()
+    };
+    for case in &cases {
+        let plain = store.hybrid_search_facts(case.query, 5).await.unwrap();
+        let r = store.recall_facts(case.query, &opts).await.unwrap();
+
+        let a: Vec<&str> = plain.iter().map(|h| h.id.as_str()).collect();
+        let b: Vec<&str> = r.hits.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(
+            a, b,
+            "sin cache_route el recall debe ser el ranking híbrido"
+        );
+        assert_eq!(r.stats.agree, 1.0);
+        assert_eq!(r.stats.swaps, 0);
+        assert_eq!(r.stats.kl, 0.0);
+    }
+}
+
+/// La medición que decide si `cache_route` sale a cuenta: recall, acuerdo, sustituciones
+/// y divergencia, lado a lado con el ranking real sobre el mismo corpus.
+#[tokio::test]
+async fn cache_route_quality_cost() {
+    let embedder: Arc<dyn Embedder> = Arc::new(HashEmbedder::new(64));
+    let (_d, store) = build_recall_store(Some(embedder)).await;
+    let cases = eval_cases();
+    warm_up(&store).await;
+
+    let off = RecallOptions {
+        k: 5,
+        touch: false,
+        ..Default::default()
+    };
+    let on = RecallOptions {
+        cache_route: true,
+        ..off.clone()
+    };
+
+    let recall_off = mean_recall_with(&store, &cases, &off).await;
+    let recall_on = mean_recall_with(&store, &cases, &on).await;
+
+    let mut agree = 0.0f32;
+    let mut swap = 0.0f32;
+    let mut kl = 0.0f32;
+    let mut hot = 0usize;
+    for case in &cases {
+        let r = store.recall_facts(case.query, &on).await.unwrap();
+        agree += r.stats.agree;
+        swap += r.stats.swap_pct();
+        kl += r.stats.kl;
+        hot += r.stats.hot_hits;
+    }
+    let n = cases.len() as f32;
+    let (agree, swap, kl) = (agree / n, swap / n, kl / n);
+
+    println!("\n=== cache_route @k=5 (J=2, M=12, HashEmbedder) ===");
+    println!(
+        "recall  off {:>5.0}%   on {:>5.0}%",
+        recall_off * 100.0,
+        recall_on * 100.0
+    );
+    println!("agree   {:>5.0}%", agree * 100.0);
+    println!("swap    {:>5.0}%", swap * 100.0);
+    println!("kl      {kl:>5.3}");
+    println!("hot_hits {hot} de {} puestos", cases.len() * 5);
+
+    assert_floor("cache_route@5", recall_on, CACHE_ROUTE_FLOOR_AT_5);
+    assert!(
+        recall_off - recall_on <= CACHE_ROUTE_MAX_COST + 1e-3,
+        "cache_route cuesta {:.0} puntos de recall (off {:.0}% → on {:.0}%), \
+         el techo es {:.0}",
+        (recall_off - recall_on) * 100.0,
+        recall_off * 100.0,
+        recall_on * 100.0,
+        CACHE_ROUTE_MAX_COST * 100.0
+    );
+    assert!(
+        agree >= CACHE_ROUTE_AGREE_FLOOR - 1e-3,
+        "el acuerdo con el top-k verdadero cayó a {:.0}% (suelo {:.0}%): \
+         cache_route está reescribiendo el ranking, no estabilizándolo",
+        agree * 100.0,
+        CACHE_ROUTE_AGREE_FLOOR * 100.0
+    );
+    assert!(
+        kl >= 0.0 && kl.is_finite(),
+        "la KL debe ser finita y no negativa, fue {kl}"
+    );
+}
+
+/// El recall registra el uso y el uso cambia el ranking en la siguiente vuelta: eso es la
+/// caché que aprende, y conviene tenerlo fijado porque es la diferencia entre `recall_*`
+/// (con efectos) y `hybrid_search_*` (pura).
+#[tokio::test]
+async fn recall_records_usage() {
+    let (_d, store) = build_recall_store(None).await;
+    let opts = RecallOptions {
+        k: 3,
+        touch: true,
+        ..Default::default()
+    };
+    let r = store.recall_facts("Colombia", &opts).await.unwrap();
+    assert!(!r.hits.is_empty());
+
+    let ids: Vec<String> = r.hits.iter().map(|h| h.id.clone()).collect();
+    let heat = store
+        .heat()
+        .get_many(mnemos::FACTS_COLLECTION, &ids)
+        .await
+        .unwrap();
+    assert_eq!(
+        heat.len(),
+        ids.len(),
+        "todo lo devuelto debe quedar anotado"
+    );
+
+    // Y con `touch: false` no se anota nada nuevo.
+    let quiet = RecallOptions {
+        touch: false,
+        ..opts.clone()
+    };
+    let before = store.heat().clock().await.unwrap();
+    store.recall_facts("Colombia", &quiet).await.unwrap();
+    assert_eq!(store.heat().clock().await.unwrap(), before);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

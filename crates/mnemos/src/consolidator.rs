@@ -1,13 +1,20 @@
 //! Consolidator: pipeline Hot → Warm → Cold.
 //!
-//! Three-stage pipeline per consolidation cycle:
+//! Four stages per consolidation cycle:
 //!   1. Group expired Hot episodes by session (each session = one coherent context window).
 //!   2. Synthesize Warm facts per session via the configured Synthesizer.
 //!      Facts carry provenance: source_agent = "consolidator", source_session = session_id.
 //!   3. Promote high-confidence Warm facts to Cold core memories (deduped by content_hash).
+//!   4. Cool the usage heat of every memory (gardening — runs even with nothing to consolidate).
+//!
+//! El enfriamiento va el **último** a propósito. Si abriera el ciclo, la promoción de la
+//! etapa 3 juzgaría el uso ya partido por la mitad y el umbral de calor significaría en
+//! realidad el doble de accesos de los que declara. Cerrando el ciclo, cada pasada
+//! decide con el uso acumulado desde la anterior y luego lo enfría.
 
 use crate::error::Result;
-use crate::store::Mnemos;
+use crate::store::{Mnemos, FACTS_COLLECTION};
+use crate::tier::{lfru_score, HeatDecayReport};
 use crate::types::{Episode, Fact};
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -16,6 +23,17 @@ use std::collections::HashMap;
 const PROMOTE_CONFIDENCE: f32 = 0.85;
 /// A Warm fact must have been sourced from at least this many episodes before promotion.
 const PROMOTE_MIN_EPISODES: usize = 2;
+/// Accesos que hacen promocionable un fact aunque venga de un solo episodio.
+///
+/// El criterio original —≥2 episodios— pregunta cuántas veces se **dijo** algo. Este
+/// pregunta cuántas veces ha hecho falta: un fact que el recall devuelve una y otra vez
+/// ya demostró su utilidad con uso medido, que es mejor evidencia que haberse repetido
+/// en la conversación. La confianza sigue siendo obligatoria en ambos caminos, así que
+/// el uso nunca promociona algo dudoso.
+const PROMOTE_MIN_HEAT: u32 = 3;
+/// Cuántos facts calientes se consideran por ciclo. Cota dura: mantiene el `IN (...)`
+/// fuera del límite de parámetros de SQLite por grande que sea el almacén.
+const HOT_CANDIDATES: usize = 256;
 
 #[async_trait]
 pub trait Synthesizer: Send + Sync {
@@ -36,7 +54,13 @@ impl<S: Synthesizer> Consolidator<S> {
         let batch = self.store.config().consolidation_batch;
         let expired = self.store.hot().expired_batch(batch).await?;
         if expired.is_empty() {
-            return Ok(ConsolidationReport::default());
+            // Se enfría igual: el olvido es una feature y no depende de que haya
+            // episodios que consolidar. Si solo se enfriara cuando hay trabajo, un
+            // sistema en reposo congelaría el ranking de uso.
+            return Ok(ConsolidationReport {
+                heat: self.store.heat().decay().await?,
+                ..Default::default()
+            });
         }
 
         // Stage 1: group by session so each LLM call sees one coherent conversation.
@@ -69,26 +93,46 @@ impl<S: Synthesizer> Consolidator<S> {
         let cores_promoted = self.promote_to_cold().await?;
 
         let episodes_purged = self.store.hot().purge_expired().await?;
+        // Stage 4: cerrar el ciclo enfriando (ver la nota de cabecera sobre el orden).
+        let heat = self.store.heat().decay().await?;
         Ok(ConsolidationReport {
             episodes_processed: expired.len(),
             facts_created,
             episodes_purged,
             cores_promoted,
+            heat,
         })
     }
 
     /// Promote high-confidence Warm facts to Cold core memories.
     ///
-    /// A fact qualifies when:
-    ///   - confidence ≥ PROMOTE_CONFIDENCE (default 0.85)
-    ///   - sourced from ≥ PROMOTE_MIN_EPISODES episodes (not a one-off)
+    /// A fact qualifies when its confidence is ≥ PROMOTE_CONFIDENCE **and** it clears one
+    /// of the two evidence bars:
+    ///   - sourced from ≥ PROMOTE_MIN_EPISODES episodes (se dijo más de una vez), o
+    ///   - calor de uso ≥ PROMOTE_MIN_HEAT accesos (hizo falta más de una vez).
     ///
     /// `put_core_with_source` deduplicates by content_hash, so repeated calls are safe.
     async fn promote_to_cold(&self) -> Result<usize> {
+        // El calor entra por el top acotado, no consultando fact a fact: la promoción es
+        // un barrido sobre todo el almacén y no puede pagar una consulta por fila.
+        let hot: std::collections::HashSet<String> = self
+            .store
+            .heat()
+            .hottest(FACTS_COLLECTION, HOT_CANDIDATES)
+            .await?
+            .into_iter()
+            .filter(|(_, score)| *score >= lfru_score(PROMOTE_MIN_HEAT, 0, 0))
+            .map(|(id, _)| id)
+            .collect();
+
         let all_facts = self.store.warm().all().await?;
         let mut promoted = 0usize;
         for f in all_facts {
-            if f.confidence < PROMOTE_CONFIDENCE || f.source_episodes.len() < PROMOTE_MIN_EPISODES {
+            if f.confidence < PROMOTE_CONFIDENCE {
+                continue;
+            }
+            let well_sourced = f.source_episodes.len() >= PROMOTE_MIN_EPISODES;
+            if !well_sourced && !hot.contains(&f.id) {
                 continue;
             }
             let content = format!("{} {} {}", f.subject, f.predicate, f.object);
@@ -115,6 +159,9 @@ pub struct ConsolidationReport {
     pub episodes_purged: u64,
     /// Warm facts promoted to Cold core memories in this cycle.
     pub cores_promoted: usize,
+    /// Enfriamiento del calor de uso aplicado en este ciclo.
+    #[serde(default)]
+    pub heat: HeatDecayReport,
 }
 
 pub struct HeuristicSynthesizer;

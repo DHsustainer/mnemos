@@ -8,7 +8,9 @@ use crate::config::MnemosConfig;
 use crate::embeddings::Embedder;
 use crate::error::Result;
 use crate::hot::HotStore;
+use crate::recall::{Recall, RecallOptions};
 use crate::sessions::SessionStore;
+use crate::tier::HeatStore;
 use crate::types::{CoreMemory, Fact};
 use crate::vec::{SearchHit, VecStore};
 use crate::warm::WarmStore;
@@ -24,8 +26,12 @@ const MIGRATION_SQL_2: &str = include_str!("../migrations/002_brain.sql");
 // raw SQL, so the file is kept only as documentation of the intended schema changes.
 #[allow(dead_code)]
 const MIGRATION_SQL_3: &str = include_str!("../migrations/003_provenance.sql");
-const FACTS_COLLECTION: &str = "facts";
-const CORE_COLLECTION: &str = "core";
+const MIGRATION_SQL_4: &str = include_str!("../migrations/004_heat.sql");
+
+/// Nombre de la colección de vectores (y de calor) de los Warm facts.
+pub const FACTS_COLLECTION: &str = "facts";
+/// Nombre de la colección de vectores (y de calor) de las Cold core memories.
+pub const CORE_COLLECTION: &str = "core";
 
 /// Add provenance columns if absent, dedup existing rows, then create UNIQUE indexes.
 /// Compatible with any SQLite version (no IF NOT EXISTS on ALTER TABLE).
@@ -128,6 +134,7 @@ pub struct Mnemos {
     embedder: Option<Arc<dyn Embedder>>,
     vectors: VecStore,
     brain: BrainStore,
+    heat: HeatStore,
     cipher: Option<Cipher>,
 }
 
@@ -187,6 +194,8 @@ impl Mnemos {
         sqlx::raw_sql(MIGRATION_SQL_2).execute(&pool).await?;
         // Migration 3: column additions + unique indexes (handled idempotently in Rust).
         apply_provenance_migration(&pool).await?;
+        // Migration 4: per-memory usage heat (CREATE TABLE IF NOT EXISTS — idempotent).
+        sqlx::raw_sql(MIGRATION_SQL_4).execute(&pool).await?;
 
         // Build cipher: MNEMOS_KEY env var takes precedence over config field.
         let cipher_key = std::env::var("MNEMOS_KEY")
@@ -203,6 +212,7 @@ impl Mnemos {
         let cold = ColdStore::new(pool.clone(), cipher.clone());
         let sessions = SessionStore::new(pool.clone());
         let brain = BrainStore::new(pool.clone(), cipher.clone());
+        let heat = HeatStore::new(pool.clone());
 
         // Brute-force vector store sharing the same SQLite pool. Always available;
         // semantic search activates whenever an embedder is configured.
@@ -218,6 +228,7 @@ impl Mnemos {
             embedder,
             vectors,
             brain,
+            heat,
             cipher,
         })
     }
@@ -251,6 +262,10 @@ impl Mnemos {
     }
     pub fn brain(&self) -> &BrainStore {
         &self.brain
+    }
+    /// Calor de uso por memoria (LFRU). Ver `crate::tier`.
+    pub fn heat(&self) -> &HeatStore {
+        &self.heat
     }
 
     /// Apply exponential confidence decay to all warm facts using the config thresholds.
@@ -425,6 +440,7 @@ impl Mnemos {
     pub async fn forget_fact(&self, id: &str) -> Result<()> {
         self.warm.delete(id).await?;
         let _ = self.vectors.delete(FACTS_COLLECTION, id).await;
+        let _ = self.heat.forget(FACTS_COLLECTION, id).await;
         Ok(())
     }
 
@@ -432,6 +448,7 @@ impl Mnemos {
     pub async fn forget_core(&self, id: &str) -> Result<()> {
         self.cold.delete_core(id).await?;
         let _ = self.vectors.delete(CORE_COLLECTION, id).await;
+        let _ = self.heat.forget(CORE_COLLECTION, id).await;
         Ok(())
     }
 
@@ -638,6 +655,54 @@ impl Mnemos {
             .map(|f| (f.id, format!("{} {} {}", f.subject, f.predicate, f.object)))
             .collect();
         Ok(rrf_fuse(semantic, kw_hits, k))
+    }
+
+    /// Recall sobre Warm facts: búsqueda híbrida + registro de uso + telemetría.
+    ///
+    /// A diferencia de `hybrid_search_facts`, que es pura, esto es lo que hace un agente
+    /// al recuperar para inyectar en contexto: lo devuelto suma calor y el resultado
+    /// viene con [`RecallStats`]. Ver [`crate::recall`].
+    pub async fn recall_facts(&self, query: &str, opts: &RecallOptions) -> Result<Recall> {
+        self.recall(FACTS_COLLECTION, query, opts).await
+    }
+
+    /// Recall sobre Cold core memories. Mismo contrato que [`Self::recall_facts`].
+    pub async fn recall_core(&self, query: &str, opts: &RecallOptions) -> Result<Recall> {
+        self.recall(CORE_COLLECTION, query, opts).await
+    }
+
+    async fn recall(&self, collection: &str, query: &str, opts: &RecallOptions) -> Result<Recall> {
+        // Se pide la ventana entera, no solo k: el relleno max-rank necesita ver hasta el
+        // puesto M para saber qué puede sustituir a qué.
+        let depth = opts.m.max(opts.k);
+        let ranked = if collection == CORE_COLLECTION {
+            self.hybrid_search_core(query, depth).await?
+        } else {
+            self.hybrid_search_facts(query, depth).await?
+        };
+
+        let ids: Vec<String> = ranked.iter().map(|h| h.id.clone()).collect();
+        let hot: std::collections::HashSet<String> = self
+            .heat
+            .get_many(collection, &ids)
+            .await?
+            .into_iter()
+            .filter(|(_, h)| h.heat > 0)
+            .map(|(id, _)| id)
+            .collect();
+
+        let hits = crate::recall::max_rank_fill(&ranked, opts, &hot);
+        let stats = crate::recall::stats(&ranked, &hits, &hot);
+
+        if opts.touch && !hits.is_empty() {
+            let touched: Vec<String> = hits.iter().map(|h| h.id.clone()).collect();
+            // Un fallo al anotar el uso no puede tumbar un recall: la telemetría es
+            // mejorable, la respuesta al agente no.
+            if let Err(e) = self.heat.touch(collection, &touched).await {
+                tracing::warn!("recall: no se pudo registrar el calor: {e}");
+            }
+        }
+        Ok(Recall { hits, stats })
     }
 
     /// Búsqueda híbrida sobre Cold core memories (semántica + keyword vía RRF).

@@ -15,8 +15,10 @@ pub mod embed_ipc;
 pub mod embeddings;
 pub mod error;
 pub mod hot;
+pub mod recall;
 pub mod sessions;
 pub mod store;
+pub mod tier;
 pub mod types;
 pub mod warm;
 
@@ -29,7 +31,12 @@ pub use cipher::Cipher;
 pub use config::MnemosConfig;
 pub use embeddings::{Embedder, HashEmbedder};
 pub use error::{Error, Result};
+pub use recall::{Recall, RecallOptions, RecallStats};
 pub use sessions::SessionStore;
-pub use store::{ImportReport, Mnemos, MnemosExport, MnemosStats, ReindexReport, SemHit};
+pub use store::{
+    ImportReport, Mnemos, MnemosExport, MnemosStats, ReindexReport, SemHit, CORE_COLLECTION,
+    FACTS_COLLECTION,
+};
+pub use tier::{Heat, HeatDecayReport, HeatStore};
 pub use types::{CoreMemory, Episode, Fact, Identity, Role, Session, SkillActivation, UserProfile};
 pub use warm::DecayReport;
