@@ -334,6 +334,77 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
       `~/.local/bin/mnemos-desktop` + `mnemos.desktop` + iconos hicolor —
       la app aparece en el menú de aplicaciones y arranca con la UI embebida.
 
+## Fase 5.5 — Cosecha de colibrì (2026-07-27)
+
+> Análisis de [JustVugg/colibri](https://github.com/JustVugg/colibri) (motor de inferencia
+> MoE en C puro, Apache-2.0 igual que Mnemos). No hay solape funcional —ellos hacen
+> inferencia, nosotros memoria— pero su problema *sí* es el nuestro con otro nombre: más
+> candidatos que sitio en la memoria rápida, y hay que decidir cuáles merecen estar cerca.
+> Lo traído son algoritmos de jerarquía, no código de IA.
+
+- [x] **Norma L2 precalculada en `vec.rs`.** El coseno recalculaba `‖v‖` de **cada** fila
+      en **cada** búsqueda, aunque solo depende del vector guardado. Ahora viaja con el
+      BLOB (columna `norm`, misma idea que la escala por fila de los pesos cuantizados) y
+      el camino caliente queda en el producto escalar. Migración in-place con centinela
+      `-1` —`0` es la norma legítima del vector nulo— más backfill idempotente e índice
+      parcial para que el chequeo de arranque no escanee la tabla. Fijado que las filas
+      heredadas puntúan **exactamente igual**: la optimización no cambia resultados.
+
+- [x] **Calor de uso LFRU (`tier.rs`, portado de `c/tier.h`).** Mnemos olvidaba por tiempo
+      pero no contaba accesos: un fact consultado 40 veces envejecía igual que uno que
+      nadie miró. Ahora `score = (heat << 8) | recency`, donde una unidad de frecuencia
+      vale 256 y un acceso recentísimo como mucho 255 — **lo reciente nunca desplaza a lo
+      genuinamente caliente**, que es lo que impide que una búsqueda exploratoria de una
+      pasada envenene el ranking. Reloj en *recalls, no segundos*: nada se enfría por un
+      fin de semana con el equipo apagado. Tabla aparte (`memory_heat`), fuera del export.
+      - **Promoción por evidencia medida:** un fact de un solo episodio ya puede llegar a
+        Cold si el recall lo devuelve ≥3 veces. «Se dijo dos veces» y «hizo falta tres
+        veces» son dos evidencias distintas, y la segunda es mejor.
+      - 🐛 **Orden encontrado por el camino:** con el enfriamiento abriendo el ciclo, la
+        promoción juzgaba el calor ya partido por la mitad y el umbral valía en realidad
+        el doble de lo que declaraba. El decay cierra el ciclo. Fijado en
+        `cooling_runs_after_promotion_not_before`.
+
+- [x] **Recall cache-aware + telemetría (`recall.rs`, de `CACHE_ROUTE`).** `recall_*`
+      = búsqueda híbrida + registro de uso + métricas; `hybrid_search_*` sigue siendo pura.
+      Relleno max-rank opcional: top-J intocable, huecos preferentemente para lo residente
+      dentro de la ventana top-M. Con métricas `agree` / `swap_pct` / `kl`.
+      - **Veredicto medido: no sale a cuenta, y por eso viene apagado.** Con un working set
+        heredado de sesiones anteriores: recall 89% → 75%, agree 70%, swap 30%, kl 2.83.
+        La estabilidad de contexto cuesta 14 puntos de recall en este corpus.
+      - 🐛 **La primera medición era vacía:** calentando con las mismas consultas que se
+        miden, lo caliente *es* el top-k, salen 0 sustituciones y 100% de acuerdo — números
+        que parecen decir «es gratis» cuando dicen «no había nada que sustituir». Documentado
+        en `warm_up` para que no vuelva.
+      - Pendiente antes de plantearse encenderlo: repetir con el embedder ONNX y un corpus
+        mayor que el pool.
+
+- [x] **Vista Córtex en el desktop** (de la página Brain de colibrì). Todas las memorias
+      Warm+Cold a la vez: color = capa, brillo = calor LFRU, destello blanco = lo que el
+      último recall acaba de inyectar. El tiering deja de ser una nota de diseño y se ve.
+      Buscar en la GUI ahora **es** un recall: registra uso y hace destellar el córtex.
+      Brillo con raíz cuadrada porque el calor es de cola larga y en lineal una sola
+      memoria muy usada aplasta al resto.
+
+- [x] **LLM local de primera clase** (`llm-router`: `providers/local.rs` + `local_engine.rs`).
+      Cierra el último agujero del local-first: el consolidador ya no necesita la nube.
+      Descubre motores OpenAI-compatibles en los puertos habituales (llama.cpp, colibrì,
+      vLLM, Ollama, LM Studio), registra el proveedor `local` solo, y pregunta al motor qué
+      modelo tiene cargado en vez de adivinar. Opcionalmente **arranca** el motor y lo
+      supervisa — con la regla dura de **no matar lo que no arrancó**. Sin motor, la
+      consolidación cae al sintetizador heurístico: Mnemos deja de destilar con LLM pero no
+      deja de recordar. Verificado end-to-end contra Ollama real (`ask` + `consolidate`
+      con `hermes3:8b`, cero red saliente).
+      - No se compila la inferencia dentro del binario, y es deliberado: enlazar un runtime
+        metería CUDA/Metal y toolchains de C++ en un proyecto cuya promesa es «un binario y
+        un SQLite que corre hasta en una Raspberry Pi».
+
+- [ ] **Pendientes de la cosecha** (analizados, no implementados): cuantización int8 de
+      embeddings (`quant.h`) para 4× menos disco/IO — importa para el objetivo Pi;
+      `schema_gbnf.h` (JSON Schema → GBNF) para forzar la salida estructurada del
+      sintetizador con modelos locales; formato `--json` versionado en `doctor` (de
+      `doctor.py`); docs de CLI generados desde clap (de `MAINTAINING-DOCS.md`).
+
 ## Fase 6+ — Mejoras (calidad · fidelidad · adopción universal)
 
 > Backlog priorizado de lo que hace a Mnemos *fiel, robusto, único y adoptable por

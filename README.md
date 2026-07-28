@@ -154,6 +154,53 @@ mnemos key generate
 export MNEMOS_ENCRYPTION_KEY="<clave generada>"
 ```
 
+### Todo en local — sin ninguna API externa
+
+Mnemos ya guardaba tus datos en local (SQLite en tu disco, embeddings ONNX en tu CPU,
+cifrado con tu clave). Lo único que seguía saliendo a la nube era el LLM que **destila**
+episodios en hechos durante la consolidación. Con `local_llm` deja de hacerlo:
+
+```yaml
+local_llm:
+  enabled: true
+```
+
+Con eso Mnemos busca un motor OpenAI-compatible ya corriendo en tu máquina y se engancha
+al que responda:
+
+| Motor | Puerto que se prueba |
+|---|---|
+| llama.cpp (`llama-server`) | 8080 |
+| colibrì (`coli serve`) | 8000 |
+| vLLM | 8001 |
+| Ollama | 11434 |
+| LM Studio | 1234 |
+
+No hace falta declarar nada más: el proveedor `local` se registra solo con la URL
+encontrada, y el consolidador pregunta al motor **qué modelo tiene cargado** en vez de
+adivinar un nombre. Verifícalo con `mnemos doctor`:
+
+```
+llm local:     http://127.0.0.1:11434/v1 (ollama) ✓
+```
+
+Si prefieres que sea Mnemos quien levante el motor, dale el binario:
+
+```yaml
+local_llm:
+  enabled: true
+  command: "llama-server"
+  args: ["-m", "/modelos/qwen3-8b.gguf", "--port", "8080"]
+  base_url: "http://127.0.0.1:8080/v1"
+```
+
+**Mnemos nunca mata un motor que no arrancó él.** Si ya estaba corriendo se engancha y lo
+deja en paz al salir; solo se lleva consigo el proceso que lanzó.
+
+Y si no hay motor, no pasa nada: la consolidación cae al sintetizador heurístico, que no
+llama a nadie. Mnemos deja de destilar con un LLM, pero **no deja de recordar** — leer,
+buscar y escribir memorias nunca ha necesitado un modelo.
+
 ---
 
 ## Integración con agentes
