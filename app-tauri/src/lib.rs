@@ -354,20 +354,85 @@ async fn search_memory(
     limit: i64,
 ) -> Result<serde_json::Value, String> {
     let app = require(&*state.app.lock().await)?;
-    // Ranking híbrido RRF (semántica + keyword), igual que MCP y /v1/search.
-    // Sin embedder degrada a keyword-solo.
+    // Recall, no búsqueda a secas: el ranking es el mismo híbrido RRF (semántica +
+    // keyword, degradado a keyword-solo sin embedder), pero además **registra el uso**.
+    // Buscar en la GUI es usar la memoria, y es la señal con la que el motor aprende qué
+    // recuerdos importan. `cache_route` queda apagado: ver crates/mnemos/src/recall.rs.
     let k = limit.max(1) as usize;
+    let opts = mnemos::RecallOptions {
+        k,
+        touch: true,
+        ..Default::default()
+    };
     let facts = app
         .store
-        .hybrid_search_facts(&query, k)
+        .recall_facts(&query, &opts)
         .await
         .map_err(|e| e.to_string())?;
     let cores = app
         .store
-        .hybrid_search_core(&query, k)
+        .recall_core(&query, &opts)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "facts": facts, "core": cores }))
+    Ok(serde_json::json!({
+        "facts": facts.hits,
+        "core": cores.hits,
+        "stats": { "facts": facts.stats, "core": cores.stats },
+    }))
+}
+
+/// Todas las memorias con calor y capa, para la vista de córtex.
+///
+/// Warm y Cold solamente: son las capas que tienen identidad estable y calor medido.
+/// Los episodios Hot caducan y sus ids rotan, así que pintarlos sería decoración, no
+/// información.
+#[tauri::command]
+async fn memory_cortex(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let heat_facts = app
+        .store
+        .heat()
+        .all(mnemos::FACTS_COLLECTION)
+        .await
+        .map_err(|e| e.to_string())?;
+    let heat_core = app
+        .store
+        .heat()
+        .all(mnemos::CORE_COLLECTION)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let facts = app.store.warm().all().await.map_err(|e| e.to_string())?;
+    let cores = app
+        .store
+        .cold()
+        .list_core(None)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let mut cells: Vec<serde_json::Value> = Vec::with_capacity(facts.len() + cores.len());
+    for f in &facts {
+        cells.push(serde_json::json!({
+            "id": f.id,
+            "layer": "warm",
+            "label": format!("{} {} {}", f.subject, f.predicate, f.object),
+            "heat": heat_facts.get(&f.id).map(|h| h.heat).unwrap_or(0),
+        }));
+    }
+    for c in &cores {
+        cells.push(serde_json::json!({
+            "id": c.id,
+            "layer": "cold",
+            "label": format!("[{}] {}", c.category, c.content),
+            "heat": heat_core.get(&c.id).map(|h| h.heat).unwrap_or(0),
+        }));
+    }
+    let max_heat = cells
+        .iter()
+        .filter_map(|c| c["heat"].as_u64())
+        .max()
+        .unwrap_or(0);
+    Ok(serde_json::json!({ "cells": cells, "max_heat": max_heat }))
 }
 
 #[tauri::command]
@@ -545,6 +610,7 @@ pub fn run() {
             list_core,
             remember,
             search_memory,
+            memory_cortex,
             forget_fact,
             forget_core,
             memory_stats,

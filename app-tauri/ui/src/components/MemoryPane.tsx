@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import Cortex from "./Cortex";
 
-type Layer = "hot" | "warm" | "cold" | "search";
+type Layer = "hot" | "warm" | "cold" | "search" | "cortex";
 const PAGE_SIZE = 25;
 
 type Page = { items: any[]; total: number; offset: number; limit: number };
@@ -167,6 +168,10 @@ export default function MemoryPane({ session }: { session: string }) {
   });
   const [error, setError] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  // Ids que devolvió el último recall: el córtex los hace destellar. Se guarda el array
+  // aunque se repitan los mismos ids, para que dos búsquedas iguales seguidas destellen
+  // dos veces (una identidad nueva de array es lo que dispara el efecto).
+  const [recalled, setRecalled] = useState<string[]>([]);
 
   async function loadStats() {
     try {
@@ -207,6 +212,7 @@ export default function MemoryPane({ session }: { session: string }) {
         ].sort((a, b) => b.hit.score - a.hit.score);
         setHits(merged);
         setSearched(true);
+        setRecalled(merged.map((m) => m.hit.id));
       }
       loadStats();
     } catch (e) {
@@ -216,7 +222,7 @@ export default function MemoryPane({ session }: { session: string }) {
 
   useEffect(() => {
     setOffset(0);
-    if (layer !== "search") refresh(0);
+    if (layer !== "search" && layer !== "cortex") refresh(0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layer, session]);
 
@@ -302,7 +308,7 @@ export default function MemoryPane({ session }: { session: string }) {
       )}
 
       <div className="border-b border-border p-3 flex gap-2 items-center flex-wrap">
-        {(["hot", "warm", "cold", "search"] as Layer[]).map((l) => (
+        {(["hot", "warm", "cold", "search", "cortex"] as Layer[]).map((l) => (
           <button
             key={l}
             onClick={() => setLayer(l)}
@@ -333,7 +339,7 @@ export default function MemoryPane({ session }: { session: string }) {
             </button>
           </>
         )}
-        {layer !== "search" && page.total > PAGE_SIZE && (
+        {layer !== "search" && layer !== "cortex" && page.total > PAGE_SIZE && (
           <div className="ml-auto flex items-center gap-2 text-xs text-text-muted">
             <button
               onClick={() => changePage(-1)}
@@ -403,7 +409,17 @@ export default function MemoryPane({ session }: { session: string }) {
         </div>
       )}
 
-      <div className="flex-1 overflow-auto p-4 space-y-2">
+      {layer === "cortex" && (
+        <div className="flex-1 overflow-auto">
+          <Cortex flashIds={recalled} />
+        </div>
+      )}
+
+      <div
+        className={`flex-1 overflow-auto p-4 space-y-2 ${
+          layer === "cortex" ? "hidden" : ""
+        }`}
+      >
         {error && <div className="text-danger text-sm">{error}</div>}
         {statusNote && !error && (
           <div className="text-xs text-text-muted border border-border rounded px-2 py-1 bg-surface">

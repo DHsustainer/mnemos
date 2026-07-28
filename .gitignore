@@ -12,3 +12,6 @@ cloudflare/.wrangler/
 # Modelos descargados por fastembed (regenerables)
 **/.fastembed_cache/
 .fastembed_cache/
+
+# tsc -b deja este cache de compilación incremental; no es fuente.
+app-tauri/ui/tsconfig.tsbuildinfo
