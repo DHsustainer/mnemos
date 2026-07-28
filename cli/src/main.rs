@@ -996,10 +996,29 @@ mnemos:
 #     ollama:
 #       base_url: "http://localhost:11434"    # Local, no API key, zero cost
 
+# ── Todo en local: cero API externas ─────────────────────────────────────────
+# Con esto activado Mnemos no necesita ninguna nube para destilar memorias.
+# Se engancha a cualquier motor OpenAI-compatible que ya esté corriendo
+# (llama-server, ollama, LM Studio, vLLM, `coli serve`) probando los puertos
+# habituales; el proveedor `local` se registra solo con la URL que encuentre.
+#
+# Sin motor no pasa nada: la consolidación cae al sintetizador heurístico, que
+# no llama a nadie. Mnemos nunca deja de recordar por no tener LLM.
+# local_llm:
+#   enabled: true
+#   # command: "llama-server"       # Opcional: que Mnemos lo ARRANQUE si no hay ninguno.
+#   # args: ["-m", "/modelos/qwen3-8b.gguf", "--port", "8080"]
+#   # base_url: "http://127.0.0.1:8080/v1"   # Fija el endpoint y evita el descubrimiento
+#   # startup_timeout_secs: 120     # Cuánto esperar a que cargue el modelo
+#
+# Regla de oro: si el motor ya estaba corriendo, Mnemos se engancha y NO lo mata
+# al salir. Solo para el que arrancó él.
+
 # Run background consolidation on a LOCAL model so it never touches your paid
-# subscription. Form: provider/model. Needs the `ollama` provider above + the
-# model pulled (`ollama pull llama3.1`). Omit to use the router `default` model.
-# consolidation_model: "ollama/llama3.1"
+# subscription. Form: provider/model. Con `local_llm.enabled` no hace falta:
+# Mnemos usa el modelo que el motor tenga cargado. Ponlo solo para elegir uno
+# concreto (`local/qwen3:8b`, `ollama/llama3.1`).
+# consolidation_model: "local/qwen3:8b"
 
 # HTTP REST API
 # http_api_key: ""                  # Require X-Api-Key on /v1/* (or set MNEMOS_HTTP_KEY env)
@@ -1058,6 +1077,24 @@ async fn doctor(config: &AppConfig) -> Result<()> {
     }
     if !any_ready {
         println!("warning: no provider has an API key resolved");
+    }
+
+    // Motor LLM local. Se sondea sin arrancar nada: `doctor` diagnostica, no cambia el
+    // estado de la máquina — lanzar un proceso de inferencia por mirar sería una sorpresa.
+    let local_url = llm_router::LocalProvider::detect(config.local_llm.base_url.as_deref()).await;
+    match (&local_url, config.local_llm.enabled) {
+        (Some((name, url)), true) => println!("llm local:     {url} ({name}) ✓"),
+        (Some((name, url)), false) => {
+            println!("llm local:     {url} ({name}) detectado, pero `local_llm.enabled: false`")
+        }
+        (None, true) => println!(
+            "llm local:     ninguno escuchando{}",
+            match &config.local_llm.command {
+                Some(c) => format!(" — el daemon lanzará `{c}`"),
+                None => " y sin `local_llm.command` — la consolidación será heurística".into(),
+            }
+        ),
+        (None, false) => println!("llm local:     desactivado"),
     }
 
     // Encryption status

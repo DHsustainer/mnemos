@@ -22,6 +22,7 @@ mnemos-core.workspace = true
 mnemos.workspace = true
 skills.workspace = true
 agent-core.workspace = true
+llm-router.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 

@@ -97,9 +97,13 @@ pub struct AppConfig {
     pub webhooks: Vec<WebhookConfig>,
     /// Model id (`provider/model`) for the background consolidator's LLM synthesizer.
     /// Point it at a local model (e.g. `ollama/llama3.1`) to keep consolidation off
-    /// any paid API. `None` → fall back to the router `default` model.
+    /// any paid API. `None` → local engine if there is one, else the router `default`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consolidation_model: Option<String>,
+    /// Motor de inferencia en esta misma máquina. Con esto activado Mnemos no necesita
+    /// ninguna API externa para destilar memorias: ver `llm_router::local_engine`.
+    #[serde(default)]
+    pub local_llm: llm_router::LocalEngineConfig,
 }
 
 impl Default for AppConfig {
@@ -118,6 +122,7 @@ impl Default for AppConfig {
             http_rate_limit_rpm: None,
             webhooks: Vec::new(),
             consolidation_model: None,
+            local_llm: llm_router::LocalEngineConfig::default(),
         }
     }
 }

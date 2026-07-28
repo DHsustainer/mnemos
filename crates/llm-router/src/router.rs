@@ -23,6 +23,7 @@ impl Router {
                     Arc::new(providers::google::GoogleProvider::new(cfg.clone())?)
                 }
                 "ollama" => Arc::new(providers::ollama::OllamaProvider::new(cfg.clone())?),
+                "local" => Arc::new(providers::local::LocalProvider::new(cfg.clone())?),
                 "openai-compat" | "openai_compatible" => Arc::new(
                     providers::openai_compat::OpenAiCompatProvider::new(cfg.clone())?,
                 ),

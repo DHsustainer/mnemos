@@ -2,7 +2,7 @@ use crate::background::{self, SynthesizerKind};
 use crate::config::{AppConfig, EmbedderConfig, ToolPolicyConfig};
 use crate::error::Result;
 use agent_core::{Agent, AgentConfig, AgentTurn, AllowAllPolicy, AllowListPolicy, ToolPolicy};
-use llm_router::Router;
+use llm_router::{LlmProvider, LocalEngine, LocalProvider, ProviderConfig, Router};
 use mcp_client::McpManager;
 use mnemos::{Embedder, Mnemos};
 use second_brain::{Indexer, IndexerConfig};
@@ -16,6 +16,13 @@ pub struct App {
     pub router: Arc<Router>,
     pub agent: Arc<Agent>,
     pub indexer: Option<Arc<Indexer>>,
+    /// Motor de inferencia local, si hay. Vive aquí para que su vida sea la de la app:
+    /// el `Command` se lanza con `kill_on_drop`, así que soltar la App para el motor que
+    /// arrancamos —y nunca el que ya estaba (ver `llm_router::local_engine`).
+    pub local_engine: Option<Arc<LocalEngine>>,
+    /// Modelo que usará el consolidador, ya resuelto: lo configurado, o el modelo que
+    /// resultó estar cargado en el motor local.
+    consolidation_model: Option<String>,
 }
 
 impl App {
@@ -38,7 +45,38 @@ impl App {
         embedder: Option<Arc<dyn Embedder>>,
     ) -> Result<Self> {
         let store = Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
-        let router = Arc::new(Router::from_config(config.llm.clone())?);
+
+        // Motor local: engancharse a uno vivo o arrancarlo. Un fallo aquí **no** tumba el
+        // arranque — Mnemos es un motor de memoria y funciona sin LLM: la consolidación
+        // cae al sintetizador heurístico. Bloquear el acceso a los recuerdos porque no
+        // arrancó un modelo sería cambiar un servicio degradado por ninguno.
+        let local_engine = match LocalEngine::ensure(&config.local_llm).await {
+            Ok(e) => e.map(Arc::new),
+            Err(e) => {
+                tracing::error!("llm local no disponible: {e}");
+                None
+            }
+        };
+
+        // Con motor local, el proveedor `local` se registra solo apuntando al endpoint que
+        // resultó: activar `local_llm` basta, sin duplicar la URL en `llm.providers`. Si el
+        // usuario ya declaró un `local` a mano, manda el suyo.
+        let mut llm_cfg = config.llm.clone();
+        if let Some(engine) = &local_engine {
+            llm_cfg
+                .providers
+                .entry("local".to_string())
+                .or_insert_with(|| ProviderConfig {
+                    api_key: None,
+                    api_key_env: None,
+                    base_url: Some(engine.base_url().to_string()),
+                    extra: Default::default(),
+                });
+        }
+        let router = Arc::new(Router::from_config(llm_cfg)?);
+
+        let consolidation_model =
+            resolve_consolidation_model(&config, local_engine.as_deref()).await;
         let mcp = McpManager::new();
         for (name, srv_cfg) in &config.mcp_servers {
             if let Err(e) = mcp.add(name, srv_cfg.clone()).await {
@@ -70,19 +108,26 @@ impl App {
             router,
             agent,
             indexer,
+            local_engine,
+            consolidation_model,
         })
+    }
+
+    /// Modelo con el que consolida (`provider/model`), ya resuelto. `None` = sin LLM.
+    pub fn consolidation_model(&self) -> Option<&str> {
+        self.consolidation_model.as_deref()
     }
 
     pub async fn chat(&self, session_id: &str, message: &str) -> Result<AgentTurn> {
         Ok(self.agent.chat(session_id, message).await?)
     }
 
-    /// Choose the consolidation synthesizer. Uses the LLM synthesizer when a
-    /// `consolidation_model` is configured (e.g. `ollama/llama3.1`, keeping
-    /// consolidation off any paid API) or when the router has a default model;
-    /// otherwise falls back to the heuristic synthesizer (no LLM calls).
+    /// Choose the consolidation synthesizer. Uses the LLM synthesizer when there is a
+    /// resolved consolidation model —lo configurado, o el modelo que el motor local tenga
+    /// cargado— or when the router has a default model; otherwise falls back to the
+    /// heuristic synthesizer (no LLM calls, no network, no API key).
     fn synthesizer_kind(&self) -> SynthesizerKind {
-        let model = self.config.consolidation_model.clone();
+        let model = self.consolidation_model.clone();
         if model.is_some() || self.router.config().default.is_some() {
             SynthesizerKind::Llm {
                 router: self.router.clone(),
@@ -277,6 +322,49 @@ pub async fn build_embedder_local(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedd
                 );
                 None
             }
+        }
+    }
+}
+
+/// Con qué modelo consolidar.
+///
+/// Lo configurado manda siempre. Si no hay nada configurado pero sí motor local, se le
+/// pregunta **qué tiene cargado** en vez de adivinar un nombre: con un motor local no se
+/// elige de un catálogo, se usa lo que hay, y un id inventado lo rechazan servidores como
+/// Ollama. Si no contesta o no declara modelos, se devuelve `None` y la consolidación
+/// sigue con el sintetizador heurístico.
+async fn resolve_consolidation_model(
+    config: &AppConfig,
+    engine: Option<&LocalEngine>,
+) -> Option<String> {
+    if let Some(m) = &config.consolidation_model {
+        return Some(m.clone());
+    }
+    let engine = engine?;
+    let provider = LocalProvider::new(ProviderConfig {
+        api_key: None,
+        api_key_env: None,
+        base_url: Some(engine.base_url().to_string()),
+        extra: Default::default(),
+    })
+    .ok()?;
+    match provider.list_models().await {
+        Ok(models) => match models.into_iter().next() {
+            Some(id) => {
+                tracing::info!("consolidación con el modelo local `{id}`");
+                Some(format!("local/{id}"))
+            }
+            None => {
+                tracing::warn!(
+                    "el motor local no declara ningún modelo en /models; \
+                     fija `consolidation_model: local/<modelo>` para usarlo"
+                );
+                None
+            }
+        },
+        Err(e) => {
+            tracing::warn!("no se pudo leer /models del motor local: {e}");
+            None
         }
     }
 }

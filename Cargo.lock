@@ -4563,6 +4563,7 @@ dependencies = [
  "crossterm",
  "dirs 5.0.1",
  "futures",
+ "llm-router",
  "mnemos",
  "mnemos-core",
  "ratatui",
