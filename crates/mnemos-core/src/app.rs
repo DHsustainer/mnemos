@@ -113,6 +113,12 @@ impl App {
         })
     }
 
+    /// Qué NO está haciendo Mnemos ahora mismo. Ver `crate::health`.
+    pub async fn degradations(&self) -> Vec<crate::health::Degradation> {
+        let inputs = crate::health::HealthInputs::from_app(self);
+        crate::health::collect(&self.store, &inputs).await
+    }
+
     /// Modelo con el que consolida (`provider/model`), ya resuelto. `None` = sin LLM.
     pub fn consolidation_model(&self) -> Option<&str> {
         self.consolidation_model.as_deref()

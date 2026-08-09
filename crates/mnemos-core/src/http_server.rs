@@ -58,6 +58,9 @@ pub struct Inner {
     store: mnemos::Mnemos,
     api_key: Option<String>,
     rate_limiter: Option<Arc<RateLimiter>>,
+    /// Foto de la configuración con la que arrancó el proceso, para que `/health` pueda
+    /// informar de las degradaciones activas sin arrastrar la `App` entera hasta aquí.
+    health: crate::health::HealthInputs,
 }
 
 // ── rate limiter ─────────────────────────────────────────────────────────────
@@ -158,6 +161,7 @@ fn check_auth(state: &S, headers: &HeaderMap) -> Result<(), ApiErr> {
 /// - `rate_limit_rpm`: max requests per minute per key on `/v1/*`; `None` = unlimited
 pub async fn serve(
     store: mnemos::Mnemos,
+    health: crate::health::HealthInputs,
     host: &str,
     port: u16,
     api_key: Option<String>,
@@ -168,6 +172,7 @@ pub async fn serve(
         store,
         api_key,
         rate_limiter,
+        health,
     }));
 
     let app = build_router(state);
@@ -267,16 +272,26 @@ pub fn build_state(
         store,
         api_key,
         rate_limiter,
+        health: crate::health::HealthInputs::default(),
     }))
 }
 
 // ── /health ──────────────────────────────────────────────────────────────────
 
+/// Salud del servicio, incluyendo **qué no está haciendo**.
+///
+/// `status` sigue siendo `ok` mientras el servicio responda: las degradaciones no son
+/// caídas, y un monitor no debería avisar a nadie de madrugada porque falte un embedder.
+/// Pero salen en el cuerpo, y con eso un panel puede distinguir "vivo" de "vivo y entero"
+/// — que es justo lo que antes no se podía saber desde fuera.
 async fn health(State(s): State<S>) -> Json<Value> {
+    let degradations = crate::health::collect(&s.0.store, &s.0.health).await;
     Json(json!({
         "status": "ok",
         "encrypted": s.0.store.is_encrypted(),
         "version": env!("CARGO_PKG_VERSION"),
+        "summary": crate::health::summary(&degradations),
+        "degradations": degradations,
     }))
 }
 
