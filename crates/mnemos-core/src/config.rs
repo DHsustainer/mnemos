@@ -135,14 +135,48 @@ impl AppConfig {
             .join("config.yaml")
     }
 
+    /// Carga la configuración.
+    ///
+    /// Sin ruta explícita, que no exista el fichero por defecto es normal: se usan los
+    /// valores por defecto y Mnemos funciona recién instalado. **Con** ruta explícita es
+    /// lo contrario: pedir un fichero concreto que no está es un error, no una invitación
+    /// a usar otra cosa.
+    ///
+    /// La distinción no es teórica. Un `--config` mal escrito hacía que Mnemos abriera la
+    /// base de datos **real** con los ajustes por defecto —sin cifrado, sin embedder— sin
+    /// una sola advertencia, y `doctor` remataba informando de la ruta que no había leído.
     pub fn load_or_default(path: Option<&std::path::Path>) -> super::Result<Self> {
-        let path = path.map(PathBuf::from).unwrap_or_else(Self::default_path);
-        if path.exists() {
-            let text = std::fs::read_to_string(&path)?;
-            Ok(serde_yaml::from_str(&text)?)
-        } else {
-            Ok(Self::default())
+        match path {
+            Some(explicit) => {
+                if !explicit.exists() {
+                    return Err(super::Error::Other(format!(
+                        "no existe el fichero de configuración: {} \
+                         (`mnemos init` crea uno; omite --config para usar {})",
+                        explicit.display(),
+                        Self::default_path().display()
+                    )));
+                }
+                let text = std::fs::read_to_string(explicit)?;
+                Ok(serde_yaml::from_str(&text)?)
+            }
+            None => {
+                let path = Self::default_path();
+                if path.exists() {
+                    let text = std::fs::read_to_string(&path)?;
+                    Ok(serde_yaml::from_str(&text)?)
+                } else {
+                    Ok(Self::default())
+                }
+            }
         }
+    }
+
+    /// Ruta que `load_or_default` usaría, y si existe. Para que los diagnósticos informen
+    /// del fichero que se leyó de verdad en vez del que se leería por defecto.
+    pub fn resolved_path(path: Option<&std::path::Path>) -> (PathBuf, bool) {
+        let p = path.map(PathBuf::from).unwrap_or_else(Self::default_path);
+        let exists = p.exists();
+        (p, exists)
     }
 
     pub fn save(&self, path: Option<&std::path::Path>) -> super::Result<PathBuf> {
@@ -153,5 +187,44 @@ impl AppConfig {
         let text = serde_yaml::to_string(self)?;
         std::fs::write(&path, text)?;
         Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    /// Una ruta explícita que no existe es un error. Antes se caía en silencio a los
+    /// valores por defecto y, con ellos, a la base de datos real sin cifrar.
+    #[test]
+    fn explicit_missing_config_is_an_error() {
+        let err = AppConfig::load_or_default(Some(std::path::Path::new("/no/existe.yaml")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("/no/existe.yaml"),
+            "debe nombrar la ruta: {err}"
+        );
+        assert!(err.contains("mnemos init"), "debe decir qué hacer: {err}");
+    }
+
+    /// Sin ruta explícita, que falte el fichero por defecto sigue siendo normal: es como
+    /// arranca una instalación recién hecha.
+    #[test]
+    fn missing_default_config_still_falls_back() {
+        let tmp = std::env::temp_dir().join("mnemos-test-no-home-xyz");
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(AppConfig::load_or_default(None).is_ok());
+    }
+
+    /// `resolved_path` informa de la ruta en uso, que es lo que debe imprimir `doctor`.
+    #[test]
+    fn resolved_path_reports_what_is_actually_used() {
+        let (p, exists) = AppConfig::resolved_path(Some(std::path::Path::new("/no/existe.yaml")));
+        assert_eq!(p, std::path::PathBuf::from("/no/existe.yaml"));
+        assert!(!exists);
+
+        let (p, _) = AppConfig::resolved_path(None);
+        assert_eq!(p, AppConfig::default_path());
     }
 }

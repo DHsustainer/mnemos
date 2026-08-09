@@ -651,7 +651,7 @@ async fn main() -> Result<()> {
                 mnemos_core::mcp_server::serve_stdio(store).await?;
             }
         },
-        Cmd::Doctor => doctor(&config).await?,
+        Cmd::Doctor => doctor(&config, cli.config.as_deref()).await?,
         Cmd::Backup { to } => backup(&config, to).await?,
         Cmd::Restore { from } => {
             let db_path = &config.mnemos.data_dir.join("mnemos.db");
@@ -739,7 +739,10 @@ async fn main() -> Result<()> {
                 eprintln!("mnemos serve: no API key set — all requests are unauthenticated");
             }
             let rpm = rate_limit.or(config.http_rate_limit_rpm);
-            mnemos_core::http_server::serve(app.store, &host, port, api_key, rpm).await?;
+            // La foto de salud se toma antes de ceder el store: el servidor necesita
+            // saber qué falta para poder contarlo en /health.
+            let health = mnemos_core::health::HealthInputs::from_app(&app);
+            mnemos_core::http_server::serve(app.store, health, &host, port, api_key, rpm).await?;
         }
         Cmd::Dashboard { session } => {
             let embedder = mnemos_core::build_embedder(&config.embedder).await;
@@ -1045,10 +1048,22 @@ mnemos:
     )
 }
 
-async fn doctor(config: &AppConfig) -> Result<()> {
+async fn doctor(config: &AppConfig, config_arg: Option<&std::path::Path>) -> Result<()> {
     use std::env;
     println!("# Mnemos doctor");
-    println!("config:        {}", AppConfig::default_path().display());
+    // La ruta que se leyó de verdad. Antes se imprimía siempre la por defecto, así que
+    // con `--config otro.yaml` el diagnóstico describía un fichero distinto del que
+    // estaba en uso — justo cuando más falta hace saberlo.
+    let (config_path, config_exists) = AppConfig::resolved_path(config_arg);
+    println!(
+        "config:        {}{}",
+        config_path.display(),
+        if config_exists {
+            ""
+        } else {
+            "  (no existe — valores por defecto)"
+        }
+    );
     println!("data dir:      {}", config.mnemos.data_dir.display());
     println!("sqlite path:   {}", config.mnemos.sqlite_path().display());
     println!("identity:      {}", config.identity);
@@ -1219,6 +1234,36 @@ async fn doctor(config: &AppConfig) -> Result<()> {
                 "not loaded (run: launchctl load ~/Library/LaunchAgents/ai.digammastudio.mnemos.plist)"
             }
         );
+    }
+
+    // ── Qué NO está haciendo Mnemos ──────────────────────────────────────────
+    // Lo último y en bloque a propósito: las líneas de arriba dicen qué hay; esto dice
+    // qué falta. Es lo que un usuario necesita leer cuando algo "no funciona" y todo
+    // parece correcto.
+    match App::boot(config.clone()).await {
+        Ok(app) => {
+            let degradations = app.degradations().await;
+            println!();
+            if degradations.is_empty() {
+                println!("degradaciones: ninguna — todo operativo");
+            } else {
+                println!(
+                    "degradaciones: {}",
+                    mnemos_core::health::summary(&degradations)
+                );
+                for d in &degradations {
+                    let mark = match d.severity {
+                        mnemos_core::Severity::Risk => "!!",
+                        mnemos_core::Severity::Degraded => " !",
+                        mnemos_core::Severity::Info => "  ",
+                    };
+                    println!("  {mark} {}", d.what);
+                    println!("       porque: {}", d.why);
+                    println!("       arreglo: {}", d.fix);
+                }
+            }
+        }
+        Err(e) => println!("\ndegradaciones: no se pudieron calcular ({e})"),
     }
 
     Ok(())
