@@ -405,6 +405,56 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
       sintetizador con modelos locales; formato `--json` versionado en `doctor` (de
       `doctor.py`); docs de CLI generados desde clap (de `MAINTAINING-DOCS.md`).
 
+## Fase 5.6 — Contra la degradación silenciosa (2026-07-28)
+
+> **El diagnóstico:** Mnemos no tenía seis bugs sueltos, tenía una enfermedad. La regla de
+> oro *"degradación elegante: nunca un crash"* se había aplicado donde no tocaba, y el
+> resultado era un motor que fallaba **en silencio** en seis sitios distintos: cifrado
+> desactivado creyéndolo activo, `--config` con typo abriendo la base real, releases sin
+> embeddings, vectores ignorados tras cambiar de modelo, clave equivocada devolviendo
+> texto cifrado como si fuera memoria, y borrados que no se propagan al sincronizar.
+>
+> **La regla nueva, encima de la vieja: degradar sí, en silencio jamás.** Para un motor de
+> memoria, que el usuario no pueda distinguir "no lo sé" de "no puedo" es el peor fallo
+> posible: un crash se arregla, una respuesta a medias que parece completa no.
+
+- [x] **Guardia de clave (`keyguard.rs`).** El centinela cifrado se verifica al abrir,
+      después de migrar y antes de que nada escriba. Clave equivocada → no abre. Base
+      cifrada sin clave → no abre (era lo que producía bases medio cifradas que ninguna
+      clave puede volver a leer enteras). Las bases heredadas sin centinela se validan
+      contra **contenido real ya cifrado**, no estampando el centinela a ciegas — que
+      habría sellado como buena la clave que hubiera puesta, incluida una mala.
+- [x] **`--config` inexistente es un error.** Sin ruta explícita el fallback sigue siendo
+      correcto (instalación recién hecha); con ruta explícita, pedir un fichero que no
+      está no puede resolverse abriendo otro. Y `doctor` imprime la ruta que **leyó**, no
+      la que leería por defecto: antes confirmaba una ruta que no había abierto.
+- [x] **Superficie de degradaciones (`health.rs`).** Un único sitio que responde *"¿qué NO
+      estás haciendo y por qué?"*, con las tres cosas que importan por degradación: qué se
+      perdió, por qué, y **qué hacer** — un diagnóstico que no termina en una acción es una
+      queja. Expuesto en `doctor` y en `/health`. Detecta explícitamente el binario sin
+      `fastembed`, que era imposible de diagnosticar sin leer un log.
+- [x] **Distribución arreglada.** `mnemos-cli` gana el passthrough `fastembed` (no existía:
+      los binarios publicados no podían llevar embeddings ni queriendo), el workflow de
+      release lo activa por destino, CI compila esa configuración —antes no se probaba
+      nunca, y es la que corre en producción— y cada binario publica su `.sha256`, que
+      `install.sh` verifica antes de dar permisos de ejecución.
+      - ⚠️ **aarch64-linux sale sin embeddings a propósito**: se cruza con `cross` y ONNX
+        Runtime descarga binarios por target; esa combinación no está verificada. Importa
+        porque es la Raspberry Pi. Pendiente de comprobar y activar.
+
+### Pendiente de esta tanda (por orden)
+
+- [ ] **Tests de invariantes de no-pérdida.** Secuencias de operaciones afirmando: lo
+      borrado no vuelve por ninguna ruta, lo valioso sobrevive a N ciclos de jardinería,
+      `export → import` es fiel (hoy **no**: `import` recrea ids y fechas de core), y la
+      base siempre se puede volver a abrir.
+- [ ] **Lápidas + sync por chunks.** `import()` solo upsertea y no hay lápidas en ningún
+      sitio: un borrado no se propaga y vuelve en cuanto la otra máquina hace push. De
+      paso, `push` vuelca la base entera a un JSON que git versiona en cada sincronización.
+- [ ] **Citas, `trust_level` vivo y memoria delimitada.** La procedencia se guarda y no se
+      lee nunca; `SemHit` no la lleva, así que el agente no puede citar; y la memoria entra
+      al system prompt sin marcarse como datos no confiables.
+
 ## Fase 6+ — Mejoras (calidad · fidelidad · adopción universal)
 
 > Backlog priorizado de lo que hace a Mnemos *fiel, robusto, único y adoptable por
