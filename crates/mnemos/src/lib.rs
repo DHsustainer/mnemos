@@ -15,6 +15,7 @@ pub mod embed_ipc;
 pub mod embeddings;
 pub mod error;
 pub mod hot;
+pub mod keyguard;
 pub mod recall;
 pub mod sessions;
 pub mod store;

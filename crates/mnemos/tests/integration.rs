@@ -555,6 +555,79 @@ fn cipher_wrong_key_fails() {
     );
 }
 
+/// El nivel que importa: no que `decrypt` falle —eso ya se probaba— sino que **el store
+/// se niegue a abrirse**. Antes de esto, abrir con la clave equivocada funcionaba y el
+/// agente leía `enc:…` creyendo que era su memoria.
+#[tokio::test]
+async fn opening_with_the_wrong_key_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let cfg = |key: String| MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 64,
+        encryption_key: Some(key),
+        ..Default::default()
+    };
+
+    let key_a = Cipher::generate_key();
+    let store = Mnemos::open(cfg(key_a.clone())).await.unwrap();
+    store
+        .put_core("secreto", "el gato se llama Pixel", 0.9)
+        .await
+        .unwrap();
+    drop(store);
+
+    let err = match Mnemos::open(cfg(Cipher::generate_key())).await {
+        Err(e) => e,
+        Ok(_) => panic!("una clave ajena no puede abrir esta base"),
+    };
+    assert!(
+        matches!(err, mnemos::Error::WrongKey),
+        "debe ser WrongKey, fue: {err}"
+    );
+
+    // Y la clave buena sigue abriendo, con el contenido intacto.
+    let store = Mnemos::open(cfg(key_a)).await.unwrap();
+    let cores = store.cold().list_core(Some("secreto")).await.unwrap();
+    assert_eq!(cores[0].content, "el gato se llama Pixel");
+}
+
+/// Abrir sin clave una base cifrada tampoco puede permitirse: es lo que produce la base
+/// medio cifrada que después no se puede leer entera.
+#[tokio::test]
+async fn opening_an_encrypted_db_without_a_key_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let key = Cipher::generate_key();
+    let store = Mnemos::open(MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 64,
+        encryption_key: Some(key),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    store
+        .put_core("secreto", "algo privado", 0.9)
+        .await
+        .unwrap();
+    drop(store);
+
+    let err = match Mnemos::open(MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 64,
+        encryption_key: None,
+        ..Default::default()
+    })
+    .await
+    {
+        Err(e) => e,
+        Ok(_) => panic!("sin clave no se abre una base cifrada"),
+    };
+    assert!(
+        matches!(err, mnemos::Error::MissingKey),
+        "debe ser MissingKey, fue: {err}"
+    );
+}
+
 async fn fresh_encrypted() -> (TempDir, Mnemos) {
     let key = Cipher::generate_key();
     let dir = TempDir::new().unwrap();

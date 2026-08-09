@@ -27,6 +27,7 @@ const MIGRATION_SQL_2: &str = include_str!("../migrations/002_brain.sql");
 #[allow(dead_code)]
 const MIGRATION_SQL_3: &str = include_str!("../migrations/003_provenance.sql");
 const MIGRATION_SQL_4: &str = include_str!("../migrations/004_heat.sql");
+const MIGRATION_SQL_5: &str = include_str!("../migrations/005_keyguard.sql");
 
 /// Nombre de la colección de vectores (y de calor) de los Warm facts.
 pub const FACTS_COLLECTION: &str = "facts";
@@ -196,12 +197,19 @@ impl Mnemos {
         apply_provenance_migration(&pool).await?;
         // Migration 4: per-memory usage heat (CREATE TABLE IF NOT EXISTS — idempotent).
         sqlx::raw_sql(MIGRATION_SQL_4).execute(&pool).await?;
+        // Migration 5: key-check sentinel.
+        sqlx::raw_sql(MIGRATION_SQL_5).execute(&pool).await?;
 
         // Build cipher: MNEMOS_KEY env var takes precedence over config field.
         let cipher_key = std::env::var("MNEMOS_KEY")
             .ok()
             .or_else(|| config.encryption_key.clone());
         let cipher = cipher_key.map(|k| Cipher::from_hex(&k)).transpose()?;
+
+        // La clave se verifica aquí: después de migrar (el centinela necesita su tabla) y
+        // antes de construir ninguna capa, para que un error salga sin haber escrito una
+        // sola fila de contenido.
+        crate::keyguard::verify(&pool, cipher.as_ref()).await?;
 
         if cipher.is_some() {
             tracing::info!("mnemos: field encryption enabled (XChaCha20-Poly1305)");

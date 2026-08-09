@@ -24,6 +24,22 @@ pub enum Error {
     #[error("not found: {0}")]
     NotFound(String),
 
+    #[error(
+        "la clave de cifrado no corresponde a esta base de datos. \
+         Comprueba MNEMOS_KEY (o `encryption_key` en el config): con la clave equivocada \
+         los recuerdos se leerían como texto cifrado sin que nada lo advierta, así que \
+         Mnemos prefiere no abrir"
+    )]
+    WrongKey,
+
+    #[error(
+        "esta base de datos está cifrada y no se ha dado ninguna clave. \
+         Exporta MNEMOS_KEY (o pon `encryption_key` en el config): abrirla sin clave \
+         escribiría contenido en claro mezclado con el cifrado, y entonces ninguna clave \
+         podría volver a leerla entera"
+    )]
+    MissingKey,
+
     #[error("{0}")]
     Other(String),
 }
