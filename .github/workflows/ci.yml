@@ -45,6 +45,14 @@ jobs:
       - name: Test
         run: cargo test --workspace --release
 
+      # La configuración que se publica en Releases y la que corre en producción llevan
+      # `fastembed`, y hasta ahora CI no la compilaba nunca: la ruta de ONNX —donde ya
+      # hubo un bug de arranque intermitente— no la miraba nadie. `check` en vez de
+      # `build` para no pagar el enlazado completo de ONNX Runtime en las tres
+      # plataformas; el build real lo hace el workflow de release.
+      - name: Check (fastembed — la configuración que se publica)
+        run: cargo check -p mnemos-cli --features fastembed
+
   ui:
     name: tauri UI build
     runs-on: ubuntu-latest

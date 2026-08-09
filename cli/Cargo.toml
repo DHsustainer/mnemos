@@ -8,6 +8,14 @@ license.workspace = true
 name = "mnemos"
 path = "src/main.rs"
 
+[features]
+default = []
+# Embeddings locales ONNX. Sin esto el binario **no puede** hacer búsqueda semántica
+# aunque el config la pida: solo avisa y degrada a keyword. Hasta ahora no existía este
+# passthrough, así que los binarios publicados no podían llevarla ni queriendo — había
+# que invocar `--features mnemos-core/fastembed` a mano.
+fastembed = ["mnemos-core/fastembed"]
+
 [dependencies]
 tokio.workspace = true
 anyhow.workspace = true

@@ -89,6 +89,42 @@ info "Downloading ${BINARY_NAME} (${LATEST_TAG})…"
 curl -fsSL --progress-bar -o "$TMP_BIN" "$DOWNLOAD_URL" \
   || fatal "Download failed. URL: $DOWNLOAD_URL"
 
+# ── Verify the download ───────────────────────────────────────────────────────
+# Un `curl | bash` que no comprueba lo que baja no encaja en un producto cuya promesa
+# es que tus recuerdos son tuyos. El checksum lo publica el workflow de release junto al
+# binario; se verifica ANTES de dar permisos de ejecución.
+#
+# Releases anteriores a esta comprobación no tienen fichero .sha256: en ese caso se avisa
+# y se sigue, en vez de dejar sin instalar a quien use una versión antigua. Cuando todas
+# las releases soportadas lo lleven, esto debe pasar a ser fatal.
+TMP_SUM=$(mktemp)
+trap 'rm -f "$TMP_BIN" "$TMP_SUM"' EXIT
+
+if curl -fsSL -o "$TMP_SUM" "${DOWNLOAD_URL}.sha256" 2>/dev/null; then
+  EXPECTED=$(awk '{print $1}' "$TMP_SUM")
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL=$(sha256sum "$TMP_BIN" | awk '{print $1}')
+  elif command -v shasum >/dev/null 2>&1; then
+    ACTUAL=$(shasum -a 256 "$TMP_BIN" | awk '{print $1}')
+  else
+    ACTUAL=""
+    warn "Neither sha256sum nor shasum found — cannot verify the download"
+  fi
+  if [ -n "$ACTUAL" ]; then
+    if [ "$ACTUAL" = "$EXPECTED" ]; then
+      info "Checksum verified (sha256)"
+    else
+      fatal "Checksum MISMATCH for ${BINARY_NAME}.
+  expected: ${EXPECTED}
+  got:      ${ACTUAL}
+Nothing was installed. Re-run the installer; if it keeps failing, download manually from
+https://github.com/${REPO}/releases and report it."
+    fi
+  fi
+else
+  warn "No published checksum for ${BINARY_NAME} (release older than checksum support) — skipping verification"
+fi
+
 chmod +x "$TMP_BIN"
 
 # ── Install binary ────────────────────────────────────────────────────────────

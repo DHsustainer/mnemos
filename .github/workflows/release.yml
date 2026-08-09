@@ -14,21 +14,34 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # `features` decide si el binario publicado lleva embeddings locales. Sin
+          # `fastembed` el binario NO puede hacer búsqueda semántica aunque el config la
+          # pida: es lo que le pasaba a todo el que instalaba desde Releases.
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             use_cross: false
+            features: fastembed
+          # ARM64 Linux se cruza con `cross`, y ONNX Runtime descarga binarios
+          # precompilados por target: esa combinación NO está verificada aquí, así que
+          # este destino sale sin embeddings a propósito en vez de romper la release.
+          # Quien lo use lo verá dicho con todas las letras en `mnemos doctor`.
+          # Pendiente: verificar `cross` + ort y activarlo (importa: es la Raspberry Pi).
           - os: ubuntu-latest
             target: aarch64-unknown-linux-gnu
             use_cross: true
+            features: ""
           - os: macos-latest
             target: aarch64-apple-darwin
             use_cross: false
+            features: fastembed
           - os: macos-latest
             target: x86_64-apple-darwin
             use_cross: false
+            features: fastembed
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             use_cross: false
+            features: fastembed
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -43,11 +56,15 @@ jobs:
 
       - name: Build CLI (native)
         if: "!matrix.use_cross"
-        run: cargo build -p mnemos-cli --release --target ${{ matrix.target }}
+        run: >
+          cargo build -p mnemos-cli --release --target ${{ matrix.target }}
+          ${{ matrix.features && format('--features {0}', matrix.features) || '' }}
 
       - name: Build CLI (cross)
         if: matrix.use_cross
-        run: cross build -p mnemos-cli --release --target ${{ matrix.target }}
+        run: >
+          cross build -p mnemos-cli --release --target ${{ matrix.target }}
+          ${{ matrix.features && format('--features {0}', matrix.features) || '' }}
 
       - name: Rename binary (Unix)
         if: matrix.os != 'windows-latest'
@@ -60,6 +77,21 @@ jobs:
         run: |
           mv target/${{ matrix.target }}/release/mnemos.exe `
              target/${{ matrix.target }}/release/mnemos-${{ matrix.target }}.exe
+
+      # Checksum por binario. `install.sh` lo verifica antes de dejar nada ejecutable en
+      # el PATH: un `curl | bash` que no comprueba lo que baja es una contradicción en un
+      # producto cuya promesa es que tus recuerdos son tuyos.
+      - name: Checksum (Unix)
+        if: matrix.os != 'windows-latest'
+        working-directory: target/${{ matrix.target }}/release
+        run: shasum -a 256 mnemos-${{ matrix.target }} > mnemos-${{ matrix.target }}.sha256
+
+      - name: Checksum (Windows)
+        if: matrix.os == 'windows-latest'
+        working-directory: target/${{ matrix.target }}/release
+        run: |
+          $h = (Get-FileHash -Algorithm SHA256 mnemos-${{ matrix.target }}.exe).Hash.ToLower()
+          "$h  mnemos-${{ matrix.target }}.exe" | Out-File -Encoding ascii mnemos-${{ matrix.target }}.exe.sha256
 
       - name: Upload CLI binary
         uses: softprops/action-gh-release@v2
