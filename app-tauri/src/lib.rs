@@ -273,20 +273,6 @@ async fn sync_status(state: State<'_, AppState>, dir: Option<String>) -> Result<
     mnemos_core::sync::status(&sync_dir).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-async fn chat(
-    state: State<'_, AppState>,
-    session: String,
-    message: String,
-) -> Result<serde_json::Value, String> {
-    let app = require(&*state.app.lock().await)?;
-    let t = app
-        .chat(&session, &message)
-        .await
-        .map_err(|e| e.to_string())?;
-    serde_json::to_value(t).map_err(|e| e.to_string())
-}
-
 #[derive(Serialize, Clone)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum ChatEvent {
@@ -896,7 +882,6 @@ pub fn run() {
             sync_push,
             sync_pull,
             sync_status,
-            chat,
             chat_stream,
             recent_memory,
             list_facts,
