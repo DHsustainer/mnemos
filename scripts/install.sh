@@ -23,11 +23,17 @@ divider() { printf "${DIM}%s${RESET}\n" "─────────────
 OS=$(uname -s)
 ARCH=$(uname -m)
 
+# Nombres de destino EXACTOS que publica .github/workflows/release.yml (triples de
+# Rust, no un esquema propio): el binario se sube como `mnemos-<target>`. Antes esto
+# decía "x86_64-linux"/"aarch64-apple" — no correspondía a ningún fichero del release,
+# así que TODA descarga con curl|bash daba 404 en silencio (curl -f solo falla si el
+# servidor devuelve error, y sí lo hace, pero el mensaje "Download failed" no explicaba
+# que la causa era el nombre, no la red). El instalador nunca pudo instalar nada.
 case "$OS" in
   Linux)
     case "$ARCH" in
-      x86_64)  TARGET="x86_64-linux"  ;;
-      aarch64) TARGET="aarch64-linux" ;;
+      x86_64)  TARGET="x86_64-unknown-linux-gnu"  ;;
+      aarch64) TARGET="aarch64-unknown-linux-gnu" ;;
       *) fatal "Unsupported Linux architecture: $ARCH" ;;
     esac
     BIN_INSTALL_DIR="${HOME}/.local/bin"
@@ -36,8 +42,8 @@ case "$OS" in
     ;;
   Darwin)
     case "$ARCH" in
-      x86_64)  TARGET="x86_64-apple" ;;
-      arm64)   TARGET="aarch64-apple" ;;
+      x86_64)  TARGET="x86_64-apple-darwin"  ;;
+      arm64)   TARGET="aarch64-apple-darwin" ;;
       *) fatal "Unsupported macOS architecture: $ARCH" ;;
     esac
     BIN_INSTALL_DIR="/usr/local/bin"
@@ -165,7 +171,23 @@ if [ "${ENCRYPT_ANSWER:-y}" = "y" ] || [ "${ENCRYPT_ANSWER:-y}" = "Y" ]; then
   printf "\n  ${DIM}Save this key — without it your memories cannot be recovered.${RESET}\n"
 fi
 
-# 3. HTTP API
+# 3. Semantic search (local embeddings)
+printf "\n"
+printf "  ${BOLD}Semantic search${RESET} finds memories by meaning, not just keywords — cross-language\n"
+printf "  too (search in English, find what you wrote in Spanish). Runs a small ONNX model\n"
+printf "  locally: no network, no API key.\n"
+EMBEDDER_KIND="none"
+if [ "$TARGET" = "aarch64-unknown-linux-gnu" ]; then
+  warn "This release's aarch64-linux binary does not include embeddings yet (verifying"
+  warn "the cross-compiled ONNX Runtime toolchain is pending) — semantic search would"
+  warn "silently fall back to keyword-only. Skipping; 'mnemos doctor' will confirm this."
+else
+  ask "  Enable semantic search? [Y/n]:"
+  read -r EMBED_ANSWER
+  [ "${EMBED_ANSWER:-y}" = "y" ] || [ "${EMBED_ANSWER:-y}" = "Y" ] && EMBEDDER_KIND="fastembed"
+fi
+
+# 4. HTTP API
 printf "\n"
 printf "  ${BOLD}HTTP REST API${RESET} lets external tools read/write your memory over HTTP.\n"
 ask "  Enable HTTP server on startup? [y/N]:"
@@ -180,39 +202,55 @@ if [ "${HTTP_ANSWER:-n}" = "y" ] || [ "${HTTP_ANSWER:-n}" = "Y" ]; then
   printf "  ${BOLD}API key${RESET} (optional) — require X-Api-Key header on all /v1/* requests.\n"
   ask "  Set an API key? Leave blank to allow all requests:"
   read -r HTTP_KEY
+  printf "\n"
+  warn "The port is a flag, not a config field — 'mnemos serve' always needs --port."
+  warn "'mnemos daemon' (used by the systemd/launchd service below) does NOT start"
+  warn "the HTTP server, only consolidation + MCP; start HTTP manually or add your"
+  warn "own service unit if you need it to persist across reboots."
 fi
 
-# 4. LLM-powered consolidation
+# 5. LLM-powered consolidation
 printf "\n"
 printf "  ${BOLD}LLM consolidation${RESET} uses a language model to extract semantic facts from your\n"
 printf "  conversations (instead of the built-in heuristic extractor).\n"
 printf "  Compatible with any OpenAI-compatible API (OpenAI, Ollama, LM Studio…)\n"
 ask "  Configure an LLM provider? [y/N]:"
 read -r LLM_ANSWER
+# LLM_PROVIDER_KEY must be one router.rs recognizes — "openai"/"ollama"/"openai-compat" —
+# writing anything else (the previous script used the literal string "main") silently
+# fails at chat time with UnknownProvider, and there was no test catching it because the
+# config is never actually loaded by anything in CI.
+LLM_PROVIDER_KEY=""
 LLM_BASE_URL=""
 LLM_API_KEY=""
 LLM_MODEL=""
 if [ "${LLM_ANSWER:-n}" = "y" ] || [ "${LLM_ANSWER:-n}" = "Y" ]; then
   printf "\n  Presets:\n"
   printf "    1) OpenAI (https://api.openai.com/v1)\n"
-  printf "    2) Ollama  (http://localhost:11434/v1)\n"
+  printf "    2) Ollama  (http://localhost:11434 — local, no key, zero cost)\n"
   printf "    3) LM Studio (http://localhost:1234/v1)\n"
-  printf "    4) Custom URL\n"
+  printf "    4) Custom OpenAI-compatible URL\n"
   ask "  Choice [1-4]:"
   read -r LLM_CHOICE
   case "${LLM_CHOICE:-1}" in
-    1) LLM_BASE_URL="https://api.openai.com/v1"
+    1) LLM_PROVIDER_KEY="openai"
+       LLM_BASE_URL="https://api.openai.com/v1"
        ask "  OpenAI API key:"
        read -r LLM_API_KEY
        ask "  Model (default: gpt-4o-mini):"
        read -r LLM_MODEL; LLM_MODEL="${LLM_MODEL:-gpt-4o-mini}" ;;
-    2) LLM_BASE_URL="http://localhost:11434/v1"
-       ask "  Model name (e.g. llama3):"
-       read -r LLM_MODEL; LLM_MODEL="${LLM_MODEL:-llama3}" ;;
-    3) LLM_BASE_URL="http://localhost:1234/v1"
+    2) LLM_PROVIDER_KEY="ollama"
+       # Sin /v1: OllamaProvider construye sus propias rutas (/api/chat, /api/tags)
+       # sobre el base_url tal cual — con /v1 pegado quedaría /v1/api/chat, que no existe.
+       LLM_BASE_URL="http://localhost:11434"
+       ask "  Model name (e.g. llama3.1):"
+       read -r LLM_MODEL; LLM_MODEL="${LLM_MODEL:-llama3.1}" ;;
+    3) LLM_PROVIDER_KEY="openai-compat"
+       LLM_BASE_URL="http://localhost:1234/v1"
        ask "  Model name:"
        read -r LLM_MODEL; LLM_MODEL="${LLM_MODEL:-local-model}" ;;
-    4) ask "  Base URL:"
+    4) LLM_PROVIDER_KEY="openai-compat"
+       ask "  Base URL:"
        read -r LLM_BASE_URL
        ask "  API key (leave blank if not required):"
        read -r LLM_API_KEY
@@ -221,7 +259,7 @@ if [ "${LLM_ANSWER:-n}" = "y" ] || [ "${LLM_ANSWER:-n}" = "Y" ]; then
   esac
 fi
 
-# 5. MCP auto-register
+# 6. MCP auto-register
 printf "\n"
 printf "  ${BOLD}MCP integration${RESET} wires mnemos into Claude Code (or any MCP client) so the\n"
 printf "  AI can read and write your persistent memory automatically.\n"
@@ -233,6 +271,15 @@ divider
 # ── Write config ──────────────────────────────────────────────────────────────
 mkdir -p "$CONFIG_DIR"
 
+# Cada clave de aquí abajo corresponde 1:1 a un campo real de `AppConfig`
+# (crates/mnemos-core/src/config.rs) y de `MnemosConfig`
+# (crates/mnemos/src/config.rs). El generador anterior escribía `http_port`
+# (no existe — el puerto es un flag de `mnemos serve`, nunca config
+# persistida) y `llm: {default: main, providers: {main: {default_model}}}`
+# (`default` debe ser `provider/model`; `ProviderConfig` no tiene
+# `default_model`) — ambos se descartaban en silencio: el asistente
+# preguntaba, el usuario respondía, y no pasaba nada. Antes de tocar este
+# bloque, compara siempre contra el struct real.
 cat > "$CONFIG_FILE" <<YAML
 # Mnemos configuration — generated by installer
 # Edit any field, then restart mnemos.
@@ -242,48 +289,55 @@ identity: "${IDENTITY}"
 mnemos:
   data_dir: "${CONFIG_DIR}"
 $([ -n "$ENCRYPT_KEY" ] && printf "  encryption_key: \"%s\"\n" "$ENCRYPT_KEY" || printf "  # encryption_key: \"\"  # generate with: mnemos key generate\n")
+  # Consolidation interval (seconds). Default: 3600 (1 hour).
+  # consolidation_interval_secs: 3600
+  # Memory decay (confidence half-life). Default: 30 days.
+  # decay_half_life_days: 30.0
+  # decay_min_confidence: 0.05
+
+$(if [ "$EMBEDDER_KIND" = "fastembed" ]; then
+cat <<EMBED
+# Local ONNX embeddings — semantic + cross-language search. First run
+# downloads the model (~120 MB) to ~/.mnemos/models/fastembed.
+embedder:
+  kind: fastembed
+EMBED
+else
+cat <<NOEMBED
+# Semantic search — needs a binary built with the \`fastembed\` feature.
+# embedder:
+#   kind: fastembed
+NOEMBED
+fi)
 
 $(if [ "${LLM_ANSWER:-n}" = "y" ] || [ "${LLM_ANSWER:-n}" = "Y" ]; then
 cat <<LLM
 llm:
-  default: main
+  default: "${LLM_PROVIDER_KEY}/${LLM_MODEL}"
   providers:
-    main:
+    ${LLM_PROVIDER_KEY}:
       base_url: "${LLM_BASE_URL}"
-$([ -n "$LLM_API_KEY" ] && printf "      api_key: \"%s\"\n" "$LLM_API_KEY" || printf "      # api_key: \"\"\n")
-      default_model: "${LLM_MODEL}"
+$([ -n "$LLM_API_KEY" ] && printf "      api_key: \"%s\"\n" "$LLM_API_KEY" || printf "      # api_key: \"\"  # not needed for a local endpoint\n")
 LLM
 else
 cat <<NOLLM
 # llm:
-#   default: main
+#   default: "openai/gpt-4o-mini"
 #   providers:
-#     main:
+#     openai:
 #       base_url: "https://api.openai.com/v1"
 #       api_key: "sk-..."
-#       default_model: "gpt-4o-mini"
+# Local, zero-config alternative: see \`local_llm\` below.
+# local_llm:
+#   enabled: true
 NOLLM
 fi)
 
-$(if [ "${HTTP_ANSWER:-n}" = "y" ] || [ "${HTTP_ANSWER:-n}" = "Y" ]; then
-cat <<HTTP
-http_port: ${HTTP_PORT}
-$([ -n "$HTTP_KEY" ] && printf "http_api_key: \"%s\"\n" "$HTTP_KEY" || printf "# http_api_key: \"\"  # leave blank to allow all requests\n")
-HTTP
+$(if [ "${HTTP_ANSWER:-n}" = "y" ] || [ "${HTTP_ANSWER:-n}" = "Y" ] && [ -n "$HTTP_KEY" ]; then
+printf 'http_api_key: "%s"\n' "$HTTP_KEY"
 else
-cat <<NOHTTP
-# http_port: 3001
-# http_api_key: ""
-NOHTTP
+printf '# http_api_key: ""  # only relevant once you run: mnemos serve --port %s\n' "$HTTP_PORT"
 fi)
-
-# Consolidation interval (seconds). Default: 3600 (1 hour).
-# mnemos:
-#   consolidation_interval_secs: 3600
-
-# Memory decay (confidence half-life). Default: 30 days.
-# decay_half_life_days: 30.0
-# decay_min_confidence: 0.05
 
 # Webhooks — notify external services after consolidation.
 # webhooks:

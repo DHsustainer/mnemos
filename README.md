@@ -88,70 +88,82 @@ El instalador `curl | bash` incluye una configuración guiada interactiva. Si in
 mnemos init
 ```
 
-Esto genera un archivo de configuración anotado en `~/.config/mnemos/config.yaml`.
+Esto genera un archivo de configuración anotado en `~/.mnemos/config.yaml`.
 
 ### Configuración manual
 
-Edita `~/.config/mnemos/config.yaml`:
+Edita `~/.mnemos/config.yaml`. Cada clave de aquí abajo es un campo real de
+`AppConfig`/`MnemosConfig` (`crates/mnemos-core/src/config.rs`,
+`crates/mnemos/src/config.rs`) — este bloque llevaba tiempo desincronizado
+del esquema real (rutas, formas de `identity`/`llm`/`http` inventadas) y
+copiarlo tal cual **desactivaba el cifrado en silencio**. Si dudas, la
+fuente de verdad es el propio `mnemos init`, que genera el mismo esquema
+con comentarios inline.
 
 ```yaml
-# Directorio de datos (SQLite, caché de embeddings)
-data_dir: ~/.local/share/mnemos
+identity: "Mi Asistente"          # string simple, no un objeto
 
-# Identidad del agente
-identity:
-  name: "Mi Asistente"
-  role: "Asistente personal de productividad"
-  context: "Ayuda con programación, escritura y gestión de conocimiento"
+mnemos:
+  # data_dir: ~/.mnemos/mnemos    # SQLite + caché de embeddings (default ya es este)
+  #                                # ojo: YAML no expande "~" — si lo escribes tú,
+  #                                # pon la ruta absoluta ($HOME/...), no el símbolo
+  # encryption_key: ""            # 64 hex chars — genera con: mnemos key generate
+  #                                # (o exporta MNEMOS_KEY, tiene prioridad sobre esto)
+  # consolidation_interval_secs: 3600   # cada cuánto consolida Hot → Warm (default: 1h)
+  # decay_half_life_days: 30.0          # vida media de la confianza de un fact
+  # decay_min_confidence: 0.05          # por debajo de esto, se borra
+  # decay_review_threshold: 0.3         # por debajo de esto, se marca needs_review
 
-# Cifrado en reposo (XChaCha20-Poly1305)
-# Genera una clave con: mnemos key generate
-encryption:
-  enabled: true
-  key_env: MNEMOS_ENCRYPTION_KEY   # variable de entorno con la clave
+# Búsqueda semántica multilingüe (ONNX local, sin red). Necesita un binario
+# compilado con la feature `fastembed` — los releases oficiales la llevan
+# salvo aarch64-linux por ahora; `mnemos doctor` te lo confirma.
+embedder:
+  kind: fastembed
 
-# Embeddings (búsqueda semántica multilingüe)
-embeddings:
-  provider: fastembed              # local, sin red ni API key
-  # provider: openai               # alternativa: OpenAI text-embedding-3-small
-  # provider: http                 # alternativa: cualquier endpoint OpenAI-compatible
+# Proveedor LLM en la nube (opcional) — para consolidación y `mnemos ask`.
+# `default` es "proveedor/modelo"; el nombre del proveedor tiene que ser uno
+# de los que reconoce el router: openai | anthropic | google (o gemini) |
+# ollama | openai-compat | local.
+# llm:
+#   default: "openai/gpt-4o-mini"
+#   providers:
+#     openai:
+#       base_url: "https://api.openai.com/v1"
+#       api_key_env: OPENAI_API_KEY    # o `api_key: "sk-..."` literal
 
-# Consolidador (Hot → Warm → Cold)
-consolidation:
-  enabled: true
-  interval_minutes: 60
-  synthesizer: heuristic           # "heuristic" (sin LLM) o "llm" (requiere provider)
+# Todo en local, cero APIs externas — ver la sección de abajo.
+# local_llm:
+#   enabled: true
 
-# Proveedor LLM (para consolidación LLM y mnemos ask)
-llm:
-  provider: openai                 # openai | ollama | lmstudio | anthropic | custom
-  model: gpt-4o-mini
-  # base_url: http://localhost:11434  # solo para Ollama / LM Studio / custom
-
-# Servidor HTTP
-http:
-  host: 127.0.0.1
-  port: 3001
-  api_key: ""                      # deja vacío para acceso sin autenticación
-  rate_limit_rpm: 60               # requests por minuto (0 = sin límite)
+# Servidor HTTP REST (`mnemos serve --port 3001`). El puerto es un flag de
+# `serve`, no config; aquí solo vive la clave de acceso.
+# http_api_key: ""                 # vacío = sin autenticación (o exporta MNEMOS_HTTP_KEY)
+# http_rate_limit_rpm: 60          # requests por minuto por clave (omite = sin límite)
 ```
 
 ### Variables de entorno
 
+Solo estas se leen; cualquier otra en un `.env` o similar no hace nada.
+
 | Variable | Descripción |
 |---|---|
-| `MNEMOS_DATA_DIR` | Sobreescribe `data_dir` del config |
-| `MNEMOS_ENCRYPTION_KEY` | Clave de cifrado (hex 32 bytes) |
-| `MNEMOS_API_KEY` | Clave API para el servidor HTTP |
-| `MNEMOS_LLM_API_KEY` | API key del proveedor LLM |
-| `OPENAI_API_KEY` | Alias para `MNEMOS_LLM_API_KEY` con OpenAI |
+| `MNEMOS_KEY` | Clave de cifrado (64 hex chars) — tiene prioridad sobre `encryption_key` del config |
+| `MNEMOS_HTTP_KEY` | Clave del servidor HTTP — alternativa a `http_api_key` en el config |
+| `MNEMOS_EMBED_SOCKET` | Ruta del socket del embedder compartido (default: `~/.mnemos/run/embed.sock`) |
+| `FASTEMBED_CACHE_DIR` | Dónde cachear el modelo ONNX descargado (default: `~/.mnemos/models/fastembed`) |
+| `MNEMOS_MCP_PROFILE` | Perfil de herramientas MCP expuestas (`full` las expone todas; ver `docs/`) |
+| `MNEMOS_MCP_TOOLS` | Lista explícita de tools MCP (separadas por coma), sustituye al perfil |
+
+`api_key_env` en un proveedor LLM (p. ej. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) no es un
+nombre fijo que Mnemos busque solo: es el nombre que **tú** eliges en el config, y Mnemos
+lee esa variable porque se lo dijiste.
 
 Genera una clave de cifrado segura:
 
 ```bash
 mnemos key generate
 # Guarda la clave en tu gestor de contraseñas y expórtala:
-export MNEMOS_ENCRYPTION_KEY="<clave generada>"
+export MNEMOS_KEY="<clave generada>"
 ```
 
 ### Todo en local — sin ninguna API externa
