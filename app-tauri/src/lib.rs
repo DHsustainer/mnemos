@@ -39,6 +39,61 @@ async fn boot(state: State<'_, AppState>) -> Result<String, String> {
     Ok("booted".into())
 }
 
+/// Ruta del config, para mostrarla en la pantalla de recuperación de arranque.
+/// No requiere `state.app`: tiene que funcionar aunque `boot` haya fallado.
+#[tauri::command]
+fn config_path() -> String {
+    AppConfig::default_path().to_string_lossy().to_string()
+}
+
+/// Lee el YAML del config tal cual está en disco, sin pasar por `App::boot`.
+///
+/// Es lo que permite arreglar un config roto desde la propia app: `get_config`
+/// (más abajo) exige un `App` ya arrancado, así que si el arranque falla —clave de
+/// cifrado equivocada, YAML mal formado, lo que sea— no había ninguna ruta para ver
+/// ni editar el config sin salir a una terminal. Esto no depende de que el arranque
+/// haya funcionado.
+///
+/// Si el fichero no existe todavía (instalación nueva, cero config), no es un error:
+/// se devuelve el mismo YAML anotado que genera `mnemos init`, sin escribir nada
+/// hasta que el usuario pulse guardar.
+#[tauri::command]
+fn read_raw_config() -> Result<String, String> {
+    let path = AppConfig::default_path();
+    if path.exists() {
+        std::fs::read_to_string(&path).map_err(|e| e.to_string())
+    } else {
+        let default = AppConfig::default();
+        Ok(mnemos_core::config::annotated_template(
+            &default.identity,
+            &default.mnemos.data_dir.display().to_string(),
+        ))
+    }
+}
+
+/// Escribe YAML de config crudo, validándolo antes de tocar el fichero real.
+///
+/// Se valida escribiendo a un fichero temporal y cargándolo con la misma ruta que usa
+/// `boot` (`AppConfig::load_or_default`) — así la validación es exactamente la que
+/// sufrirá el próximo arranque, no una aproximación. Si no valida, el fichero real no
+/// se toca: un YAML roto a medio editar no puede dejar el config peor de lo que
+/// estaba. Guarda el texto tal cual (no lo reserializa desde el struct), así que los
+/// comentarios del usuario sobreviven.
+#[tauri::command]
+fn write_raw_config(yaml: String) -> Result<(), String> {
+    let path = AppConfig::default_path();
+    let tmp = std::env::temp_dir().join(format!("mnemos-config-validate-{}.yaml", std::process::id()));
+    std::fs::write(&tmp, &yaml).map_err(|e| e.to_string())?;
+    let validated = AppConfig::load_or_default(Some(&tmp));
+    let _ = std::fs::remove_file(&tmp);
+    validated.map_err(|e| e.to_string())?;
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, yaml).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn chat(
     state: State<'_, AppState>,
@@ -603,6 +658,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             boot,
+            config_path,
+            read_raw_config,
+            write_raw_config,
             chat,
             chat_stream,
             recent_memory,

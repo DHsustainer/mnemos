@@ -42,21 +42,10 @@ function LogoMark({ size = 26 }: { size?: number }) {
   );
 }
 
-function Status({
-  booted,
-  bootError,
-}: {
-  booted: boolean;
-  bootError: string | null;
-}) {
-  if (bootError) {
-    return (
-      <div className="flex items-start gap-2 text-danger">
-        <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-danger" />
-        <span className="break-words leading-snug">{bootError}</span>
-      </div>
-    );
-  }
+// Un arranque fallido ya no llega aquí: App.tsx sustituye la app entera por
+// BootRecovery en ese caso, así que este componente solo necesita distinguir
+// "arrancando" de "listo".
+function Status({ booted }: { booted: boolean }) {
   return (
     <div className="flex items-center gap-2">
       <span
@@ -75,13 +64,11 @@ export default function Sidebar({
   tab,
   onChange,
   booted,
-  bootError,
   activeSession,
 }: {
   tab: Tab;
   onChange: (t: Tab) => void;
   booted: boolean;
-  bootError: string | null;
   activeSession: string;
 }) {
   return (
@@ -141,7 +128,7 @@ export default function Sidebar({
             {activeSession}
           </span>
         </div>
-        <Status booted={booted} bootError={bootError} />
+        <Status booted={booted} />
       </div>
     </aside>
   );
