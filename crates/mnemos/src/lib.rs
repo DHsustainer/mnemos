@@ -20,6 +20,7 @@ pub mod recall;
 pub mod sessions;
 pub mod store;
 pub mod tier;
+pub mod tombstone;
 pub mod types;
 pub mod warm;
 
@@ -39,5 +40,6 @@ pub use store::{
     FACTS_COLLECTION,
 };
 pub use tier::{Heat, HeatDecayReport, HeatStore};
+pub use tombstone::Tombstone;
 pub use types::{CoreMemory, Episode, Fact, Identity, Role, Session, SkillActivation, UserProfile};
 pub use warm::DecayReport;

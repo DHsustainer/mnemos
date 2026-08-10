@@ -59,6 +59,7 @@ impl<S: Synthesizer> Consolidator<S> {
             // sistema en reposo congelaría el ranking de uso.
             return Ok(ConsolidationReport {
                 heat: self.store.heat().decay().await?,
+                tombstones_pruned: crate::tombstone::prune(self.store.pool()).await?,
                 ..Default::default()
             });
         }
@@ -93,14 +94,17 @@ impl<S: Synthesizer> Consolidator<S> {
         let cores_promoted = self.promote_to_cold().await?;
 
         let episodes_purged = self.store.hot().purge_expired().await?;
-        // Stage 4: cerrar el ciclo enfriando (ver la nota de cabecera sobre el orden).
+        // Stage 4: cerrar el ciclo enfriando (ver la nota de cabecera sobre el orden) y
+        // olvidando las lápidas caducadas, que es la otra mitad de la jardinería.
         let heat = self.store.heat().decay().await?;
+        let tombstones_pruned = crate::tombstone::prune(self.store.pool()).await?;
         Ok(ConsolidationReport {
             episodes_processed: expired.len(),
             facts_created,
             episodes_purged,
             cores_promoted,
             heat,
+            tombstones_pruned,
         })
     }
 
@@ -162,6 +166,9 @@ pub struct ConsolidationReport {
     /// Enfriamiento del calor de uso aplicado en este ciclo.
     #[serde(default)]
     pub heat: HeatDecayReport,
+    /// Lápidas caducadas y olvidadas en este ciclo.
+    #[serde(default)]
+    pub tombstones_pruned: u64,
 }
 
 pub struct HeuristicSynthesizer;

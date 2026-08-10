@@ -350,11 +350,14 @@ impl BrainStore {
         Ok(())
     }
 
+    /// Borra una nota. Deja lápida: sin ella, la nota volvería en la siguiente
+    /// sincronización desde cualquier otra máquina (ver `crate::tombstone`).
     pub async fn delete_note(&self, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM brain_notes WHERE id=?1")
             .bind(id)
             .execute(&self.pool)
             .await?;
+        crate::tombstone::record(&self.pool, crate::tombstone::Kind::Note, id).await?;
         Ok(())
     }
 
@@ -402,11 +405,13 @@ impl BrainStore {
         Ok(())
     }
 
+    /// Borra una arista, con lápida por el mismo motivo que las notas.
     pub async fn delete_edge(&self, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM brain_edges WHERE id=?1")
             .bind(id)
             .execute(&self.pool)
             .await?;
+        crate::tombstone::record(&self.pool, crate::tombstone::Kind::Edge, id).await?;
         Ok(())
     }
 
