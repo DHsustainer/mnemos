@@ -82,7 +82,10 @@ fn read_raw_config() -> Result<String, String> {
 #[tauri::command]
 fn write_raw_config(yaml: String) -> Result<(), String> {
     let path = AppConfig::default_path();
-    let tmp = std::env::temp_dir().join(format!("mnemos-config-validate-{}.yaml", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!(
+        "mnemos-config-validate-{}.yaml",
+        std::process::id()
+    ));
     std::fs::write(&tmp, &yaml).map_err(|e| e.to_string())?;
     let validated = AppConfig::load_or_default(Some(&tmp));
     let _ = std::fs::remove_file(&tmp);
@@ -92,6 +95,182 @@ fn write_raw_config(yaml: String) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     std::fs::write(&path, yaml).map_err(|e| e.to_string())
+}
+
+// ── mantenimiento ────────────────────────────────────────────────────────────
+//
+// `decay`/`reindex`/`backup`/`restore`/`compact`/`sync *`/generar clave: existían
+// en el CLI y no tenían equivalente en la GUI — quien solo usara la app de
+// escritorio no podía podar, respaldar, sincronizar ni generar una clave de
+// cifrado sin bajar a una terminal.
+
+#[tauri::command]
+async fn run_decay(state: State<'_, AppState>, dry_run: bool) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let report = app
+        .store
+        .decay_facts(dry_run)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
+}
+
+/// Reincrusta facts + core con el embedder actual. Hace falta después de cambiar
+/// de modelo — sin esto, los vectores del modelo anterior se ignoran en la
+/// búsqueda semántica en silencio (ver `crate::health` / `search.stale_vectors`).
+#[tauri::command]
+async fn run_reindex(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    match app.store.reindex().await {
+        Some(report) => serde_json::to_value(report).map_err(|e| e.to_string()),
+        None => Err("no hay ningún embedder activo — no hay nada que reincrustar".into()),
+    }
+}
+
+/// Copia el `.db` a un backup. Mismo comportamiento que `mnemos backup`: una copia
+/// de fichero simple, no un volcado transaccional — si hay escrituras en curso en
+/// el instante de la copia, el snapshot puede quedar inconsistente. Aceptable para
+/// un respaldo manual ocasional; no es lo que usa `sync` (que sí exporta de forma
+/// consistente vía `store.export()`).
+#[tauri::command]
+async fn run_backup(state: State<'_, AppState>, to: Option<String>) -> Result<String, String> {
+    let app = require(&*state.app.lock().await)?;
+    let src = app.config.mnemos.sqlite_path();
+    if !src.exists() {
+        return Err(format!("no existe la base de datos: {}", src.display()));
+    }
+    let dst = match to {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let dir = dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".mnemos")
+                .join("backups");
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let stamp = chrono::Utc::now().format("%Y-%m-%d_%H%M%S");
+            dir.join(format!("mnemos-{stamp}.db"))
+        }
+    };
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::copy(&src, &dst).map_err(|e| e.to_string())?;
+    Ok(dst.display().to_string())
+}
+
+/// Restaura desde un backup. A diferencia del CLI —un proceso nuevo por invocación,
+/// sin nada más que cierre— aquí hay un `App` viva con su propio pool SQLite
+/// abierto sobre el mismo fichero: copiar encima mientras el pool sigue conectado
+/// puede corromper el WAL en curso. Por eso el orden importa: se SUELTA el `App`
+/// (cierra el pool), se limpian los sidecars `-wal`/`-shm` del backup viejo, se
+/// copia el fichero, y solo entonces se vuelve a arrancar.
+#[tauri::command]
+async fn run_restore(state: State<'_, AppState>, from: String) -> Result<String, String> {
+    let from_path = PathBuf::from(&from);
+    if !from_path.exists() {
+        return Err(format!("no existe el fichero de backup: {from}"));
+    }
+
+    let mut guard = state.app.lock().await;
+    let cfg = guard
+        .as_ref()
+        .map(|a| a.config.clone())
+        .ok_or_else(|| "app not booted".to_string())?;
+    let db_path = cfg.mnemos.sqlite_path();
+
+    // Soltar la App viva ANTES de tocar el fichero: es lo que evita el riesgo de
+    // corrupción descrito arriba.
+    *guard = None;
+    for ext in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", db_path.display()));
+    }
+    if let Err(e) = std::fs::copy(&from_path, &db_path) {
+        // Reintentar el arranque igual, con lo que hubiera antes — un restore
+        // fallido no debe dejar la app sin store en absoluto.
+        if let Ok(app) = App::boot(cfg).await {
+            app.spawn_consolidator();
+            let _ = app.spawn_second_brain().await;
+            *guard = Some(Arc::new(app));
+        }
+        return Err(format!("no se pudo copiar el backup: {e}"));
+    }
+
+    let new_app = App::boot(cfg).await.map_err(|e| e.to_string())?;
+    new_app.spawn_consolidator();
+    if let Err(e) = new_app.spawn_second_brain().await {
+        tracing::warn!("second-brain spawn failed after restore: {e}");
+    }
+    *guard = Some(Arc::new(new_app));
+    Ok(format!("restaurado desde {from}"))
+}
+
+#[tauri::command]
+async fn run_compact(state: State<'_, AppState>) -> Result<(), String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store.compact().await.map_err(|e| e.to_string())
+}
+
+/// Genera una clave de cifrado. No la aplica: el usuario la pega en el editor de
+/// config (o en `write_raw_config`) y reinicia — generar y activar en el mismo
+/// paso arriesgaría cifrar con una clave que el usuario no llegó a guardar.
+#[tauri::command]
+fn generate_encryption_key() -> String {
+    mnemos::Cipher::generate_key()
+}
+
+fn resolve_sync_dir(app: &App, dir: Option<String>) -> PathBuf {
+    dir.map(PathBuf::from).unwrap_or_else(|| {
+        app.config
+            .sync_dir
+            .clone()
+            .unwrap_or_else(mnemos_core::sync::default_sync_dir)
+    })
+}
+
+#[tauri::command]
+async fn sync_init(
+    state: State<'_, AppState>,
+    remote: Option<String>,
+    dir: Option<String>,
+) -> Result<String, String> {
+    let app = require(&*state.app.lock().await)?;
+    let sync_dir = resolve_sync_dir(&app, dir);
+    mnemos_core::sync::init(&sync_dir, remote.as_deref()).map_err(|e| e.to_string())?;
+    Ok(sync_dir.display().to_string())
+}
+
+#[tauri::command]
+async fn sync_push(
+    state: State<'_, AppState>,
+    message: Option<String>,
+    dir: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let sync_dir = resolve_sync_dir(&app, dir);
+    let report = mnemos_core::sync::push(&app.store, &sync_dir, message.as_deref())
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sync_pull(
+    state: State<'_, AppState>,
+    dir: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let app = require(&*state.app.lock().await)?;
+    let sync_dir = resolve_sync_dir(&app, dir);
+    let report = mnemos_core::sync::pull(&app.store, &sync_dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sync_status(state: State<'_, AppState>, dir: Option<String>) -> Result<String, String> {
+    let app = require(&*state.app.lock().await)?;
+    let sync_dir = resolve_sync_dir(&app, dir);
+    mnemos_core::sync::status(&sync_dir).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -111,11 +290,24 @@ async fn chat(
 #[derive(Serialize, Clone)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum ChatEvent {
-    Text { text: String },
-    ToolStart { server: String, tool: String, input: serde_json::Value },
-    ToolEnd { server: String, tool: String, is_error: bool, output_preview: String },
+    Text {
+        text: String,
+    },
+    ToolStart {
+        server: String,
+        tool: String,
+        input: serde_json::Value,
+    },
+    ToolEnd {
+        server: String,
+        tool: String,
+        is_error: bool,
+        output_preview: String,
+    },
     Done,
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 #[tauri::command]
@@ -136,9 +328,15 @@ async fn chat_stream(
     while let Some(ev) = s.next().await {
         let payload = match ev {
             AgentStreamEvent::Text(text) => ChatEvent::Text { text },
-            AgentStreamEvent::ToolCallStart { server, tool, input } => {
-                ChatEvent::ToolStart { server, tool, input }
-            }
+            AgentStreamEvent::ToolCallStart {
+                server,
+                tool,
+                input,
+            } => ChatEvent::ToolStart {
+                server,
+                tool,
+                input,
+            },
             AgentStreamEvent::ToolCallEnd {
                 server,
                 tool,
@@ -234,7 +432,12 @@ async fn remember(
 #[tauri::command]
 async fn sessions_list(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let app = require(&*state.app.lock().await)?;
-    let list = app.store.sessions().list().await.map_err(|e| e.to_string())?;
+    let list = app
+        .store
+        .sessions()
+        .list()
+        .await
+        .map_err(|e| e.to_string())?;
     serde_json::to_value(list).map_err(|e| e.to_string())
 }
 
@@ -339,7 +542,10 @@ async fn skills_uninstall(_state: State<'_, AppState>, id: String) -> Result<(),
 }
 
 #[tauri::command]
-async fn skills_active(state: State<'_, AppState>, session: String) -> Result<serde_json::Value, String> {
+async fn skills_active(
+    state: State<'_, AppState>,
+    session: String,
+) -> Result<serde_json::Value, String> {
     let app = require(&*state.app.lock().await)?;
     let list = app
         .store
@@ -386,10 +592,7 @@ async fn get_config(state: State<'_, AppState>) -> Result<serde_json::Value, Str
 }
 
 #[tauri::command]
-async fn save_config(
-    state: State<'_, AppState>,
-    config: serde_json::Value,
-) -> Result<(), String> {
+async fn save_config(state: State<'_, AppState>, config: serde_json::Value) -> Result<(), String> {
     let cfg: AppConfig = serde_json::from_value(config).map_err(|e| e.to_string())?;
     cfg.save(None).map_err(|e| e.to_string())?;
     let new_app = App::boot(cfg).await.map_err(|e| e.to_string())?;
@@ -519,8 +722,18 @@ async fn consolidate_now(state: State<'_, AppState>) -> Result<serde_json::Value
 #[tauri::command]
 async fn brain_graph_data(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let app = require(&*state.app.lock().await)?;
-    let notes = app.store.brain().all_notes().await.map_err(|e| e.to_string())?;
-    let edges = app.store.brain().all_edges().await.map_err(|e| e.to_string())?;
+    let notes = app
+        .store
+        .brain()
+        .all_notes()
+        .await
+        .map_err(|e| e.to_string())?;
+    let edges = app
+        .store
+        .brain()
+        .all_edges()
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(serde_json::json!({ "notes": notes, "edges": edges }))
 }
 
@@ -562,7 +775,11 @@ async fn brain_update_note(
 #[tauri::command]
 async fn brain_delete_note(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let app = require(&*state.app.lock().await)?;
-    app.store.brain().delete_note(&id).await.map_err(|e| e.to_string())
+    app.store
+        .brain()
+        .delete_note(&id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -585,7 +802,11 @@ async fn brain_connect_notes(
 #[tauri::command]
 async fn brain_delete_edge(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let app = require(&*state.app.lock().await)?;
-    app.store.brain().delete_edge(&id).await.map_err(|e| e.to_string())
+    app.store
+        .brain()
+        .delete_edge(&id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -640,7 +861,11 @@ async fn brain_update_task(
 #[tauri::command]
 async fn brain_delete_task(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let app = require(&*state.app.lock().await)?;
-    app.store.brain().delete_task(&id).await.map_err(|e| e.to_string())
+    app.store
+        .brain()
+        .delete_task(&id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 pub fn run() {
@@ -661,6 +886,16 @@ pub fn run() {
             config_path,
             read_raw_config,
             write_raw_config,
+            run_decay,
+            run_reindex,
+            run_backup,
+            run_restore,
+            run_compact,
+            generate_encryption_key,
+            sync_init,
+            sync_push,
+            sync_pull,
+            sync_status,
             chat,
             chat_stream,
             recent_memory,

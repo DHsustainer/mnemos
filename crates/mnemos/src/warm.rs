@@ -223,7 +223,7 @@ impl WarmStore {
 // ── decay ─────────────────────────────────────────────────────────────────────
 
 /// Summary of one decay pass over the warm facts layer.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct DecayReport {
     /// Facts whose confidence was reduced but remain above the minimum threshold.
     pub facts_decayed: usize,

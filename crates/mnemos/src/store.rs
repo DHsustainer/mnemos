@@ -157,7 +157,7 @@ pub struct MnemosStats {
 }
 
 /// Result of a `Mnemos::reindex()` call.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Serialize)]
 pub struct ReindexReport {
     /// Embedder model used for this reindex.
     pub model_id: String,

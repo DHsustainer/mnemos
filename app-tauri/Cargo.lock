@@ -3101,6 +3101,8 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "anyhow",
+ "chrono",
+ "dirs 5.0.1",
  "futures",
  "mnemos",
  "mnemos-core",

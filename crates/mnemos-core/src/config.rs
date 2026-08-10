@@ -325,4 +325,3 @@ mod config_tests {
         assert_eq!(p, AppConfig::default_path());
     }
 }
-

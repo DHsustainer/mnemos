@@ -15,6 +15,7 @@ import { Separator } from "@/components/ui/separator";
 import { Field, PAGE_INSET_X, Section } from "@/components/ui/layout";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ErrorState, LoaderPanel } from "@/components/ui/states";
+import Maintenance from "./Maintenance";
 
 /*
   Radix reserva la cadena vacía en `SelectItem` para "sin selección", así que
@@ -217,9 +218,9 @@ export default function SettingsPane({ disabled }: { disabled: boolean }) {
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [mode, setMode] = useState<"providers" | "general" | "json">(
-    "providers"
-  );
+  const [mode, setMode] = useState<
+    "providers" | "general" | "maintenance" | "json"
+  >("providers");
 
   async function load() {
     try {
@@ -312,6 +313,7 @@ export default function SettingsPane({ disabled }: { disabled: boolean }) {
           options={[
             { value: "providers", label: "Proveedores" },
             { value: "general", label: "General" },
+            { value: "maintenance", label: "Mantenimiento" },
             { value: "json", label: "JSON" },
           ]}
         />
@@ -322,9 +324,11 @@ export default function SettingsPane({ disabled }: { disabled: boolean }) {
           <Button variant="ghost" size="icon-sm" onClick={load} title="Recargar">
             <RotateCw size={14} />
           </Button>
-          <Button onClick={save} disabled={saving}>
-            {saving ? "Guardando…" : "Guardar y reiniciar"}
-          </Button>
+          {mode !== "maintenance" && (
+            <Button onClick={save} disabled={saving}>
+              {saving ? "Guardando…" : "Guardar y reiniciar"}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -468,6 +472,8 @@ export default function SettingsPane({ disabled }: { disabled: boolean }) {
               </div>
             </Section>
           )}
+
+          {mode === "maintenance" && <Maintenance />}
 
           {mode === "json" && (
             <Section
