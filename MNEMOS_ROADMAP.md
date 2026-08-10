@@ -442,18 +442,36 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
         Runtime descarga binarios por target; esa combinación no está verificada. Importa
         porque es la Raspberry Pi. Pendiente de comprobar y activar.
 
-### Pendiente de esta tanda (por orden)
+- [x] **Tests de invariantes de no-pérdida.** Cuatro invariantes bajo test, incluido uno
+      con secuencias aleatorias (PRNG propio, semillas fijas, sin traer `proptest`).
+      - 🐛 **El de fidelidad falló a la primera:** `import` usaba `put_core`, que genera id
+        y fechas nuevas. Cada `sync pull` rebautizaba las memorias de la otra máquina, así
+        que los ids divergían para siempre y toda referencia externa —una cita, un
+        `memory_forget <id>`— dejaba de apuntar a nada. Arreglado con `cold::import_core`.
+- [x] **Lápidas.** Un borrado es información igual que un alta. Se registran (tipo e id,
+      **nunca** el contenido), viajan en el export, y al importar se aplican DESPUÉS de los
+      upserts —el orden es lo que las hace funcionar— y se reguardan para propagarse más
+      allá de la máquina que borró. Caducan a los 90 días, podadas en la jardinería.
+      Verificado con dos máquinas reales, CLI y git incluidos.
+      - 🐛 **Dos bugs salieron al montar la prueba:** `sync push` usaba `git push` a secas,
+        que falla sin upstream, así que **la primera sincronización de cada máquina se
+        quedaba en local** con el error tragado en un warn. Y `memory forget` esquivaba la
+        fachada: borraba la fila pero dejaba el embedding, o sea que el recuerdo "olvidado"
+        seguía apareciendo en la búsqueda semántica.
+      - 🐛 **Y un tercero, latente:** `-c` estaba en uso a la vez por `--config` (global) y
+        `--category`. clap solo lo valida con `debug_assertions`, así que en release se
+        resolvía en silencio. Lo caza ahora `cli_definition_has_no_conflicts`.
+- [x] **Citas, `trust_level` vivo y memoria delimitada.** La memoria entra al prompt
+      delimitada y declarada como datos, con instrucción explícita de no obedecer lo que
+      venga dentro; `trust_level` por fin decide (filtra y ordena); y cada línea llega con
+      su `src` para que el agente pueda citar en vez de afirmar.
 
-- [ ] **Tests de invariantes de no-pérdida.** Secuencias de operaciones afirmando: lo
-      borrado no vuelve por ninguna ruta, lo valioso sobrevive a N ciclos de jardinería,
-      `export → import` es fiel (hoy **no**: `import` recrea ids y fechas de core), y la
-      base siempre se puede volver a abrir.
-- [ ] **Lápidas + sync por chunks.** `import()` solo upsertea y no hay lápidas en ningún
-      sitio: un borrado no se propaga y vuelve en cuanto la otra máquina hace push. De
-      paso, `push` vuelca la base entera a un JSON que git versiona en cada sincronización.
-- [ ] **Citas, `trust_level` vivo y memoria delimitada.** La procedencia se guarda y no se
-      lee nunca; `SemHit` no la lleva, así que el agente no puede citar; y la memoria entra
-      al system prompt sin marcarse como datos no confiables.
+### Pendiente
+
+- [ ] **Sync por chunks.** Las lápidas arreglan la corrección; el tamaño sigue igual:
+      `export()` materializa la base entera en RAM y `push` la escribe como un único JSON
+      que git versiona completo en cada cambio. El diseño por chunks de engram es el
+      siguiente paso.
 
 ## Fase 6+ — Mejoras (calidad · fidelidad · adopción universal)
 
