@@ -95,6 +95,33 @@ impl WarmStore {
         Ok(rows.into_iter().map(|r| self.decrypt_fact(r)).collect())
     }
 
+    /// Facts por id, para recuperar la procedencia de lo que devolvió la búsqueda
+    /// semántica: `SemHit` solo trae id, texto y score, y sin el resto no se puede ni
+    /// citar la fuente ni ponderar por confianza.
+    pub async fn by_ids(&self, ids: &[String]) -> Result<Vec<Fact>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = (0..ids.len())
+            .map(|i| format!("?{}", i + 1))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT id, subject, predicate, object, confidence, source_episodes,
+                    source_session, source_agent, trust_level, created_at, updated_at
+             FROM facts WHERE id IN ({placeholders})"
+        );
+        let mut q = sqlx::query_as::<_, FactRow>(&sql);
+        for id in ids {
+            q = q.bind(id);
+        }
+        Ok(q.fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|r| self.decrypt_fact(r))
+            .collect())
+    }
+
     pub async fn all(&self) -> Result<Vec<Fact>> {
         self.page(1000, 0).await
     }
