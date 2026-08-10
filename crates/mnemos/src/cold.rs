@@ -56,6 +56,51 @@ impl ColdStore {
             .await
     }
 
+    /// Reinserta una core memory **tal cual**, conservando id, fechas y procedencia.
+    ///
+    /// `put_core*` es para recordar algo nuevo, y por eso genera id y fechas. Importar es
+    /// otra cosa: es reconstruir lo que ya existía. Cuando el import usaba `put_core`, cada
+    /// `sync pull` le daba ids nuevos a las memorias de la otra máquina, así que los ids
+    /// divergían para siempre entre equipos y cualquier referencia externa —una cita, un
+    /// `memory_forget <id>`— dejaba de apuntar a nada.
+    ///
+    /// El dedup por contenido se mantiene: si ese contenido ya está, gana la fila local y
+    /// solo se sube la importancia. Sin eso, importar el mismo export dos veces duplicaría.
+    pub async fn import_core(&self, c: &CoreMemory) -> Result<()> {
+        let hash = content_hash(&c.content);
+        if let Some(existing_id) = self.find_by_content_hash(&hash).await? {
+            sqlx::query(
+                "UPDATE core_memories SET importance = MAX(importance, ?1), updated_at = ?2
+                 WHERE id = ?3",
+            )
+            .bind(c.importance.clamp(0.0, 1.0))
+            .bind(c.updated_at)
+            .bind(&existing_id)
+            .execute(&self.pool)
+            .await?;
+            return Ok(());
+        }
+        sqlx::query(
+            "INSERT OR IGNORE INTO core_memories
+               (id, category, content, importance, content_hash,
+                source_session, source_agent, trust_level, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )
+        .bind(&c.id)
+        .bind(&c.category)
+        .bind(self.enc(&c.content))
+        .bind(c.importance.clamp(0.0, 1.0))
+        .bind(&hash)
+        .bind(&c.source_session)
+        .bind(&c.source_agent)
+        .bind(c.trust_level.clamp(0.0, 1.0))
+        .bind(c.created_at)
+        .bind(c.updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn put_core_with_source(
         &self,
         category: &str,

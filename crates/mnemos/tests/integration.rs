@@ -494,7 +494,10 @@ async fn stats_and_export_import() {
     assert_eq!(dump.facts.len(), 1);
     assert_eq!(dump.core_memories.len(), 1);
     assert_eq!(dump.notes.len(), 1);
-    assert_eq!(dump.version, 1);
+    // v2: el export lleva lápidas. Un binario viejo ignora el campo; uno nuevo leyendo un
+    // export v1 ve la lista vacía y se comporta como antes.
+    assert_eq!(dump.version, 2);
+    assert!(dump.tombstones.is_empty(), "aquí no se ha borrado nada");
 
     // Import into fresh store
     let (_d2, store2) = fresh().await;

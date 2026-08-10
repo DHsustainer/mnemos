@@ -15,6 +15,7 @@ http-embeddings = ["dep:reqwest"]
 fastembed = ["dep:fastembed"]
 
 [dev-dependencies]
+sqlx.workspace = true
 tempfile = "3"
 
 [dependencies]

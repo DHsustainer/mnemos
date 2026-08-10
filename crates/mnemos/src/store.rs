@@ -28,6 +28,7 @@ const MIGRATION_SQL_2: &str = include_str!("../migrations/002_brain.sql");
 const MIGRATION_SQL_3: &str = include_str!("../migrations/003_provenance.sql");
 const MIGRATION_SQL_4: &str = include_str!("../migrations/004_heat.sql");
 const MIGRATION_SQL_5: &str = include_str!("../migrations/005_keyguard.sql");
+const MIGRATION_SQL_6: &str = include_str!("../migrations/006_tombstones.sql");
 
 /// Nombre de la colección de vectores (y de calor) de los Warm facts.
 pub const FACTS_COLLECTION: &str = "facts";
@@ -161,6 +162,10 @@ pub struct ReindexReport {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MnemosExport {
     pub version: u32,
+    /// Borrados. `default` a propósito: los exports escritos antes de que esto existiera
+    /// —los que ya viven en cualquier repo de sync— se siguen leyendo sin tocarlos.
+    #[serde(default)]
+    pub tombstones: Vec<crate::tombstone::Tombstone>,
     pub facts: Vec<Fact>,
     pub core_memories: Vec<CoreMemory>,
     pub notes: Vec<crate::brain::Note>,
@@ -199,6 +204,8 @@ impl Mnemos {
         sqlx::raw_sql(MIGRATION_SQL_4).execute(&pool).await?;
         // Migration 5: key-check sentinel.
         sqlx::raw_sql(MIGRATION_SQL_5).execute(&pool).await?;
+        // Migration 6: tombstones (deletions that survive a sync).
+        sqlx::raw_sql(MIGRATION_SQL_6).execute(&pool).await?;
 
         // Build cipher: MNEMOS_KEY env var takes precedence over config field.
         let cipher_key = std::env::var("MNEMOS_KEY")
@@ -449,6 +456,7 @@ impl Mnemos {
         self.warm.delete(id).await?;
         let _ = self.vectors.delete(FACTS_COLLECTION, id).await;
         let _ = self.heat.forget(FACTS_COLLECTION, id).await;
+        crate::tombstone::record(&self.pool, crate::tombstone::Kind::Fact, id).await?;
         Ok(())
     }
 
@@ -457,6 +465,7 @@ impl Mnemos {
         self.cold.delete_core(id).await?;
         let _ = self.vectors.delete(CORE_COLLECTION, id).await;
         let _ = self.heat.forget(CORE_COLLECTION, id).await;
+        crate::tombstone::record(&self.pool, crate::tombstone::Kind::Core, id).await?;
         Ok(())
     }
 
@@ -604,7 +613,10 @@ impl Mnemos {
     /// Dump all structured data as a portable JSON snapshot.
     pub async fn export(&self) -> Result<MnemosExport> {
         Ok(MnemosExport {
-            version: 1,
+            // 2: el export lleva lápidas. Un binario viejo ignora el campo y se comporta
+            // como siempre; uno nuevo leyendo un export viejo ve la lista vacía.
+            version: 2,
+            tombstones: crate::tombstone::all(&self.pool).await?,
             facts: self.warm.all().await?,
             core_memories: self.cold.list_core(None).await?,
             notes: self.brain.all_notes().await?,
@@ -623,12 +635,10 @@ impl Mnemos {
         }
         let mut core_added = 0u64;
         for c in dump.core_memories {
-            if self
-                .cold
-                .put_core(&c.category, &c.content, c.importance)
-                .await
-                .is_ok()
-            {
+            // `import_core` y no `put_core`: importar es reconstruir lo que ya existía, no
+            // recordar algo nuevo. Ver la nota en `cold::import_core`.
+            if self.cold.import_core(&c).await.is_ok() {
+                self.maybe_embed_core(&c).await;
                 core_added += 1;
             }
         }
@@ -644,11 +654,43 @@ impl Mnemos {
                 edges_added += 1;
             }
         }
+        // Las lápidas se aplican DESPUÉS de los upserts, y el orden es lo que hace que
+        // funcionen: si se aplicaran antes, la copia que viene en el mismo export
+        // resucitaría lo que la lápida acaba de matar. Un borrado gana siempre a un alta
+        // de la misma sincronización.
+        let mut deletions_applied = 0u64;
+        for t in &dump.tombstones {
+            let existed = match t.kind {
+                crate::tombstone::Kind::Fact => {
+                    let hit = self.warm.delete(&t.id).await.is_ok();
+                    let _ = self.vectors.delete(FACTS_COLLECTION, &t.id).await;
+                    let _ = self.heat.forget(FACTS_COLLECTION, &t.id).await;
+                    hit
+                }
+                crate::tombstone::Kind::Core => {
+                    let hit = self.cold.delete_core(&t.id).await.is_ok();
+                    let _ = self.vectors.delete(CORE_COLLECTION, &t.id).await;
+                    let _ = self.heat.forget(CORE_COLLECTION, &t.id).await;
+                    hit
+                }
+                crate::tombstone::Kind::Note => self.brain.delete_note(&t.id).await.is_ok(),
+                crate::tombstone::Kind::Edge => self.brain.delete_edge(&t.id).await.is_ok(),
+            };
+            if existed {
+                deletions_applied += 1;
+            }
+            // La lápida se guarda también aquí, aunque esta máquina no tuviera el
+            // recuerdo: así se propaga a la siguiente en la cadena en vez de morir en el
+            // primer equipo que ya lo había borrado.
+            crate::tombstone::record(&self.pool, t.kind, &t.id).await?;
+        }
+
         Ok(ImportReport {
             facts_added,
             core_added,
             notes_added,
             edges_added,
+            deletions_applied,
         })
     }
 
@@ -776,6 +818,9 @@ pub struct ImportReport {
     pub core_added: u64,
     pub notes_added: u64,
     pub edges_added: u64,
+    /// Borrados que llegaban en el export y que aquí había algo que borrar.
+    #[serde(default)]
+    pub deletions_applied: u64,
 }
 
 /// Lightweight projection of a vector-search hit. Always available so callers
