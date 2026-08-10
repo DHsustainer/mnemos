@@ -75,6 +75,9 @@ pub struct Fact {
     /// Trust in the source: 1.0 = user-stated, 0.8 = agent-confirmed, 0.5 = inferred.
     #[serde(default = "default_trust")]
     pub trust_level: f32,
+    /// Confidence decayed below the review threshold; the agent should re-validate.
+    #[serde(default)]
+    pub needs_review: bool,
 }
 
 impl Fact {
@@ -96,6 +99,7 @@ impl Fact {
             source_session: None,
             source_agent: default_agent(),
             trust_level: default_trust(),
+            needs_review: false,
         }
     }
 

@@ -48,8 +48,9 @@ impl WarmStore {
         sqlx::query(
             "INSERT INTO facts
                (id, subject, predicate, object, confidence, source_episodes,
-                source_session, source_agent, trust_level, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                source_session, source_agent, trust_level, needs_review,
+                created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(subject, predicate) DO UPDATE SET
                object          = excluded.object,
                confidence      = excluded.confidence,
@@ -57,6 +58,7 @@ impl WarmStore {
                source_session  = excluded.source_session,
                source_agent    = excluded.source_agent,
                trust_level     = excluded.trust_level,
+               needs_review    = excluded.needs_review,
                updated_at      = excluded.updated_at",
         )
         .bind(&f.id)
@@ -68,6 +70,7 @@ impl WarmStore {
         .bind(&f.source_session)
         .bind(&f.source_agent)
         .bind(f.trust_level)
+        .bind(f.needs_review)
         .bind(f.created_at)
         .bind(f.updated_at)
         .execute(&self.pool)
@@ -86,7 +89,8 @@ impl WarmStore {
     pub async fn by_subject(&self, subject: &str) -> Result<Vec<Fact>> {
         let rows = sqlx::query_as::<_, FactRow>(
             "SELECT id, subject, predicate, object, confidence, source_episodes,
-                    source_session, source_agent, trust_level, created_at, updated_at
+                    source_session, source_agent, trust_level, needs_review,
+                    created_at, updated_at
              FROM facts WHERE subject = ?1 ORDER BY updated_at DESC",
         )
         .bind(subject)
@@ -108,7 +112,8 @@ impl WarmStore {
             .join(",");
         let sql = format!(
             "SELECT id, subject, predicate, object, confidence, source_episodes,
-                    source_session, source_agent, trust_level, created_at, updated_at
+                    source_session, source_agent, trust_level, needs_review,
+                    created_at, updated_at
              FROM facts WHERE id IN ({placeholders})"
         );
         let mut q = sqlx::query_as::<_, FactRow>(&sql);
@@ -129,11 +134,38 @@ impl WarmStore {
     pub async fn page(&self, limit: i64, offset: i64) -> Result<Vec<Fact>> {
         let rows = sqlx::query_as::<_, FactRow>(
             "SELECT id, subject, predicate, object, confidence, source_episodes,
-                    source_session, source_agent, trust_level, created_at, updated_at
+                    source_session, source_agent, trust_level, needs_review,
+                    created_at, updated_at
              FROM facts ORDER BY updated_at DESC LIMIT ?1 OFFSET ?2",
         )
         .bind(limit)
         .bind(offset)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| self.decrypt_fact(r)).collect())
+    }
+
+    /// Mark a fact as reviewed: clear `needs_review` and reset confidence to 1.0
+    /// so the decay cycle starts fresh.
+    pub async fn confirm_fact(&self, id: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE facts SET needs_review = 0, confidence = 1.0, updated_at = ?1 WHERE id = ?2",
+        )
+        .bind(chrono::Utc::now())
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Return all facts currently flagged for review.
+    pub async fn needing_review(&self) -> Result<Vec<Fact>> {
+        let rows = sqlx::query_as::<_, FactRow>(
+            "SELECT id, subject, predicate, object, confidence, source_episodes,
+                    source_session, source_agent, trust_level, needs_review,
+                    created_at, updated_at
+             FROM facts WHERE needs_review = 1 ORDER BY updated_at ASC",
+        )
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(|r| self.decrypt_fact(r)).collect())
@@ -163,7 +195,8 @@ impl WarmStore {
         }
         let rows = sqlx::query_as::<_, FactRow>(
             "SELECT id, subject, predicate, object, confidence, source_episodes,
-                    source_session, source_agent, trust_level, created_at, updated_at
+                    source_session, source_agent, trust_level, needs_review,
+                    created_at, updated_at
              FROM facts ORDER BY updated_at DESC LIMIT 5000",
         )
         .fetch_all(&self.pool)
@@ -196,6 +229,8 @@ pub struct DecayReport {
     pub facts_decayed: usize,
     /// Facts deleted because their decayed confidence dropped below the minimum.
     pub facts_pruned: usize,
+    /// Facts marked for review because confidence dropped below the review threshold.
+    pub facts_marked_review: usize,
 }
 
 #[derive(sqlx::FromRow)]
@@ -203,6 +238,7 @@ struct DecayRow {
     id: String,
     confidence: f32,
     updated_at: DateTime<Utc>,
+    needs_review: bool,
 }
 
 impl WarmStore {
@@ -220,13 +256,28 @@ impl WarmStore {
         min_confidence: f32,
         dry_run: bool,
     ) -> Result<DecayReport> {
+        self.decay_with_review(half_life_days, min_confidence, 0.0, dry_run)
+            .await
+    }
+
+    /// Like `decay` but also marks facts as `needs_review` when their confidence
+    /// drops below `review_threshold`. Pass `review_threshold = 0.0` to disable.
+    pub async fn decay_with_review(
+        &self,
+        half_life_days: f32,
+        min_confidence: f32,
+        review_threshold: f32,
+        dry_run: bool,
+    ) -> Result<DecayReport> {
         if half_life_days <= 0.0 {
             return Ok(DecayReport::default());
         }
 
-        let rows = sqlx::query_as::<_, DecayRow>("SELECT id, confidence, updated_at FROM facts")
-            .fetch_all(&self.pool)
-            .await?;
+        let rows = sqlx::query_as::<_, DecayRow>(
+            "SELECT id, confidence, updated_at, needs_review FROM facts",
+        )
+        .fetch_all(&self.pool)
+        .await?;
 
         let now = chrono::Utc::now();
         let mut report = DecayReport::default();
@@ -247,16 +298,32 @@ impl WarmStore {
                         .await?;
                 }
                 report.facts_pruned += 1;
-            } else if new_conf < row.confidence - 0.001 {
-                // Only write when the change is meaningful (> 0.1% drop)
-                if !dry_run {
+            } else {
+                let meaningful_drop = new_conf < row.confidence - 0.001;
+                if meaningful_drop && !dry_run {
                     sqlx::query("UPDATE facts SET confidence = ?1 WHERE id = ?2")
                         .bind(new_conf)
                         .bind(&row.id)
                         .execute(&self.pool)
                         .await?;
                 }
-                report.facts_decayed += 1;
+                if meaningful_drop {
+                    report.facts_decayed += 1;
+                }
+
+                // Mark for review if confidence crossed below the threshold
+                // and the fact isn't already flagged.
+                if review_threshold > 0.0
+                    && new_conf < review_threshold
+                    && !row.needs_review
+                    && !dry_run
+                {
+                    sqlx::query("UPDATE facts SET needs_review = 1 WHERE id = ?1")
+                        .bind(&row.id)
+                        .execute(&self.pool)
+                        .await?;
+                    report.facts_marked_review += 1;
+                }
             }
         }
 
@@ -275,6 +342,7 @@ struct FactRow {
     source_session: Option<String>,
     source_agent: String,
     trust_level: f32,
+    needs_review: bool,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -293,6 +361,7 @@ impl From<FactRow> for Fact {
             source_session: r.source_session,
             source_agent: r.source_agent,
             trust_level: r.trust_level,
+            needs_review: r.needs_review,
         }
     }
 }

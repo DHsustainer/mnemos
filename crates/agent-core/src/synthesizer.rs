@@ -144,10 +144,19 @@ impl Synthesizer for LlmSynthesizer {
         }
 
         let source_ids: Vec<String> = episodes.iter().map(|e| e.id.clone()).collect();
+        // All episodes in a chunk share the same session; use the first one.
+        let session = episodes
+            .first()
+            .map(|e| e.session_id.as_str())
+            .unwrap_or("");
         Ok(deduped
             .into_iter()
             .map(|f| {
-                let mut fact = Fact::new(f.subject, f.predicate, f.object);
+                let mut fact = Fact::new(f.subject, f.predicate, f.object).with_source(
+                    session,
+                    "consolidator",
+                    0.8,
+                );
                 fact.confidence = f.confidence.clamp(0.0, 1.0);
                 fact.source_episodes = source_ids.clone();
                 fact

@@ -32,6 +32,11 @@ pub struct MnemosConfig {
     /// Only effective when `decay_half_life_days > 0`. Default: 0.05.
     #[serde(default = "default_decay_min_confidence")]
     pub decay_min_confidence: f32,
+    /// Facts whose decayed confidence falls below this threshold are flagged
+    /// for review (`needs_review = true`) so the agent can re-validate them.
+    /// Set to 0.0 to disable. Default: 0.3.
+    #[serde(default = "default_decay_review_threshold")]
+    pub decay_review_threshold: f32,
 }
 
 fn default_consolidation_batch() -> i64 {
@@ -48,6 +53,10 @@ fn default_decay_half_life() -> f32 {
 
 fn default_decay_min_confidence() -> f32 {
     0.05
+}
+
+fn default_decay_review_threshold() -> f32 {
+    0.3
 }
 
 fn default_data_dir() -> PathBuf {
@@ -81,6 +90,7 @@ impl Default for MnemosConfig {
             encryption_key: None,
             decay_half_life_days: default_decay_half_life(),
             decay_min_confidence: default_decay_min_confidence(),
+            decay_review_threshold: default_decay_review_threshold(),
         }
     }
 }

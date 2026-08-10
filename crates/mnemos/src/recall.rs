@@ -238,6 +238,9 @@ mod tests {
             text: format!("texto {id}"),
             payload: None,
             score,
+            source_agent: String::new(),
+            source_session: None,
+            trust_level: 0.0,
         }
     }
 

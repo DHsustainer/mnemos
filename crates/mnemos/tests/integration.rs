@@ -832,3 +832,328 @@ async fn decay_prunes_very_stale_facts() {
     let remaining = store.warm().all().await.unwrap();
     assert!(remaining.is_empty());
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Invariantes de procedencia — la procedencia nunca se pierde
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// La procedencia que el sintetizador asigna a los facts consolidados tiene que
+/// sobrevivir al roundtrip: `source_agent="consolidator"`, `source_session` de los
+/// episodios origen, `trust_level=0.8`.
+#[tokio::test]
+async fn provenance_survives_consolidation() {
+    let (_d, store) = fresh().await;
+    let mut ep = Episode::new("session-provenance-test", Role::User, "my name is Daniel");
+    ep.created_at = chrono::Utc::now() - chrono::Duration::days(30);
+    store.hot().append(ep).await.unwrap();
+
+    let c = Consolidator::new(store.clone(), HeuristicSynthesizer);
+    let report = c.run_once().await.unwrap();
+    assert!(
+        report.facts_created >= 1,
+        "debe haber creado al menos un fact"
+    );
+
+    let facts = store.warm().all().await.unwrap();
+    let consolidated = facts
+        .iter()
+        .find(|f| f.subject == "user" || f.subject == "my")
+        .unwrap();
+    assert_eq!(
+        consolidated.source_agent, "consolidator",
+        "el sintetizador debe marcar source_agent='consolidator'"
+    );
+    assert_eq!(
+        consolidated.source_session.as_deref(),
+        Some("session-provenance-test"),
+        "la sesión de los episodios origen debe propagarse"
+    );
+    assert!(
+        (consolidated.trust_level - 0.8).abs() < 1e-4,
+        "trust_level debe ser 0.8 (agente), fue {}",
+        consolidated.trust_level
+    );
+    assert!(
+        !consolidated.source_episodes.is_empty(),
+        "debe tener al menos un episodio origen"
+    );
+}
+
+/// El decay reduce la confianza pero no toca la procedencia: `source_agent`,
+/// `source_session` y `trust_level` deben quedar intactos.
+#[tokio::test]
+async fn provenance_survives_decay() {
+    let (_d, store) = fresh().await;
+
+    let mut f = Fact::new("user", "prefiere", "Rust");
+    f.source_session = Some("session-decay-test".into());
+    f.source_agent = "mcp:test".into();
+    f.trust_level = 0.95;
+    f.confidence = 0.9;
+    store.warm().upsert(f).await.unwrap();
+
+    // Backdate so decay kicks in
+    sqlx::query("UPDATE facts SET updated_at = datetime('now', '-60 days') WHERE subject='user' AND predicate='prefiere'")
+        .execute(store.warm().pool_for_tests())
+        .await
+        .unwrap();
+
+    store.decay_facts(false).await.unwrap();
+
+    let facts = store.warm().by_subject("user").await.unwrap();
+    let stored = facts.iter().find(|f| f.predicate == "prefiere").unwrap();
+    assert_eq!(
+        stored.source_agent, "mcp:test",
+        "source_agent debe sobrevivir al decay"
+    );
+    assert_eq!(
+        stored.source_session.as_deref(),
+        Some("session-decay-test"),
+        "source_session debe sobrevivir al decay"
+    );
+    assert!(
+        (stored.trust_level - 0.95).abs() < 1e-4,
+        "trust_level debe sobrevivir al decay"
+    );
+    // Confidence should have decayed
+    assert!(
+        stored.confidence < 0.9,
+        "la confianza debe haber decaído, fue {}",
+        stored.confidence
+    );
+}
+
+/// La procedencia completa sobrevive a un ciclo export → import, incluyendo
+/// `source_agent`, `source_session`, `trust_level` y `source_episodes`.
+#[tokio::test]
+async fn provenance_survives_export_import() {
+    let (_d_a, a) = fresh().await;
+    let (_d_b, b) = fresh().await;
+
+    let mut f = Fact::new("user", "vive_en", "Bogotá");
+    f.source_session = Some("session-export".into());
+    f.source_agent = "mcp:geo".into();
+    f.trust_level = 0.85;
+    f.source_episodes = vec!["ep-1".into(), "ep-2".into()];
+    a.upsert_fact(f).await.unwrap();
+
+    let c = mnemos::CoreMemory {
+        id: "core-provenance-1".into(),
+        category: "identidad".into(),
+        content: "el usuario vive en Bogotá".into(),
+        importance: 0.9,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        source_session: Some("session-export".into()),
+        source_agent: "mcp:geo".into(),
+        trust_level: 0.85,
+    };
+    a.cold().import_core(&c).await.unwrap();
+
+    let export = a.export().await.unwrap();
+    b.import(export).await.unwrap();
+
+    // Verify fact provenance
+    let b_facts = b.warm().by_subject("user").await.unwrap();
+    let bf = b_facts.iter().find(|f| f.predicate == "vive_en").unwrap();
+    assert_eq!(
+        bf.source_agent, "mcp:geo",
+        "source_agent del fact debe sobrevivir al import"
+    );
+    assert_eq!(
+        bf.source_session.as_deref(),
+        Some("session-export"),
+        "source_session del fact debe sobrevivir al import"
+    );
+    assert!(
+        (bf.trust_level - 0.85).abs() < 1e-4,
+        "trust_level del fact debe sobrevivir al import"
+    );
+    assert_eq!(
+        bf.source_episodes,
+        vec!["ep-1", "ep-2"],
+        "source_episodes debe sobrevivir al import"
+    );
+
+    // Verify core memory provenance
+    let b_cores = b.cold().list_core(Some("identidad")).await.unwrap();
+    let bc = &b_cores[0];
+    assert_eq!(
+        bc.source_agent, "mcp:geo",
+        "source_agent del core debe sobrevivir al import"
+    );
+    assert_eq!(
+        bc.source_session.as_deref(),
+        Some("session-export"),
+        "source_session del core debe sobrevivir al import"
+    );
+    assert!(
+        (bc.trust_level - 0.85).abs() < 1e-4,
+        "trust_level del core debe sobrevivir al import"
+    );
+}
+
+/// La procedencia se preserva correctamente en una base cifrada: el contenido
+/// se cifra en DB pero la procedencia viaja en claro (son metadatos, no contenido
+/// del usuario) y el roundtrip completo funciona.
+#[tokio::test]
+async fn provenance_survives_encrypted_roundtrip() {
+    let (_d, store) = fresh_encrypted().await;
+    assert!(store.is_encrypted());
+
+    let mut f = Fact::new("user", "trabaja_en", "Startup de IA");
+    f.source_session = Some("session-crypto".into());
+    f.source_agent = "user".into();
+    f.trust_level = 1.0;
+    store.warm().upsert(f.clone()).await.unwrap();
+
+    // Read back via API — plaintext
+    let facts = store.warm().by_subject("user").await.unwrap();
+    let stored = facts.iter().find(|x| x.predicate == "trabaja_en").unwrap();
+    assert_eq!(stored.object, "Startup de IA");
+    assert_eq!(stored.source_agent, "user");
+    assert_eq!(stored.source_session.as_deref(), Some("session-crypto"));
+    assert!((stored.trust_level - 1.0).abs() < 1e-4);
+
+    // Raw DB: content (object) must be encrypted
+    let raw_obj: (String,) =
+        sqlx::query_as("SELECT object FROM facts WHERE subject='user' AND predicate='trabaja_en'")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert!(
+        raw_obj.0.starts_with("enc:"),
+        "el contenido debe estar cifrado en DB, got: {}",
+        &raw_obj.0[..raw_obj.0.len().min(30)]
+    );
+
+    // Provenance fields are metadata, stored in plaintext
+    let raw_agent: (String,) = sqlx::query_as(
+        "SELECT source_agent FROM facts WHERE subject='user' AND predicate='trabaja_en'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        raw_agent.0, "user",
+        "source_agent es metadata, viaja en claro"
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Ciclo de revisión de confianza — needs_review
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Un fact con confianza baja se marca como `needs_review` tras el decay.
+#[tokio::test]
+async fn decay_marks_low_confidence_facts_for_review() {
+    let (_d, store) = fresh().await;
+
+    let mut f = Fact::new("user", "gusto", "café");
+    f.confidence = 0.5;
+    store.warm().upsert(f).await.unwrap();
+
+    // Backdate 60 days so decay kicks in hard
+    sqlx::query("UPDATE facts SET updated_at = datetime('now', '-60 days') WHERE subject='user' AND predicate='gusto'")
+        .execute(store.warm().pool_for_tests())
+        .await
+        .unwrap();
+
+    // Decay with review threshold at 0.3 (default)
+    let report = store
+        .warm()
+        .decay_with_review(30.0, 0.05, 0.3, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        report.facts_marked_review, 1,
+        "debe marcar 1 fact para revisión"
+    );
+
+    let needy = store.warm().needing_review().await.unwrap();
+    assert_eq!(needy.len(), 1);
+    assert_eq!(needy[0].subject, "user");
+    assert!(needy[0].needs_review);
+}
+
+/// Confirmar un fact limpia `needs_review` y resetea la confianza.
+#[tokio::test]
+async fn confirming_a_fact_clears_review_flag() {
+    let (_d, store) = fresh().await;
+
+    let mut f = Fact::new("user", "gusto", "café");
+    f.confidence = 0.5;
+    f.needs_review = true;
+    store.warm().upsert(f).await.unwrap();
+
+    store
+        .confirm_fact(
+            &store
+                .warm()
+                .by_subject("user")
+                .await
+                .unwrap()
+                .first()
+                .unwrap()
+                .id,
+        )
+        .await
+        .unwrap();
+
+    let needy = store.warm().needing_review().await.unwrap();
+    assert!(
+        needy.is_empty(),
+        "no debe haber facts pendientes tras confirmar"
+    );
+
+    let facts = store.warm().by_subject("user").await.unwrap();
+    let confirmed = facts.iter().find(|f| f.predicate == "gusto").unwrap();
+    assert!(!confirmed.needs_review);
+    assert!(
+        (confirmed.confidence - 1.0).abs() < 1e-4,
+        "la confianza debe resetearse a 1.0"
+    );
+}
+
+/// Rechazar un fact lo borra.
+#[tokio::test]
+async fn rejecting_a_fact_deletes_it() {
+    let (_d, store) = fresh().await;
+
+    let mut f = Fact::new("user", "gusto", "café");
+    f.needs_review = true;
+    store.warm().upsert(f).await.unwrap();
+
+    let id = store
+        .warm()
+        .by_subject("user")
+        .await
+        .unwrap()
+        .first()
+        .unwrap()
+        .id
+        .clone();
+
+    store.reject_fact(&id).await.unwrap();
+    assert!(
+        store.warm().by_subject("user").await.unwrap().is_empty(),
+        "el fact rechazado debe desaparecer"
+    );
+}
+
+/// `needs_review` sobrevive a export/import.
+#[tokio::test]
+async fn review_flag_survives_export_import() {
+    let (_d_a, a) = fresh().await;
+    let (_d_b, b) = fresh().await;
+
+    let mut f = Fact::new("user", "gusto", "café");
+    f.needs_review = true;
+    a.warm().upsert(f).await.unwrap();
+
+    b.import(a.export().await.unwrap()).await.unwrap();
+
+    let needy = b.warm().needing_review().await.unwrap();
+    assert_eq!(needy.len(), 1, "needs_review debe sobrevivir al import");
+    assert_eq!(needy[0].subject, "user");
+}

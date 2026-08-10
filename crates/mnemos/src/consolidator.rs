@@ -177,6 +177,10 @@ pub struct HeuristicSynthesizer;
 impl Synthesizer for HeuristicSynthesizer {
     async fn extract_facts(&self, episodes: &[Episode]) -> Result<Vec<Fact>> {
         let mut facts = Vec::new();
+        let session = episodes
+            .first()
+            .map(|e| e.session_id.as_str())
+            .unwrap_or("");
         for ep in episodes {
             let lower = ep.content.to_lowercase();
             if let Some(rest) = lower.strip_prefix("my name is ") {
@@ -185,13 +189,18 @@ impl Synthesizer for HeuristicSynthesizer {
                     .next()
                     .unwrap_or("");
                 if !name.is_empty() {
-                    let mut f = Fact::new("user", "name", name);
+                    let mut f =
+                        Fact::new("user", "name", name).with_source(session, "consolidator", 0.8);
                     f.source_episodes.push(ep.id.clone());
                     facts.push(f);
                 }
             }
             if let Some(rest) = lower.strip_prefix("i prefer ") {
-                let mut f = Fact::new("user", "prefers", rest.trim());
+                let mut f = Fact::new("user", "prefers", rest.trim()).with_source(
+                    session,
+                    "consolidator",
+                    0.8,
+                );
                 f.source_episodes.push(ep.id.clone());
                 facts.push(f);
             }

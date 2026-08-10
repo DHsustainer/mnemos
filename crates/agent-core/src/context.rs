@@ -34,8 +34,12 @@ use skills::Skill;
 ///
 /// Las dos capas van en **un solo bloque**: el aviso vale igual para ambas y repetirlo
 /// costaba tokens en cada turno sin decir nada nuevo.
-fn memory_section(fact_lines: &[String], core_lines: &[String]) -> Option<String> {
-    if fact_lines.is_empty() && core_lines.is_empty() {
+fn memory_section(
+    fact_lines: &[String],
+    core_lines: &[String],
+    review_lines: &[String],
+) -> Option<String> {
+    if fact_lines.is_empty() && core_lines.is_empty() && review_lines.is_empty() {
         return None;
     }
     let mut block = String::from(
@@ -55,6 +59,18 @@ fn memory_section(fact_lines: &[String], core_lines: &[String]) -> Option<String
     if !core_lines.is_empty() {
         block.push_str("## memoria central (capa Cold)\n");
         for l in core_lines {
+            block.push_str(l);
+            block.push('\n');
+        }
+    }
+    if !review_lines.is_empty() {
+        block.push_str(
+            "## hechos pendientes de revisión\n\
+             Estos hechos tienen la confianza baja por el paso del tiempo. \n\
+             REVÍSALOS: si siguen siendo ciertos, confírmalos; si ya no, \n\
+             indícalo para que se borren.\n",
+        );
+        for l in review_lines {
             block.push_str(l);
             block.push('\n');
         }
@@ -127,6 +143,18 @@ pub async fn build_system_prompt(
         parts.push(block.trim().to_string());
     }
 
+    // ── Facts pendientes de revisión ─────────────────────────────────────────
+    // Los que el decay marcó como dudosos: se muestran para que el agente decida
+    // si siguen siendo ciertos o hay que borrarlos.
+    let mut review_facts: Vec<mnemos::Fact> = Vec::new();
+    if let Ok(needy) = store.facts_needing_review().await {
+        for f in needy {
+            if f.trust_level >= MIN_TRUST {
+                review_facts.push(f);
+            }
+        }
+    }
+
     // ── Memoria recuperada ───────────────────────────────────────────────────
     // Cada línea lleva su id para que el agente pueda CITAR de dónde sacó algo, y su
     // fiabilidad para que pueda ponderar. Ver `MIN_TRUST` y `memory_block`.
@@ -188,9 +216,27 @@ pub async fn build_system_prompt(
         .iter()
         .take(10)
         .map(|f| {
+            let session = f
+                .source_session
+                .as_deref()
+                .map(|s| format!(" · sesión {}", s))
+                .unwrap_or_default();
+            let episodes = if f.source_episodes.is_empty() {
+                String::new()
+            } else {
+                format!(" · episodios {}", f.source_episodes.join(","))
+            };
             format!(
-                "- {} {} {} [src:{} · confianza {:.2} · origen {} · fiabilidad {:.2}]",
-                f.subject, f.predicate, f.object, f.id, f.confidence, f.source_agent, f.trust_level
+                "- {} {} {} [src:{} · confianza {:.2} · origen {}{}{} · fiabilidad {:.2}]",
+                f.subject,
+                f.predicate,
+                f.object,
+                f.id,
+                f.confidence,
+                f.source_agent,
+                session,
+                episodes,
+                f.trust_level
             )
         })
         .collect();
@@ -198,14 +244,35 @@ pub async fn build_system_prompt(
         .iter()
         .take(8)
         .map(|c| {
+            let session = c
+                .source_session
+                .as_deref()
+                .map(|s| format!(" · sesión {}", s))
+                .unwrap_or_default();
             format!(
-                "- [{}] {} [src:{} · importancia {:.2} · origen {} · fiabilidad {:.2}]",
-                c.category, c.content, c.id, c.importance, c.source_agent, c.trust_level
+                "- [{}] {} [src:{} · importancia {:.2} · origen {}{} · fiabilidad {:.2}]",
+                c.category, c.content, c.id, c.importance, c.source_agent, session, c.trust_level
             )
         })
         .collect();
 
-    if let Some(block) = memory_section(&fact_lines, &core_lines) {
+    let review_lines: Vec<String> = review_facts
+        .iter()
+        .take(5)
+        .map(|f| {
+            let session = f
+                .source_session
+                .as_deref()
+                .map(|s| format!(" · sesión {}", s))
+                .unwrap_or_default();
+            format!(
+                "- [REVISAR] {} {} {} [src:{} · confianza {:.2} · origen {}{}]",
+                f.subject, f.predicate, f.object, f.id, f.confidence, f.source_agent, session
+            )
+        })
+        .collect();
+
+    if let Some(block) = memory_section(&fact_lines, &core_lines, &review_lines) {
         parts.push(block);
     }
 

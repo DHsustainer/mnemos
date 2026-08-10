@@ -83,6 +83,13 @@ async fn apply_provenance_migration(pool: &SqlitePool) -> Result<()> {
             .await?;
     }
 
+    // ── facts: add needs_review column ───────────────────────────────────────
+    if !facts_cols.contains("needs_review") {
+        sqlx::query("ALTER TABLE facts ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0")
+            .execute(pool)
+            .await?;
+    }
+
     // ── dedup facts before creating UNIQUE(subject, predicate) ───────────────
     // Keep the most recently updated row per (subject, predicate); delete the rest.
     sqlx::query(
@@ -290,12 +297,30 @@ impl Mnemos {
         dry_run: bool,
     ) -> crate::error::Result<crate::warm::DecayReport> {
         self.warm
-            .decay(
+            .decay_with_review(
                 self.config.decay_half_life_days,
                 self.config.decay_min_confidence,
+                self.config.decay_review_threshold,
                 dry_run,
             )
             .await
+    }
+
+    /// Mark a fact as reviewed (clears `needs_review` and resets confidence).
+    /// Called when the agent confirms the fact is still valid.
+    pub async fn confirm_fact(&self, id: &str) -> Result<()> {
+        self.warm.confirm_fact(id).await
+    }
+
+    /// Mark a fact as rejected (deletes it). Called when the agent says the
+    /// fact is no longer true.
+    pub async fn reject_fact(&self, id: &str) -> Result<()> {
+        self.forget_fact(id).await
+    }
+
+    /// Return all facts currently flagged for review.
+    pub async fn facts_needing_review(&self) -> Result<Vec<Fact>> {
+        self.warm.needing_review().await
     }
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
@@ -361,6 +386,9 @@ impl Mnemos {
                     "predicate": f.predicate,
                     "object": f.object,
                     "confidence": f.confidence,
+                    "source_agent": f.source_agent,
+                    "source_session": f.source_session,
+                    "trust_level": f.trust_level,
                 });
                 if let Err(e) = self
                     .vectors
@@ -388,6 +416,9 @@ impl Mnemos {
                 let payload = serde_json::json!({
                     "category": c.category,
                     "importance": c.importance,
+                    "source_agent": c.source_agent,
+                    "source_session": c.source_session,
+                    "trust_level": c.trust_level,
                 });
                 if let Err(e) = self
                     .vectors
@@ -431,11 +462,28 @@ impl Mnemos {
             .await?;
         Ok(hits
             .into_iter()
-            .map(|h| SemHit {
-                id: h.id,
-                text: h.text,
-                payload: h.payload,
-                score: h.score,
+            .map(|h| {
+                let prov = h
+                    .payload
+                    .as_deref()
+                    .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok());
+                SemHit {
+                    id: h.id,
+                    text: h.text,
+                    payload: h.payload,
+                    score: h.score,
+                    source_agent: prov
+                        .as_ref()
+                        .and_then(|v| v.get("source_agent")?.as_str().map(String::from))
+                        .unwrap_or_default(),
+                    source_session: prov
+                        .as_ref()
+                        .and_then(|v| v.get("source_session")?.as_str().map(String::from)),
+                    trust_level: prov
+                        .as_ref()
+                        .and_then(|v| v.get("trust_level")?.as_f64().map(|f| f as f32))
+                        .unwrap_or(0.0),
+                }
             })
             .collect())
     }
@@ -448,6 +496,20 @@ impl Mnemos {
     /// (subject, predicate), it is overwritten. Returns the stored Fact.
     pub async fn learn_fact(&self, subject: &str, predicate: &str, object: &str) -> Result<Fact> {
         let f = Fact::new(subject, predicate, object);
+        self.upsert_fact(f).await
+    }
+
+    /// Like `learn_fact` but with explicit provenance tracking.
+    pub async fn learn_fact_with_source(
+        &self,
+        subject: &str,
+        predicate: &str,
+        object: &str,
+        session: &str,
+        agent: &str,
+        trust: f32,
+    ) -> Result<Fact> {
+        let f = Fact::new(subject, predicate, object).with_source(session, agent, trust);
         self.upsert_fact(f).await
     }
 
@@ -504,6 +566,9 @@ impl Mnemos {
                 "predicate": fact.predicate,
                 "object": fact.object,
                 "confidence": fact.confidence,
+                "source_agent": fact.source_agent,
+                "source_session": fact.source_session,
+                "trust_level": fact.trust_level,
             });
             match embedder.embed(&text).await {
                 Ok(v) => {
@@ -542,6 +607,9 @@ impl Mnemos {
             let payload = serde_json::json!({
                 "category": core.category,
                 "importance": core.importance,
+                "source_agent": core.source_agent,
+                "source_session": core.source_session,
+                "trust_level": core.trust_level,
             });
             match embedder.embed(&text).await {
                 Ok(v) => {
@@ -784,6 +852,19 @@ fn keywords(query: &str) -> Vec<String> {
 fn rrf_fuse(semantic: Vec<SemHit>, keyword: Vec<(String, String)>, k: usize) -> Vec<SemHit> {
     use std::collections::HashMap;
     const RRF_K: f32 = 60.0;
+
+    // Preserve provenance from the first semantic hit for each id.
+    let mut prov: HashMap<String, (String, Option<String>, f32)> = HashMap::new();
+    for h in &semantic {
+        prov.entry(h.id.clone()).or_insert_with(|| {
+            (
+                h.source_agent.clone(),
+                h.source_session.clone(),
+                h.trust_level,
+            )
+        });
+    }
+
     let mut acc: HashMap<String, (f32, String, Option<String>)> = HashMap::new();
     for (rank, h) in semantic.into_iter().enumerate() {
         let e = acc.entry(h.id).or_insert((0.0, h.text, h.payload));
@@ -795,11 +876,17 @@ fn rrf_fuse(semantic: Vec<SemHit>, keyword: Vec<(String, String)>, k: usize) -> 
     }
     let mut out: Vec<SemHit> = acc
         .into_iter()
-        .map(|(id, (score, text, payload))| SemHit {
-            id,
-            text,
-            payload,
-            score,
+        .map(|(id, (score, text, payload))| {
+            let p = prov.remove(&id).unwrap_or_default();
+            SemHit {
+                id,
+                text,
+                payload,
+                score,
+                source_agent: p.0,
+                source_session: p.1,
+                trust_level: p.2,
+            }
         })
         .collect();
     out.sort_by(|a, b| {
@@ -831,4 +918,14 @@ pub struct SemHit {
     pub text: String,
     pub payload: Option<String>,
     pub score: f32,
+    /// Agent that produced this memory ('user', 'consolidator', 'mcp:{tool}').
+    /// Populated from the store layer; empty for legacy records.
+    #[serde(default)]
+    pub source_agent: String,
+    /// Session that produced this memory.
+    #[serde(default)]
+    pub source_session: Option<String>,
+    /// Trust in the source: 1.0 = user-stated, 0.8 = agent-confirmed, 0.5 = inferred.
+    #[serde(default)]
+    pub trust_level: f32,
 }
