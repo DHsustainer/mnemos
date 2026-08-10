@@ -500,16 +500,30 @@ async fn search(
 ) -> ApiResult<SearchResults> {
     check_auth(&s, &headers)?;
     let k = q.k.clamp(1, 50);
+    // `recall_*`, no `hybrid_search_*`: la diferencia es que esto registra calor de
+    // uso (ver crates/mnemos/src/recall.rs). Antes de este cambio, /v1/search y las
+    // tools MCP —el camino real por el que un agente recupera memoria— llamaban a la
+    // función pura, así que el calor LFRU que decide qué se promociona a Cold nunca
+    // se alimentaba de uso de verdad, solo de lo que pasara por la GUI de Tauri.
+    // `cache_route` se queda apagado (comportamiento por defecto): esto no cambia el
+    // ranking, solo empieza a contar quién lo usa.
+    let opts = mnemos::RecallOptions {
+        k,
+        touch: true,
+        ..Default::default()
+    };
     let facts =
         s.0.store
-            .hybrid_search_facts(&q.q, k)
+            .recall_facts(&q.q, &opts)
             .await
-            .map_err(internal)?;
+            .map_err(internal)?
+            .hits;
     let core =
         s.0.store
-            .hybrid_search_core(&q.q, k)
+            .recall_core(&q.q, &opts)
             .await
-            .map_err(internal)?;
+            .map_err(internal)?
+            .hits;
     let notes =
         s.0.store
             .brain()

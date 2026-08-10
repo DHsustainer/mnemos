@@ -221,6 +221,35 @@ async fn search_returns_empty_for_empty_store() {
     assert!(json["facts"].as_array().unwrap().is_empty());
 }
 
+/// `/v1/search` tiene que registrar calor de uso, no solo devolver resultados.
+///
+/// Antes de esto, `/v1/search` llamaba a `hybrid_search_facts` —la función pura,
+/// sin efectos— así que ningún cliente HTTP alimentaba el calor LFRU que decide qué
+/// se promociona a Cold: solo la GUI de Tauri lo hacía. `Mnemos` es barato de clonar
+/// (comparte el pool), así que se guarda un handle antes de construir el router para
+/// poder inspeccionar el calor después de la petición.
+#[tokio::test]
+async fn search_registers_usage_heat() {
+    let dir = TempDir::new().unwrap();
+    let store = fresh_store(&dir).await;
+    let heat_handle = store.clone();
+    let fact = store.learn_fact("user", "prefiere", "Rust").await.unwrap();
+    let app = build_router(build_state(store, None, None));
+
+    let resp = app.oneshot(get("/v1/search?q=Rust&k=5")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let heat = heat_handle
+        .heat()
+        .get_many(mnemos::FACTS_COLLECTION, std::slice::from_ref(&fact.id))
+        .await
+        .unwrap();
+    assert!(
+        heat.get(&fact.id).is_some_and(|h| h.heat > 0),
+        "buscar por HTTP debe sumar calor al fact devuelto"
+    );
+}
+
 // ── /v1/tasks ─────────────────────────────────────────────────────────────────
 
 #[tokio::test]

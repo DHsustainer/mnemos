@@ -676,9 +676,17 @@ mod memory {
                 let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10) as usize;
                 // Ranking híbrido RRF (semántica + keyword), igual que memory_recall —
                 // sin embedder degrada a keyword-solo. Cada hit lleva id (para citar /
-                // forget), texto y score de fusión.
-                let facts = store.hybrid_search_facts(query, limit).await?;
-                let core = store.hybrid_search_core(query, limit).await?;
+                // forget), texto y score de fusión. `recall_*` y no `hybrid_search_*`:
+                // esto es lo que un agente usa de verdad para recuperar memoria, así que
+                // tiene que registrar calor (ver crates/mnemos/src/recall.rs) — antes
+                // ningún cliente MCP lo hacía, solo la GUI de Tauri.
+                let opts = mnemos::RecallOptions {
+                    k: limit,
+                    touch: true,
+                    ..Default::default()
+                };
+                let facts = store.recall_facts(query, &opts).await?.hits;
+                let core = store.recall_core(query, &opts).await?.hits;
                 #[derive(Serialize)]
                 struct Out {
                     facts: Vec<mnemos::SemHit>,
@@ -860,13 +868,23 @@ mod memory {
             "memory_recall" => {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                 let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10) as usize;
-                let hits = store.hybrid_search_facts(query, limit).await?;
+                let opts = mnemos::RecallOptions {
+                    k: limit,
+                    touch: true,
+                    ..Default::default()
+                };
+                let hits = store.recall_facts(query, &opts).await?.hits;
                 Ok(budgeted_lines(hits.into_iter().map(|h| h.text)))
             }
             "memory_recall_core" => {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                 let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10) as usize;
-                let hits = store.hybrid_search_core(query, limit).await?;
+                let opts = mnemos::RecallOptions {
+                    k: limit,
+                    touch: true,
+                    ..Default::default()
+                };
+                let hits = store.recall_core(query, &opts).await?.hits;
                 Ok(budgeted_lines(hits.into_iter().map(|h| h.text)))
             }
             other => anyhow::bail!("unknown memory tool: {other}"),

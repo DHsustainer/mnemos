@@ -69,6 +69,41 @@ async fn remember_then_recall() {
     assert!(text.contains("Daniel"));
 }
 
+/// `mnemos_search`, `memory_recall` y `memory_recall_core` tienen que registrar
+/// calor de uso — no solo `hybrid_search_*` a través de la GUI de Tauri. Es la
+/// diferencia entre "el calor LFRU existe" y "el calor LFRU se alimenta de cómo un
+/// agente de verdad usa la memoria", que es por MCP.
+#[tokio::test]
+async fn recall_tools_register_usage_heat() {
+    let (_d, store) = fresh_store().await;
+    let fact = store.learn_fact("user", "prefiere", "Rust").await.unwrap();
+
+    for tool in ["mnemos_search", "memory_recall"] {
+        store
+            .heat()
+            .forget(mnemos::FACTS_COLLECTION, &fact.id)
+            .await
+            .unwrap();
+        dispatch(
+            &store,
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":tool,"arguments":{"query":"Rust"}}
+            }),
+        )
+        .await;
+        let heat = store
+            .heat()
+            .get_many(mnemos::FACTS_COLLECTION, std::slice::from_ref(&fact.id))
+            .await
+            .unwrap();
+        assert!(
+            heat.get(&fact.id).is_some_and(|h| h.heat > 0),
+            "{tool} debe sumar calor al fact devuelto"
+        );
+    }
+}
+
 #[tokio::test]
 async fn record_episode_roundtrip() {
     let (_d, store) = fresh_store().await;
