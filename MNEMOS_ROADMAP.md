@@ -240,7 +240,10 @@ binario) y a esta escala la fuerza bruta sobra. `sqlite-vec` o ANN quedan como o
 futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
 
 - [x] **Almacén vectorial brute-force** (`vec.rs`): tabla `vec_items`, coseno en Rust,
-      siempre activo (sin feature). `store.rs` cableado; `lance.rs` queda como legacy gated.
+      siempre activo (sin feature). `store.rs` cableado. **(2026-08-10): `lance.rs` y la
+      feature `lance` se borraron del todo** — quedaban como legacy gated sin ningún
+      consumidor ni en CI ni en ningún build documentado, puro peso muerto arrastrando
+      lancedb/arrow-array/arrow-schema como deps opcionales.
 - [x] **Búsqueda semántica activa** cuando hay embedder; degrada a keyword (FTS) si no.
       Verificado end-to-end con `semantic_search_roundtrip_with_embedder` (coseno ≈ 1.0). ✅
 - [x] **Modelo multilingüe:** `BGESmallEN` → `paraphrase-multilingual-MiniLM-L12-v2`
@@ -509,19 +512,31 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
 
 ### 🎯 Fidelidad (faithfulness)
 
-- [ ] **Procedencia + citas.** Cada memoria guarda origen (sesión, agente, mensaje, ts,
-      confianza). Al recuperar, devolver `source_id` para que el agente **cite** y no
-      invente. **← prioridad #2** (barato y muy diferenciador).
-- [ ] **Confianza + ciclo de revisión.** `confidence` que decae; lo viejo/dudoso pasa a
-      `needs_review` y resurge para re-validar. Evita creencias rancias.
+- [x] **Procedencia + citas.** Cada `Fact`/`CoreMemory` guarda `source_session`,
+      `source_agent` y `trust_level` (`types.rs`); `learn_fact_with_source` los
+      escribe, y `SemHit` los devuelve en recall/búsqueda para que el agente **cite**
+      en vez de inventar. `context.rs` los expone en el bloque de memoria inyectado.
+- [x] **Confianza + ciclo de revisión.** `Fact.needs_review` + `decay_review_threshold`
+      (config): la confianza que decae por debajo del umbral marca la memoria para
+      revisión en vez de borrarla en silencio. `confirm_fact`/`reject_fact`/
+      `facts_needing_review` cierran el ciclo; `context.rs` muestra un bloque
+      "hechos pendientes de revisión" cuando los hay.
 
 ### 🔒 Robustez + privacidad universal (derecho de todos, configurable)
 
-- [ ] **Cifrado en reposo** del SQLite (opt-in, una sola flag). **← prioridad #3.**
+- [x] **Cifrado en reposo** del SQLite (opt-in, una sola flag `encryption_key` /
+      `MNEMOS_KEY`). XChaCha20-Poly1305 a nivel de campo (`cipher.rs`); `keyguard.rs`
+      se niega a abrir con la clave equivocada en vez de mezclar texto plano y cifrado
+      en silencio.
 - [ ] **Sensibilidad por memoria + redacción** (`<private>…</private>`) + **políticas de
       retención / olvido verificable**. Universal — útil a cualquiera, no solo a "regulados".
-- [ ] **Concurrencia multi-agente segura:** WAL + cola de escritura + transacciones, para que
-      varios clientes escriban sin corromper (clave para "adoptado por cualquier agente").
+- [x] **Concurrencia multi-agente segura:** WAL + `busy_timeout` explícito (10s,
+      `store.rs`) en vez de una cola de escritura propia — SQLite en WAL ya serializa
+      los escritores; `busy_timeout` hace que el segundo espere en vez de fallar al
+      instante con "database is locked". Verificado con escritores concurrentes reales
+      contra el mismo fichero, incluyendo dos `Mnemos`/pools independientes abiertas a
+      la vez (la aproximación más fiel a "dos procesos") — ver
+      `crates/mnemos/tests/concurrency.rs`.
 
 ### ✨ Único (el foso real)
 
