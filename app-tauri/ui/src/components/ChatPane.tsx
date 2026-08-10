@@ -27,6 +27,23 @@ type ChatStreamPayload =
   | { kind: "done" }
   | { kind: "error"; message: string };
 
+/** Cuántos episodios recientes se piden al restaurar. Generoso pero acotado: no hay
+ *  paginación hacia atrás aquí, así que una conversación más larga que esto pierde
+ *  el principio — aceptable para una vista de "sigue donde lo dejaste", no pensada
+ *  para releer un historial entero. */
+const HISTORY_LIMIT = 100;
+
+/** `hot().recent_offset` solo conoce `Role` (user/assistant/system/tool); `Turn`
+ *  solo modela user/assistant, que es lo único que la conversación necesita mostrar
+ *  al restaurar — el detalle de qué herramientas se llamaron ya no está disponible
+ *  una vez pasó el turno en vivo, y reconstruirlo desde el episodio no aporta nada
+ *  que el propio texto no diga. */
+function episodeToTurn(role: string, text: string): Turn | null {
+  if (role === "user") return { role: "user", text };
+  if (role === "assistant") return { role: "assistant", text, tools: [], streaming: false };
+  return null;
+}
+
 export default function ChatPane({
   disabled,
   session,
@@ -37,7 +54,48 @@ export default function ChatPane({
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loadingHistory, setLoadingHistory] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Restaura el historial al entrar a una sesión o cambiar de una a otra — antes
+  // esto no existía y cambiar de pestaña, o simplemente reabrir la app, vaciaba la
+  // conversación visible aunque el motor la siguiera guardando en Hot.
+  //
+  // Depende también de `disabled`: al montar la app, `boot` todavía no ha terminado
+  // y este componente ya está montado, así que sin este guard la primera petición
+  // fallaría contra un backend sin arrancar y —al no depender de `disabled`— nunca
+  // se reintentaría cuando el arranque sí termina.
+  useEffect(() => {
+    if (disabled) return;
+    let cancelled = false;
+    setTurns([]);
+    setLoadingHistory(true);
+    invoke<{ items: { role: string; content: string }[] }>("recent_memory", {
+      session,
+      limit: HISTORY_LIMIT,
+    })
+      .then((page) => {
+        if (cancelled) return;
+        // La consulta viene del más nuevo al más viejo (para paginar hacia atrás);
+        // una conversación se lee de arriba abajo, así que se invierte aquí.
+        const restored = page.items
+          .slice()
+          .reverse()
+          .map((e) => episodeToTurn(e.role, e.content))
+          .filter((t): t is Turn => t !== null);
+        setTurns(restored);
+      })
+      .catch(() => {
+        // Sin historial que restaurar no es un error que deba interrumpir el chat:
+        // sesión nueva, o el store aún no tiene nada para esta — se empieza en blanco.
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingHistory(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session, disabled]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -132,7 +190,10 @@ export default function ChatPane({
   return (
     <div className="flex h-full flex-col">
       <div ref={scrollRef} className="flex-1 overflow-auto p-6 space-y-4">
-        {turns.length === 0 && (
+        {turns.length === 0 && loadingHistory && (
+          <div className="text-text-muted text-sm">Loading conversation…</div>
+        )}
+        {turns.length === 0 && !loadingHistory && (
           <div className="text-text-muted text-sm">
             Configure a provider + API key in Settings, then ask anything.
           </div>
