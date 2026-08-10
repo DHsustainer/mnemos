@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Network,
@@ -13,6 +13,7 @@ import {
   ZoomIn,
   ZoomOut,
   Maximize2,
+  Focus,
 } from "lucide-react";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -454,6 +455,8 @@ function NoteDetail({
   note,
   edges,
   notes,
+  isolated,
+  onToggleIsolate,
   onEdit,
   onDelete,
   onConnect,
@@ -463,6 +466,9 @@ function NoteDetail({
   note: Note;
   edges: Edge[];
   notes: Note[];
+  /** Si el grafo de fondo muestra solo esta nota + sus vecinos directos. */
+  isolated: boolean;
+  onToggleIsolate: () => void;
   onEdit: () => void;
   onDelete: () => void;
   onConnect: () => void;
@@ -483,6 +489,17 @@ function NoteDetail({
       <div className="flex items-center justify-between px-4 py-3 border-b border-border">
         <span className="text-xs text-text-muted font-medium uppercase tracking-wider">Nota</span>
         <div className="flex items-center gap-1">
+          <button
+            onClick={onToggleIsolate}
+            title={isolated ? "Mostrar todo el grafo" : "Aislar esta nota y sus vecinos"}
+            className={`p-1.5 rounded transition-colors ${
+              isolated
+                ? "text-warm bg-surface-2"
+                : "text-text-dim hover:text-warm hover:bg-surface-2"
+            }`}
+          >
+            <Focus size={14} />
+          </button>
           <button
             onClick={onEdit}
             title="Editar"
@@ -1257,6 +1274,11 @@ export default function BrainPane() {
   const [edges, setEdges] = useState<Edge[]>([]);
   const [search, setSearch] = useState("");
   const [selectedNote, setSelectedNote] = useState<Note | null>(null);
+  // Aislar: en vez de atenuar el resto del grafo (lo que ya hacía GraphView al
+  // seleccionar un nodo), lo QUITA — deja solo la nota y sus vecinos directos.
+  // Con un grafo grande, atenuar sigue dibujando cientos de nodos de fondo; esto
+  // es lo que de verdad hace falta para mirar un rincón del grafo sin ruido.
+  const [isolate, setIsolate] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showNoteModal, setShowNoteModal] = useState(false);
   const [editingNote, setEditingNote] = useState<Note | null>(null);
@@ -1337,6 +1359,21 @@ export default function BrainPane() {
     setEditingNote(note);
     setShowNoteModal(true);
   }
+
+  // Vecinos directos de la nota seleccionada — mismo cálculo que ya hacía
+  // GraphView para atenuar, reutilizado aquí para filtrar de verdad.
+  const { visibleNotes, visibleEdges } = useMemo(() => {
+    if (!isolate || !selectedNote) return { visibleNotes: notes, visibleEdges: edges };
+    const keep = new Set([selectedNote.id]);
+    for (const e of edges) {
+      if (e.from_id === selectedNote.id) keep.add(e.to_id);
+      if (e.to_id === selectedNote.id) keep.add(e.from_id);
+    }
+    return {
+      visibleNotes: notes.filter((n) => keep.has(n.id)),
+      visibleEdges: edges.filter((e) => keep.has(e.from_id) && keep.has(e.to_id)),
+    };
+  }, [isolate, selectedNote, notes, edges]);
 
   // ── Empty state
 
@@ -1453,8 +1490,8 @@ export default function BrainPane() {
         /* Graph */
         <div className="flex-1 relative overflow-hidden">
           <GraphView
-            notes={notes}
-            edges={edges}
+            notes={visibleNotes}
+            edges={visibleEdges}
             search={search}
             selectedId={selectedNote?.id ?? null}
             onNodeClick={handleNodeClick}
@@ -1467,6 +1504,8 @@ export default function BrainPane() {
               note={selectedNote}
               edges={edges}
               notes={notes}
+              isolated={isolate}
+              onToggleIsolate={() => setIsolate((v) => !v)}
               onEdit={() => {
                 setEditingNote(selectedNote);
                 setShowNoteModal(true);
@@ -1474,7 +1513,10 @@ export default function BrainPane() {
               onDelete={() => deleteNote(selectedNote.id)}
               onConnect={() => setShowConnectModal(true)}
               onDeleteEdge={deleteEdge}
-              onClose={() => setSelectedNote(null)}
+              onClose={() => {
+                setSelectedNote(null);
+                setIsolate(false);
+              }}
             />
           )}
         </div>
