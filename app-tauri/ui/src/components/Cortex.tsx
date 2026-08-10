@@ -15,6 +15,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { friendlyError } from "@/lib/errors";
 
 export type CortexCell = {
   id: string;
@@ -66,7 +67,7 @@ export default function Cortex({ flashIds }: { flashIds: string[] }) {
       setData(await invoke<CortexData>("memory_cortex"));
       setError(null);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 

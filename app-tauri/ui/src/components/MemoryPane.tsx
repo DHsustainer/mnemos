@@ -1,11 +1,52 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { friendlyError } from "@/lib/errors";
 import Cortex from "./Cortex";
 
 type Layer = "hot" | "warm" | "cold" | "search" | "cortex";
 const PAGE_SIZE = 25;
 
-type Page = { items: any[]; total: number; offset: number; limit: number };
+/** Un fact tal como lo serializa `mnemos::Fact` (crates/mnemos/src/types.rs). */
+type Fact = {
+  id: string;
+  subject: string;
+  predicate: string;
+  object: string;
+  confidence: number;
+  source_episodes: string[];
+  created_at: string;
+  updated_at: string;
+  source_session?: string | null;
+  source_agent: string;
+  trust_level: number;
+  needs_review: boolean;
+};
+
+/** `mnemos::CoreMemory`. */
+type CoreMemory = {
+  id: string;
+  category: string;
+  content: string;
+  importance: number;
+  created_at: string;
+  updated_at: string;
+  source_session?: string | null;
+  source_agent: string;
+  trust_level: number;
+};
+
+/** `mnemos::Episode`. */
+type Episode = {
+  id: string;
+  session_id: string;
+  role: string;
+  content: string;
+  metadata?: unknown;
+  created_at: string;
+  expires_at?: string | null;
+};
+
+type Page<T> = { items: T[]; total: number; offset: number; limit: number };
 
 type Stats = {
   facts: number;
@@ -64,7 +105,7 @@ function DeleteButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-function FactCard({ fact, onForget }: { fact: any; onForget?: () => void }) {
+function FactCard({ fact, onForget }: { fact: Fact; onForget?: () => void }) {
   return (
     <div className="border border-border rounded-md p-3 bg-surface text-sm">
       <div className="flex items-start justify-between gap-2">
@@ -87,7 +128,7 @@ function FactCard({ fact, onForget }: { fact: any; onForget?: () => void }) {
   );
 }
 
-function CoreCard({ core, onForget }: { core: any; onForget?: () => void }) {
+function CoreCard({ core, onForget }: { core: CoreMemory; onForget?: () => void }) {
   return (
     <div className="border border-border rounded-md p-3 bg-surface text-sm">
       <div className="flex items-start justify-between gap-2">
@@ -108,7 +149,7 @@ function CoreCard({ core, onForget }: { core: any; onForget?: () => void }) {
   );
 }
 
-function EpisodeCard({ ep }: { ep: any }) {
+function EpisodeCard({ ep }: { ep: Episode }) {
   const role = typeof ep.role === "string" ? ep.role : JSON.stringify(ep.role);
   return (
     <div className="border border-border rounded-md p-3 bg-surface text-sm">
@@ -154,7 +195,12 @@ function HitCard({ hit, kind }: { hit: SemHit; kind: "fact" | "core" }) {
 
 export default function MemoryPane({ session }: { session: string }) {
   const [layer, setLayer] = useState<Layer>("cold");
-  const [page, setPage] = useState<Page>({ items: [], total: 0, offset: 0, limit: PAGE_SIZE });
+  const [page, setPage] = useState<Page<Fact | CoreMemory | Episode>>({
+    items: [],
+    total: 0,
+    offset: 0,
+    limit: PAGE_SIZE,
+  });
   const [hits, setHits] = useState<{ kind: "fact" | "core"; hit: SemHit }[]>([]);
   const [searched, setSearched] = useState(false);
   const [offset, setOffset] = useState(0);
@@ -186,7 +232,7 @@ export default function MemoryPane({ session }: { session: string }) {
     try {
       if (layer === "hot") {
         setPage(
-          await invoke<Page>("recent_memory", {
+          await invoke<Page<Episode>>("recent_memory", {
             session,
             limit: PAGE_SIZE,
             offset: off,
@@ -194,11 +240,11 @@ export default function MemoryPane({ session }: { session: string }) {
         );
       } else if (layer === "warm") {
         setPage(
-          await invoke<Page>("list_facts", { limit: PAGE_SIZE, offset: off })
+          await invoke<Page<Fact>>("list_facts", { limit: PAGE_SIZE, offset: off })
         );
       } else if (layer === "cold") {
         setPage(
-          await invoke<Page>("list_core", { limit: PAGE_SIZE, offset: off })
+          await invoke<Page<CoreMemory>>("list_core", { limit: PAGE_SIZE, offset: off })
         );
       } else if (layer === "search") {
         if (!query.trim()) return;
@@ -216,7 +262,7 @@ export default function MemoryPane({ session }: { session: string }) {
       }
       loadStats();
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -243,7 +289,7 @@ export default function MemoryPane({ session }: { session: string }) {
       setOffset(0);
       refresh(0);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -252,7 +298,7 @@ export default function MemoryPane({ session }: { session: string }) {
       await invoke(kind === "fact" ? "forget_fact" : "forget_core", { id });
       refresh();
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -260,11 +306,11 @@ export default function MemoryPane({ session }: { session: string }) {
     setConsolidating(true);
     setError(null);
     try {
-      const report = await invoke<any>("consolidate_now");
+      const report = await invoke<Record<string, unknown>>("consolidate_now");
       setStatusNote(`consolidated: ${JSON.stringify(report)}`.slice(0, 200));
       refresh();
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setConsolidating(false);
     }
@@ -443,14 +489,14 @@ export default function MemoryPane({ session }: { session: string }) {
         ) : page.items.length === 0 && !error ? (
           <div className="text-text-muted text-sm">empty</div>
         ) : layer === "hot" ? (
-          page.items.map((ep: any) => <EpisodeCard key={ep.id} ep={ep} />)
+          page.items.map((ep) => <EpisodeCard key={ep.id} ep={ep as Episode} />)
         ) : layer === "warm" ? (
-          page.items.map((f: any) => (
-            <FactCard key={f.id} fact={f} onForget={() => forget("fact", f.id)} />
+          page.items.map((f) => (
+            <FactCard key={f.id} fact={f as Fact} onForget={() => forget("fact", f.id)} />
           ))
         ) : (
-          page.items.map((c: any) => (
-            <CoreCard key={c.id} core={c} onForget={() => forget("core", c.id)} />
+          page.items.map((c) => (
+            <CoreCard key={c.id} core={c as CoreMemory} onForget={() => forget("core", c.id)} />
           ))
         )}
       </div>

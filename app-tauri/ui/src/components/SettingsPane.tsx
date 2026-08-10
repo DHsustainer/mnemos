@@ -15,6 +15,7 @@ import { Separator } from "@/components/ui/separator";
 import { Field, PAGE_INSET_X, Section } from "@/components/ui/layout";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ErrorState, LoaderPanel } from "@/components/ui/states";
+import { friendlyError } from "@/lib/errors";
 import Maintenance from "./Maintenance";
 
 /*
@@ -24,7 +25,45 @@ import Maintenance from "./Maintenance";
 */
 const NONE = "__none__";
 
-type Cfg = any;
+/** Un proveedor LLM tal como lo serializa `ProviderConfig`
+ *  (crates/llm-router/src/config.rs). `extra` son pares sueltos que algunos
+ *  proveedores usan (p. ej. `name` en openai-compat) — se preservan tal cual
+ *  aunque el formulario no los edite. */
+interface ProviderEntry {
+  api_key?: string | null;
+  api_key_env?: string | null;
+  base_url?: string | null;
+  extra?: Record<string, string>;
+  // `updateProvider` escribe por nombre de campo dinámico (viene de un prop
+  // `onChange(field, value)` compartido entre inputs) — de ahí la firma abierta,
+  // en vez de forzar cada call site a acotar el literal.
+  [field: string]: string | Record<string, string> | null | undefined;
+}
+
+/** `AppConfig` tal como lo serializa serde (crates/mnemos-core/src/config.rs).
+ *  No todos los campos se editan desde el formulario — `mcp_servers`,
+ *  `second_brain_roots`, `webhooks`, etc. viajan intactos vía spread cuando se
+ *  guarda, así que siguen siendo `unknown` en vez de inventarles una forma que
+ *  este componente no usa. */
+interface Cfg {
+  identity: string;
+  llm: {
+    default?: string | null;
+    fallback?: string | null;
+    providers: Record<string, ProviderEntry>;
+  };
+  consolidation_model?: string | null;
+  local_llm?: {
+    enabled: boolean;
+    command?: string | null;
+    args?: string[];
+    base_url?: string | null;
+    startup_timeout_secs?: number;
+  };
+  mnemos?: Record<string, unknown>;
+  embedder?: Record<string, unknown>;
+  [key: string]: unknown;
+}
 
 /**
  * Catálogo de proveedores. `id` es la clave que espera `llm-router`
@@ -228,7 +267,7 @@ export default function SettingsPane({ disabled }: { disabled: boolean }) {
       setCfg(c);
       setRaw(JSON.stringify(c, null, 2));
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -240,6 +279,7 @@ export default function SettingsPane({ disabled }: { disabled: boolean }) {
     setStatus(null);
     setError(null);
     let body: Cfg;
+    if (!cfg) return;
     if (mode === "json") {
       try {
         body = JSON.parse(raw);
@@ -256,14 +296,15 @@ export default function SettingsPane({ disabled }: { disabled: boolean }) {
       setStatus("Guardado. El agente se reinició con la nueva configuración.");
       await load();
     } catch (e) {
-      setError(`No se pudo guardar: ${e}`);
+      setError(`No se pudo guardar: ${friendlyError(e)}`);
     } finally {
       setSaving(false);
     }
   }
 
   function updateProvider(id: string, field: string, value: string) {
-    setCfg((prev: Cfg) => {
+    setCfg((prev) => {
+      if (!prev) return prev;
       const providers = { ...(prev.llm?.providers ?? {}) };
       const next = { ...(providers[id] ?? {}), [field]: value };
       // Un campo vacío se borra en vez de guardarse como "": así el config no
@@ -275,7 +316,8 @@ export default function SettingsPane({ disabled }: { disabled: boolean }) {
   }
 
   function removeProvider(id: string) {
-    setCfg((prev: Cfg) => {
+    setCfg((prev) => {
+      if (!prev) return prev;
       const providers = { ...(prev.llm?.providers ?? {}) };
       delete providers[id];
       return { ...prev, llm: { ...prev.llm, providers } };

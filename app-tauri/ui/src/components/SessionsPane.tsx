@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { friendlyError } from "@/lib/errors";
+import { Loader } from "@/components/ui/states";
 
 type Session = {
   id: string;
@@ -18,6 +20,10 @@ export default function SessionsPane({
   onSelect: (id: string) => void;
 }) {
   const [sessions, setSessions] = useState<Session[]>([]);
+  // `null` = todavía no se ha cargado nada; `[]` = cargado y vacío de verdad. Sin
+  // esta distinción, el primer render (lista vacía por estado inicial) es
+  // indistinguible de "no hay sesiones" hasta que responde el backend.
+  const [loading, setLoading] = useState(true);
   const [draft, setDraft] = useState({ id: "", label: "" });
   const [status, setStatus] = useState<string | null>(null);
 
@@ -25,12 +31,15 @@ export default function SessionsPane({
     try {
       setSessions(await invoke<Session[]>("sessions_list"));
     } catch (e) {
-      setStatus(String(e));
+      setStatus(friendlyError(e));
+    } finally {
+      setLoading(false);
     }
   }
 
   useEffect(() => {
     if (!disabled) refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [disabled]);
 
   async function create() {
@@ -43,7 +52,7 @@ export default function SessionsPane({
       setDraft({ id: "", label: "" });
       refresh();
     } catch (e) {
-      setStatus(String(e));
+      setStatus(friendlyError(e));
     }
   }
 
@@ -52,7 +61,7 @@ export default function SessionsPane({
       await invoke("session_upsert", { id, label });
       refresh();
     } catch (e) {
-      setStatus(String(e));
+      setStatus(friendlyError(e));
     }
   }
 
@@ -65,7 +74,7 @@ export default function SessionsPane({
       await invoke("session_delete", { id });
       refresh();
     } catch (e) {
-      setStatus(String(e));
+      setStatus(friendlyError(e));
     }
   }
 
@@ -105,10 +114,12 @@ export default function SessionsPane({
       )}
 
       <div className="space-y-2">
-        {sessions.length === 0 && (
+        {loading ? (
+          <Loader label="Cargando sesiones" />
+        ) : sessions.length === 0 ? (
           <div className="text-text-muted text-sm">no sessions yet</div>
-        )}
-        {sessions.map((s) => (
+        ) : (
+          sessions.map((s) => (
           <div
             key={s.id}
             className={`border rounded p-3 text-sm flex justify-between items-center gap-3 ${
@@ -152,7 +163,8 @@ export default function SessionsPane({
               </button>
             </div>
           </div>
-        ))}
+          ))
+        )}
       </div>
     </div>
   );

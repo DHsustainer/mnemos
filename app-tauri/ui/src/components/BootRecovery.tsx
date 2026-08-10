@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, Copy, FileWarning, RotateCw, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { friendlyError } from "@/lib/errors";
 
 /**
  * Qué hacer cuando `boot` falla.
@@ -82,7 +83,7 @@ export default function BootRecovery({
       try {
         setRaw(await invoke<string>("read_raw_config"));
       } catch (e) {
-        setRaw(`# no se pudo leer el config: ${String(e)}`);
+        setRaw(`# no se pudo leer el config: ${friendlyError(e)}`);
       }
     }
   }
@@ -95,7 +96,7 @@ export default function BootRecovery({
       await invoke("write_raw_config", { yaml: raw });
       onRetry();
     } catch (e) {
-      setSaveError(String(e));
+      setSaveError(friendlyError(e));
     } finally {
       setSaving(false);
     }

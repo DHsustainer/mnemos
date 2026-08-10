@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { friendlyError } from "@/lib/errors";
+import { Loader } from "@/components/ui/states";
 
 type InstalledSkill = {
   id: string;
@@ -36,6 +38,7 @@ export default function SkillsPane({
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   async function refresh() {
     setStatus(null);
@@ -43,7 +46,9 @@ export default function SkillsPane({
       setInstalled(await invoke<InstalledSkill[]>("skills_installed"));
       setActive(await invoke<ActiveSkill[]>("skills_active", { session }));
     } catch (e) {
-      setStatus(String(e));
+      setStatus(friendlyError(e));
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -60,7 +65,7 @@ export default function SkillsPane({
       setStatus("registry synced");
       doSearch();
     } catch (e) {
-      setStatus(`sync failed: ${e}`);
+      setStatus(`sync failed: ${friendlyError(e)}`);
     } finally {
       setBusy(false);
     }
@@ -71,7 +76,7 @@ export default function SkillsPane({
       const hits = await invoke<RegistryEntry[]>("skills_search", { query });
       setRegistry(hits);
     } catch (e) {
-      setStatus(`search failed: ${e}`);
+      setStatus(`search failed: ${friendlyError(e)}`);
     }
   }
 
@@ -83,7 +88,7 @@ export default function SkillsPane({
       setStatus(`installed ${id}`);
       refresh();
     } catch (e) {
-      setStatus(`install failed: ${e}`);
+      setStatus(`install failed: ${friendlyError(e)}`);
     } finally {
       setBusy(false);
     }
@@ -96,7 +101,7 @@ export default function SkillsPane({
       setStatus(`uninstalled ${id}`);
       refresh();
     } catch (e) {
-      setStatus(`uninstall failed: ${e}`);
+      setStatus(`uninstall failed: ${friendlyError(e)}`);
     } finally {
       setBusy(false);
     }
@@ -107,7 +112,7 @@ export default function SkillsPane({
       await invoke("skills_activate", { session, id });
       refresh();
     } catch (e) {
-      setStatus(`activate failed: ${e}`);
+      setStatus(`activate failed: ${friendlyError(e)}`);
     }
   }
 
@@ -116,7 +121,7 @@ export default function SkillsPane({
       await invoke("skills_deactivate", { session, id });
       refresh();
     } catch (e) {
-      setStatus(`deactivate failed: ${e}`);
+      setStatus(`deactivate failed: ${friendlyError(e)}`);
     }
   }
 
@@ -143,10 +148,14 @@ export default function SkillsPane({
             refresh
           </button>
         </header>
-        {installed.length === 0 && (
-          <div className="text-text-muted text-sm">
-            none installed yet — search the registry below.
-          </div>
+        {loading ? (
+          <Loader label="Cargando skills" />
+        ) : (
+          installed.length === 0 && (
+            <div className="text-text-muted text-sm">
+              none installed yet — search the registry below.
+            </div>
+          )
         )}
         <div className="space-y-2">
           {installed.map((s) => (

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { friendlyError } from "@/lib/errors";
 import Markdown from "./Markdown";
 
 type Turn =
@@ -176,7 +177,7 @@ export default function ChatPane({
         const copy = [...prev];
         copy[copy.length - 1] = {
           ...last,
-          text: last.text + `\n[error: ${String(e)}]`,
+          text: last.text + `\n[error: ${friendlyError(e)}]`,
           streaming: false,
         };
         return copy;
