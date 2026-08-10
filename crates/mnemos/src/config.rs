@@ -99,7 +99,4 @@ impl MnemosConfig {
     pub fn sqlite_path(&self) -> PathBuf {
         self.data_dir.join("mnemos.db")
     }
-    pub fn lance_path(&self) -> PathBuf {
-        self.data_dir.join("lance")
-    }
 }

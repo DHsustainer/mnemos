@@ -24,8 +24,6 @@ pub mod tombstone;
 pub mod types;
 pub mod warm;
 
-#[cfg(feature = "lance")]
-pub mod lance;
 pub mod vec;
 
 pub use brain::{BrainStore, Edge, GraphResult, Note, Task};

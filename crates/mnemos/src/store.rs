@@ -346,8 +346,8 @@ impl Mnemos {
         self.vacuum().await
     }
 
-    /// Upsert a Fact in Warm + (if embedder + lance available) write an embedding
-    /// to the `facts` collection.
+    /// Upsert a Fact in Warm + (if there is an embedder) write an embedding to
+    /// the `facts` collection.
     pub async fn upsert_fact(&self, f: Fact) -> Result<Fact> {
         let stored = self.warm.upsert(f).await?;
         self.maybe_embed_fact(&stored).await;
@@ -919,8 +919,7 @@ pub struct ImportReport {
     pub deletions_applied: u64,
 }
 
-/// Lightweight projection of a vector-search hit. Always available so callers
-/// can compile without the `lance` feature.
+/// Lightweight projection of a vector-search hit.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SemHit {
     pub id: String,

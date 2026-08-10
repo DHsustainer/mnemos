@@ -6,8 +6,6 @@ license.workspace = true
 
 [features]
 default = []
-# `lance` requires `protoc` available at build time. Install via apt/brew/etc.
-lance = ["dep:lancedb", "dep:arrow-array", "dep:arrow-schema", "dep:futures"]
 # HTTP-based embeddings (OpenAI/Voyage/Cohere-compatible).
 http-embeddings = ["dep:reqwest"]
 # fastembed-rs: local ONNX embeddings. Pulls in `ort` (ONNX Runtime) — heavy but
@@ -30,10 +28,6 @@ uuid.workspace = true
 chrono.workspace = true
 sqlx.workspace = true
 dirs.workspace = true
-lancedb = { workspace = true, optional = true }
-arrow-array = { workspace = true, optional = true }
-arrow-schema = { workspace = true, optional = true }
-futures = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 # rustls en lugar de native-tls: sin openssl-sys, compila igual en Linux/macOS/Windows
 # sin OPENSSL_DIR ni libssl-dev (solo descarga el modelo; la inferencia es local).

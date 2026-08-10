@@ -8,7 +8,6 @@ members = [
     "crates/agent-core",
     "crates/second-brain",
     "crates/mnemos-core",
-    "crates/voice",
     "cli",
 ]
 exclude = ["app-tauri"]
@@ -38,9 +37,6 @@ tracing-appender = "0.2"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "chrono", "uuid", "json", "macros"] }
-lancedb = "0.10"
-arrow-array = "53"
-arrow-schema = "53"
 notify = "6"
 dirs = "5"
 clap = { version = "4", features = ["derive"] }
