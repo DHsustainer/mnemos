@@ -121,27 +121,39 @@ pub async fn push(
 
     let sha = short_sha(sync_dir);
 
-    // Push (best-effort — may fail on local-only repos)
-    let pushed = Command::new("git")
+    // Push. `-u origin HEAD` y no `git push` a secas: en un repo recién inicializado la
+    // rama no tiene upstream todavía, así que `git push` falla con "no upstream branch"
+    // y el commit se quedaba **solo en local**. Como el fallo se tragaba en un warn, el
+    // usuario creía haber sincronizado y en el remoto no había nada: la primera
+    // sincronización de cada máquina no funcionaba, en silencio.
+    let out = Command::new("git")
         .arg("-C")
         .arg(sync_dir)
-        .args(["push"])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+        .args(["push", "-u", "origin", "HEAD"])
+        .output();
+    let pushed = out.as_ref().map(|o| o.status.success()).unwrap_or(false);
+    let push_err = out
+        .ok()
+        .filter(|o| !o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
+        .unwrap_or_default();
 
     if !pushed {
-        tracing::warn!("git push failed — committed locally but not pushed to remote");
+        tracing::warn!("git push falló — commit hecho en local, remoto sin actualizar: {push_err}");
     }
 
     Ok(SyncReport {
         committed: true,
         pushed,
         commit_sha: sha,
+        // El mensaje dice qué pasó de verdad. "committed (no remote push)" a secas dejaba
+        // al usuario creyendo que había sincronizado: si el push falla hay que decir por qué.
         message: if pushed {
             "committed and pushed".into()
+        } else if push_err.is_empty() {
+            "committed LOCALLY — no remote configured (`mnemos sync init <url>`)".into()
         } else {
-            "committed (no remote push)".into()
+            format!("committed LOCALLY — el push al remoto FALLÓ: {push_err}")
         },
         ..stats
     })

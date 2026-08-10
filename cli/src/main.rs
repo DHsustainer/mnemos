@@ -241,7 +241,11 @@ enum MemoryOp {
     Search { query: String },
     /// Add a Cold core memory
     Remember {
-        #[arg(short, long, default_value = "general")]
+        // Sin short: `-c` es de `--config`, que es global y por tanto está presente en
+        // todos los subcomandos. clap solo detecta el choque con `debug_assertions`, así
+        // que en los binarios de release el conflicto se resolvía en silencio y a saber
+        // en favor de cuál. Lo caza ahora `cli_definition_has_no_conflicts`.
+        #[arg(long, default_value = "general")]
         category: String,
         #[arg(short, long, default_value_t = 0.7)]
         importance: f32,
@@ -499,8 +503,13 @@ async fn main() -> Result<()> {
                     println!("remembered {} ({})", cm.id, cm.category);
                 }
                 MemoryOp::Forget { id } => {
-                    store.warm().delete(&id).await?;
-                    store.cold().delete_core(&id).await?;
+                    // Por la fachada, no por las capas. Ir directo a `warm().delete()` y
+                    // `cold().delete_core()` borraba la fila y dejaba atrás el embedding
+                    // —así que el recuerdo "olvidado" seguía apareciendo en la búsqueda
+                    // semántica—, el calor de uso y la lápida que hace que el borrado
+                    // sobreviva a la sincronización.
+                    store.forget_fact(&id).await?;
+                    store.forget_core(&id).await?;
                     println!("forgot {id}");
                 }
                 MemoryOp::Decay { dry_run } => {
@@ -1399,6 +1408,20 @@ async fn stream_to_stdout(app: &App, session: &str, prompt: &str) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Valida la definición entera del CLI: shorts duplicados, argumentos mal formados,
+    /// subcomandos incoherentes.
+    ///
+    /// clap hace estas comprobaciones solo cuando `debug_assertions` está activo, es
+    /// decir **nunca en un binario de release**. Por eso `-c`, en uso a la vez por
+    /// `--config` (global) y por `--category`, llevaba tiempo resolviéndose en silencio
+    /// en producción y reventando solo si alguien probaba `mnemos memory remember` con un
+    /// build de debug. Como test, el fallo sale en CI antes que en las manos de nadie.
+    #[test]
+    fn cli_definition_has_no_conflicts() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
 
     /// La config anotada que escribe `mnemos init` DEBE poder cargarla el propio
     /// binario — tanto tal cual (todo comentado) como al descomentar campos sueltos
