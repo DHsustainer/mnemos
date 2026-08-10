@@ -194,7 +194,11 @@ export default function Cortex({ flashIds }: { flashIds: string[] }) {
         </span>
       </div>
 
-      {error && <div className="text-xs text-danger">{error}</div>}
+      {error && (
+        <div role="alert" className="text-xs text-danger">
+          {error}
+        </div>
+      )}
 
       {cells.length === 0 ? (
         <div className="text-sm text-text-dim py-8 text-center">
@@ -207,6 +211,8 @@ export default function Cortex({ flashIds }: { flashIds: string[] }) {
             onMouseMove={onMove}
             onMouseLeave={() => setHover(null)}
             className="block"
+            role="img"
+            aria-label={`Mapa de calor de memoria: ${cells.length} celdas, ${used} usadas alguna vez, calor máximo ${data.max_heat}. El color indica la capa (warm o cold) y el brillo cuánto se usa cada recuerdo; pasar el ratón sobre una celda muestra su detalle.`}
           />
           {hover && (
             <div

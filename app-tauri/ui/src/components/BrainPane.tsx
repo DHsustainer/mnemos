@@ -16,6 +16,17 @@ import {
   Focus,
 } from "lucide-react";
 
+/** Cierra un modal con Escape — ninguno lo tenía; solo el click en la X o el fondo. */
+function useEscapeClose(onClose: () => void) {
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+}
+
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface Note {
@@ -214,6 +225,7 @@ function NoteModal({
   const [content, setContent] = useState(initial?.content ?? "");
   const [tagsRaw, setTagsRaw] = useState((initial?.tags ?? []).join(", "));
   const [saving, setSaving] = useState(false);
+  useEscapeClose(onClose);
 
   async function handleSave() {
     if (!title.trim()) return;
@@ -229,12 +241,21 @@ function NoteModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="bg-surface border border-border rounded-xl shadow-2xl w-[560px] max-h-[80vh] flex flex-col">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="note-modal-title"
+        className="bg-surface border border-border rounded-xl shadow-2xl w-[560px] max-h-[80vh] flex flex-col"
+      >
         <div className="flex items-center justify-between px-5 py-4 border-b border-border">
-          <span className="text-sm font-semibold text-text">
+          <span id="note-modal-title" className="text-sm font-semibold text-text">
             {initial ? "Editar nota" : "Nueva nota"}
           </span>
-          <button onClick={onClose} className="text-text-dim hover:text-text transition-colors">
+          <button
+            onClick={onClose}
+            aria-label="Cerrar"
+            className="text-text-dim hover:text-text transition-colors"
+          >
             <X size={16} />
           </button>
         </div>
@@ -307,6 +328,7 @@ function ConnectModal({
   const [relation, setRelation] = useState("related_to");
   const [saving, setSaving] = useState(false);
   const others = notes.filter((n) => n.id !== fromNote.id);
+  useEscapeClose(onClose);
 
   async function handleConnect() {
     if (!toId || !relation.trim()) return;
@@ -318,10 +340,19 @@ function ConnectModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="bg-surface border border-border rounded-xl shadow-2xl w-[420px]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="connect-modal-title"
+        className="bg-surface border border-border rounded-xl shadow-2xl w-[420px]"
+      >
         <div className="flex items-center justify-between px-5 py-4 border-b border-border">
-          <span className="text-sm font-semibold text-text">Conectar nota</span>
-          <button onClick={onClose} className="text-text-dim hover:text-text transition-colors">
+          <span id="connect-modal-title" className="text-sm font-semibold text-text">Conectar nota</span>
+          <button
+            onClick={onClose}
+            aria-label="Cerrar"
+            className="text-text-dim hover:text-text transition-colors"
+          >
             <X size={16} />
           </button>
         </div>
@@ -383,6 +414,7 @@ function TaskModal({
   const [title, setTitle] = useState("");
   const [priority, setPriority] = useState(2);
   const [saving, setSaving] = useState(false);
+  useEscapeClose(onClose);
 
   async function handleSave() {
     if (!title.trim()) return;
@@ -394,10 +426,19 @@ function TaskModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="bg-surface border border-border rounded-xl shadow-2xl w-[420px]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="task-modal-title"
+        className="bg-surface border border-border rounded-xl shadow-2xl w-[420px]"
+      >
         <div className="flex items-center justify-between px-5 py-4 border-b border-border">
-          <span className="text-sm font-semibold text-text">Nueva tarea</span>
-          <button onClick={onClose} className="text-text-dim hover:text-text transition-colors">
+          <span id="task-modal-title" className="text-sm font-semibold text-text">Nueva tarea</span>
+          <button
+            onClick={onClose}
+            aria-label="Cerrar"
+            className="text-text-dim hover:text-text transition-colors"
+          >
             <X size={16} />
           </button>
         </div>
@@ -420,6 +461,7 @@ function TaskModal({
                 <button
                   key={p}
                   onClick={() => setPriority(p)}
+                  aria-pressed={priority === p}
                   className={`flex-1 py-2 text-sm rounded-lg border transition-colors ${
                     priority === p
                       ? "bg-primary border-primary text-bg font-medium"
@@ -492,6 +534,8 @@ function NoteDetail({
           <button
             onClick={onToggleIsolate}
             title={isolated ? "Mostrar todo el grafo" : "Aislar esta nota y sus vecinos"}
+            aria-label={isolated ? "Mostrar todo el grafo" : "Aislar esta nota y sus vecinos"}
+            aria-pressed={isolated}
             className={`p-1.5 rounded transition-colors ${
               isolated
                 ? "text-warm bg-surface-2"
@@ -503,6 +547,7 @@ function NoteDetail({
           <button
             onClick={onEdit}
             title="Editar"
+            aria-label="Editar"
             className="p-1.5 text-text-dim hover:text-warm hover:bg-surface-2 rounded transition-colors"
           >
             <Edit3 size={14} />
@@ -510,6 +555,7 @@ function NoteDetail({
           <button
             onClick={onConnect}
             title="Conectar a otra nota"
+            aria-label="Conectar a otra nota"
             className="p-1.5 text-text-dim hover:text-cold hover:bg-surface-2 rounded transition-colors"
           >
             <Link2 size={14} />
@@ -517,12 +563,14 @@ function NoteDetail({
           <button
             onClick={onDelete}
             title="Eliminar"
+            aria-label="Eliminar nota"
             className="p-1.5 text-text-dim hover:text-danger hover:bg-surface-2 rounded transition-colors"
           >
             <Trash2 size={14} />
           </button>
           <button
             onClick={onClose}
+            aria-label="Cerrar"
             className="p-1.5 text-text-dim hover:text-text hover:bg-surface-2 rounded transition-colors"
           >
             <X size={14} />
@@ -582,7 +630,8 @@ function NoteDetail({
                     </div>
                     <button
                       onClick={() => onDeleteEdge(e.id)}
-                      className="shrink-0 p-1 text-text-dim hover:text-danger opacity-0 group-hover:opacity-100 transition-all rounded"
+                      aria-label={`Quitar conexión con ${noteName(otherId)}`}
+                      className="shrink-0 p-1 text-text-dim hover:text-danger opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all rounded"
                     >
                       <X size={12} />
                     </button>
@@ -712,7 +761,8 @@ function TasksView() {
                         </span>
                         <button
                           onClick={() => deleteTask(t.id)}
-                          className="shrink-0 p-1 text-text-dim hover:text-danger opacity-0 group-hover:opacity-100 transition-all rounded"
+                          aria-label={`Eliminar tarea: ${t.title}`}
+                          className="shrink-0 p-1 text-text-dim hover:text-danger opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all rounded"
                         >
                           <X size={12} />
                         </button>
@@ -735,7 +785,8 @@ function TasksView() {
                               <button
                                 key={c}
                                 onClick={() => updateStatus(t.id, c)}
-                                className="text-xs px-2 py-0.5 rounded border border-border text-text-dim hover:text-text hover:border-border-strong transition-colors opacity-0 group-hover:opacity-100"
+                                aria-label={`Mover "${t.title}" a ${STATUS_LABELS[c]}`}
+                                className="text-xs px-2 py-0.5 rounded border border-border text-text-dim hover:text-text hover:border-border-strong transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                               >
                                 → {STATUS_LABELS[c].split(" ")[0]}
                               </button>
@@ -1188,7 +1239,13 @@ function GraphView({
   // so flex-1 collapsed the height to the text line and the measurement gate
   // below never opened — the pane stayed on "Cargando grafo…" forever.
   return (
-    <div ref={containerRef} className="absolute inset-0 overflow-hidden" style={{ background: GRAPH_BG }}>
+    <div
+      ref={containerRef}
+      className="absolute inset-0 overflow-hidden"
+      style={{ background: GRAPH_BG }}
+      role="group"
+      aria-label={`Grafo de conocimiento: ${graphData.nodes.length} notas y ${graphData.links.length} conexiones. Se explora con el ratón; los controles de zoom y el panel de notas son accesibles por teclado.`}
+    >
       {!fgLoaded || !FG || !dimsReady ? (
         <div className="w-full h-full flex items-center justify-center text-text-muted text-sm">
           Cargando grafo…
@@ -1243,18 +1300,21 @@ function GraphView({
       <div className="absolute bottom-4 right-4 flex flex-col gap-1.5">
         <button
           onClick={() => graphRef.current?.zoom(scaleRef.current * 1.5, 300)}
+          aria-label="Acercar"
           className="w-8 h-8 flex items-center justify-center bg-surface border border-border rounded-lg text-text-muted hover:text-text hover:border-warm/50 transition-colors"
         >
           <ZoomIn size={14} />
         </button>
         <button
           onClick={() => graphRef.current?.zoom(scaleRef.current / 1.5, 300)}
+          aria-label="Alejar"
           className="w-8 h-8 flex items-center justify-center bg-surface border border-border rounded-lg text-text-muted hover:text-text hover:border-warm/50 transition-colors"
         >
           <ZoomOut size={14} />
         </button>
         <button
           onClick={() => graphRef.current?.zoomToFit(400)}
+          aria-label="Ajustar todo el grafo a la vista"
           className="w-8 h-8 flex items-center justify-center bg-surface border border-border rounded-lg text-text-muted hover:text-text hover:border-warm/50 transition-colors"
         >
           <Maximize2 size={14} />
@@ -1393,6 +1453,7 @@ export default function BrainPane() {
         <div className="flex items-center gap-0.5 bg-bg border border-border rounded-lg p-0.5">
           <button
             onClick={() => setView("graph")}
+            aria-pressed={view === "graph"}
             className={`flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md transition-colors ${
               view === "graph"
                 ? "bg-primary text-bg font-medium"
@@ -1404,6 +1465,7 @@ export default function BrainPane() {
           </button>
           <button
             onClick={() => setView("tasks")}
+            aria-pressed={view === "tasks"}
             className={`flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md transition-colors ${
               view === "tasks"
                 ? "bg-primary text-bg font-medium"
@@ -1423,11 +1485,13 @@ export default function BrainPane() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Buscar notas…"
+              aria-label="Buscar notas"
               className="w-full bg-bg border border-border rounded-lg pl-7 pr-3 py-1.5 text-xs text-text placeholder-dim focus:outline-none focus:border-warm/50"
             />
             {search && (
               <button
                 onClick={() => setSearch("")}
+                aria-label="Limpiar búsqueda"
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-dim hover:text-text"
               >
                 <X size={11} />
