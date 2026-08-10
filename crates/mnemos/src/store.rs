@@ -194,9 +194,18 @@ impl Mnemos {
             "sqlite://{}?mode=rwc",
             config.sqlite_path().to_string_lossy()
         );
+        // WAL permite un escritor a la vez (los lectores nunca se bloquean con él). Sin
+        // `busy_timeout` explícito, un segundo escritor que llega mientras el primero
+        // tiene el lock falla al instante con "database is locked" en vez de esperar; con
+        // él, sqlite reintenta durante esta ventana antes de rendirse. sqlx ya trae 5s por
+        // defecto — se deja explícito (y un poco más largo) porque la app de escritorio
+        // puede tener el consolidador de fondo, un `reindex`/`decay` manual y la GUI
+        // escribiendo a la vez sobre el mismo fichero, y ese es justo el escenario que
+        // depende de este valor (ver `tests/concurrency.rs`).
         let opts = SqliteConnectOptions::from_str(&sqlite_url)?
             .create_if_missing(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .busy_timeout(std::time::Duration::from_secs(10));
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
             .connect_with(opts)
