@@ -104,6 +104,56 @@ async fn recall_tools_register_usage_heat() {
     }
 }
 
+/// `memory_health` es el subconjunto de degradaciones que MCP puede diagnosticar
+/// sin la `App` completa: cifrado y vectores rancios. Una base fresca, sin clave,
+/// tiene que reportar `encryption.off`.
+#[tokio::test]
+async fn memory_health_reports_missing_encryption() {
+    let (_d, store) = fresh_store().await;
+    let resp = dispatch(
+        &store,
+        json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"memory_health","arguments":{}}
+        }),
+    )
+    .await;
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
+    let ids: Vec<&str> = parsed["degradations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        ids.contains(&"encryption.off"),
+        "faltó encryption.off: {ids:?}"
+    );
+}
+
+/// Y `memory_health` está en el perfil por defecto (`standard`) — no hace falta
+/// `MNEMOS_MCP_PROFILE=full` para verlo.
+#[tokio::test]
+async fn memory_health_is_advertised_by_default() {
+    let (_d, store) = fresh_store().await;
+    let list = dispatch(
+        &store,
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+    )
+    .await;
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"memory_health"),
+        "no está en el perfil standard: {names:?}"
+    );
+}
+
 #[tokio::test]
 async fn record_episode_roundtrip() {
     let (_d, store) = fresh_store().await;

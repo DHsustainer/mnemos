@@ -372,6 +372,7 @@ const STANDARD_TOOLS: &[&str] = &[
     "mnemos_active_skills",
     "memory_forget",
     "memory_stats",
+    "memory_health",
     "brain_create_note",
     "brain_update_note",
     "brain_create_task",
@@ -389,7 +390,7 @@ async fn call_tool(store: &Mnemos, name: &str, args: Value) -> anyhow::Result<St
     }
 }
 
-// ── memory tools (19) ─────────────────────────────────────────────────────────
+// ── memory tools (21) ─────────────────────────────────────────────────────────
 
 mod memory {
     use mnemos::{Episode, Mnemos, Role};
@@ -559,6 +560,13 @@ mod memory {
             json!({
                 "name": "memory_stats",
                 "description": "Return aggregate counts: facts, core memories, episodes, brain notes, vector items.",
+                "inputSchema": { "type": "object", "properties": {} }
+            }),
+            json!({
+                "name": "memory_health",
+                "description": "Report active degradations Mnemos can diagnose from the store alone \
+                    (encryption off, stale vectors from a prior embedder). Partial: embedder-missing \
+                    and consolidation-model status aren't visible here — that needs `mnemos doctor`.",
                 "inputSchema": { "type": "object", "properties": {} }
             }),
             json!({
@@ -815,6 +823,20 @@ mod memory {
             "memory_stats" => {
                 let stats = store.stats().await?;
                 Ok(serde_json::to_string(&stats)?)
+            }
+            "memory_health" => {
+                // Subconjunto de crate::health que no necesita la App completa —
+                // el servidor MCP solo recibe el store. Ver
+                // crate::health::collect_from_store para qué queda fuera y por qué.
+                let degradations = crate::health::collect_from_store(store).await;
+                let summary = crate::health::summary(&degradations);
+                Ok(serde_json::to_string(&serde_json::json!({
+                    "summary": summary,
+                    "degradations": degradations,
+                    "note": "chequeo parcial: cifrado y vectores rancios. El estado del \
+                        embedder y de la consolidación LLM no son visibles desde MCP — usa \
+                        `mnemos doctor` o el panel de la app para el diagnóstico completo.",
+                }))?)
             }
             "memory_consolidate" => {
                 use mnemos::consolidator::{Consolidator, HeuristicSynthesizer};

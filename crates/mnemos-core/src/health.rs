@@ -86,16 +86,23 @@ impl HealthInputs {
     }
 }
 
-/// Todas las degradaciones activas, de la más grave a la más leve.
+/// Las degradaciones que `Mnemos` puede diagnosticar por sí solo, sin la
+/// configuración de la aplicación.
 ///
-/// Lo que depende del estado de la base (cifrado, embedder vivo, vectores rancios) se
-/// vuelve a mirar en cada llamada; lo que viene de la configuración se decidió al
-/// arrancar y no cambia sin reiniciar. Ninguna comprobación escribe nada ni levanta
-/// procesos: preguntar por la salud no puede cambiar la salud.
-pub async fn collect(store: &mnemos::Mnemos, inputs: &HealthInputs) -> Vec<Degradation> {
+/// Es el subconjunto que usa `memory_health` por MCP: el servidor MCP solo recibe
+/// `&Mnemos` (`crates/mnemos-core/src/mcp_server.rs::dispatch`), nunca la `App`
+/// completa —construirla ahí supondría arrancar el router LLM y, si `local_llm` está
+/// activado, arrancar o engancharse a un proceso externo solo para responder una
+/// consulta de salud, que es desproporcionado y potencialmente sorprendente—. Así
+/// que en vez de fabricar una `HealthInputs` con valores por defecto que fingirían
+/// conocer el config (y podrían decir "sin embedder configurado" sobre una base que
+/// sí lo tiene, o al revés), este colector se limita a lo que el store puede
+/// responder con certeza: cifrado y vectores rancios. Lo que depende del config
+/// (embedder pedido pero ausente, consolidación heurística vs LLM) solo lo ven
+/// `mnemos doctor`, `/health` y la GUI, que sí tienen la `App` a mano.
+pub async fn collect_from_store(store: &mnemos::Mnemos) -> Vec<Degradation> {
     let mut out = Vec::new();
 
-    // ── Cifrado ──────────────────────────────────────────────────────────────
     if !store.is_encrypted() {
         out.push(Degradation::new(
             "encryption.off",
@@ -106,6 +113,35 @@ pub async fn collect(store: &mnemos::Mnemos, inputs: &HealthInputs) -> Vec<Degra
              existente: se cifra según se reescribe)",
         ));
     }
+
+    if let Ok(stale) = store.stale_vector_models().await {
+        if !stale.is_empty() {
+            out.push(Degradation::new(
+                "search.stale_vectors",
+                Severity::Degraded,
+                "parte de los recuerdos no participa en la búsqueda semántica",
+                format!(
+                    "hay vectores de otro(s) modelo(s) ({}) y no son comparables con los \
+                     del modelo actual",
+                    stale.join(", ")
+                ),
+                "`mnemos reindex` los vuelve a embeber con el modelo actual",
+            ));
+        }
+    }
+
+    out.sort_by_key(|d| std::cmp::Reverse(d.severity));
+    out
+}
+
+/// Todas las degradaciones activas, de la más grave a la más leve.
+///
+/// Lo que depende del estado de la base (cifrado, embedder vivo, vectores rancios) se
+/// vuelve a mirar en cada llamada; lo que viene de la configuración se decidió al
+/// arrancar y no cambia sin reiniciar. Ninguna comprobación escribe nada ni levanta
+/// procesos: preguntar por la salud no puede cambiar la salud.
+pub async fn collect(store: &mnemos::Mnemos, inputs: &HealthInputs) -> Vec<Degradation> {
+    let mut out = collect_from_store(store).await;
 
     // ── Búsqueda semántica ───────────────────────────────────────────────────
     match (&inputs.embedder, store.embedder().is_some()) {
@@ -142,24 +178,7 @@ pub async fn collect(store: &mnemos::Mnemos, inputs: &HealthInputs) -> Vec<Degra
         _ => {}
     }
 
-    // ── Vectores rancios ─────────────────────────────────────────────────────
-    // Cambiar de modelo deja los vectores viejos con otro `model_id`, y la búsqueda los
-    // ignora en silencio: están ahí, ocupan sitio, y no participan.
-    if let Ok(stale) = store.stale_vector_models().await {
-        if !stale.is_empty() {
-            out.push(Degradation::new(
-                "search.stale_vectors",
-                Severity::Degraded,
-                "parte de los recuerdos no participa en la búsqueda semántica",
-                format!(
-                    "hay vectores de otro(s) modelo(s) ({}) y no son comparables con los \
-                     del modelo actual",
-                    stale.join(", ")
-                ),
-                "`mnemos reindex` los vuelve a embeber con el modelo actual",
-            ));
-        }
-    }
+    // Vectores rancios ya viene de `collect_from_store` (arriba).
 
     // ── Destilación de memorias ──────────────────────────────────────────────
     if inputs.consolidation_model.is_none() {
@@ -236,5 +255,52 @@ mod tests {
         assert_eq!(summary(&[]), "todo operativo");
         assert!(summary(&[deg("a", Severity::Degraded)]).contains("1 degradación"));
         assert!(summary(&[deg("a", Severity::Risk)]).contains("riesgo"));
+    }
+
+    async fn fresh_store() -> (tempfile::TempDir, mnemos::Mnemos) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cfg = mnemos::MnemosConfig {
+            data_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        };
+        (dir, mnemos::Mnemos::open(cfg).await.unwrap())
+    }
+
+    /// `collect()` reusa `collect_from_store()` en vez de repetir sus comprobaciones —
+    /// regresión directa del refactor que introdujo `memory_health`: antes de extraer el
+    /// subconjunto compartido, el bloque de vectores rancios quedó duplicado sin que
+    /// ningún test lo cazara porque ninguno contaba cuántas veces aparecía cada id.
+    #[tokio::test]
+    async fn collect_does_not_duplicate_store_only_checks() {
+        let (_dir, store) = fresh_store().await;
+        let degradations = collect(&store, &HealthInputs::default()).await;
+        let encryption_off = degradations
+            .iter()
+            .filter(|d| d.id == "encryption.off")
+            .count();
+        assert_eq!(
+            encryption_off, 1,
+            "encryption.off apareció {encryption_off} veces"
+        );
+    }
+
+    /// `collect_from_store` es exactamente el `collect_from_store`-shaped subset de
+    /// `collect`: sobre una base sin cifrar y sin vectores rancios, ambos coinciden en
+    /// los ids que sí pueden compartir.
+    #[tokio::test]
+    async fn collect_from_store_matches_the_shared_subset_of_collect() {
+        let (_dir, store) = fresh_store().await;
+        let store_only: Vec<&str> = collect_from_store(&store)
+            .await
+            .iter()
+            .map(|d| d.id)
+            .collect();
+        let full: Vec<&str> = collect(&store, &HealthInputs::default())
+            .await
+            .iter()
+            .map(|d| d.id)
+            .filter(|id| *id == "encryption.off" || *id == "search.stale_vectors")
+            .collect();
+        assert_eq!(store_only, full);
     }
 }

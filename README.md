@@ -224,29 +224,31 @@ buscar y escribir memorias nunca ha necesitado un modelo.
 claude mcp add mnemos -s user -- mnemos mcp serve
 ```
 
-Tras reiniciar Claude Code, el asistente tendrá acceso a 27 herramientas MCP:
+Tras reiniciar Claude Code, el asistente tendrá acceso a 22 herramientas MCP —el
+perfil `standard` por defecto; `MNEMOS_MCP_PROFILE=full` expone las 29, incluidas
+las de administración poco frecuentes (`memory_consolidate`, `memory_prune`,
+`memory_export`/`import`, perfil de usuario). Ver `MNEMOS_MCP_PROFILE` y
+`MNEMOS_MCP_TOOLS` en la tabla de variables de entorno de arriba.
 
 | Herramienta | Descripción |
 |---|---|
 | `mnemos_remember` | Guarda un episodio o hecho |
-| `mnemos_recall` | Recupera memoria por búsqueda semántica |
+| `memory_recall` | Recupera hechos por búsqueda híbrida, registrando uso |
+| `memory_recall_core` | Igual que `memory_recall` sobre la memoria central |
 | `mnemos_recent` | Episodios recientes de una sesión |
-| `mnemos_search` | Búsqueda híbrida (keyword + semántica) |
+| `mnemos_search` | Búsqueda híbrida sobre hechos + memoria central a la vez |
 | `mnemos_core` | Consulta la memoria central (Cold layer) |
 | `mnemos_facts` | Lista hechos consolidados |
 | `mnemos_identity` | Obtiene la identidad del agente |
-| `brain_create_note` | Crea una nota en el grafo de conocimiento |
-| `brain_create_task` | Crea una tarea |
-| `brain_list_tasks` | Lista tareas (con filtro por estado) |
-| `brain_search` | Busca en notas del grafo |
-| `brain_connect` | Conecta dos notas con una relación |
-| `brain_backlinks` | Notas que apuntan a una nota |
-| `brain_graph` | Ego-grafo de una nota |
-| `memory_consolidate` | Consolida episodios manualmente |
 | `memory_learn` | Aprende un hecho directamente |
-| `memory_forget` | Elimina un hecho |
-| `memory_stats` | Estadísticas del motor de memoria |
-| ... | (27 herramientas en total) |
+| `memory_forget` | Elimina un hecho (y su lápida, para que no vuelva al sincronizar) |
+| `memory_stats` | Conteos: facts, core, episodios, notas, vectores |
+| `memory_health` | Degradaciones activas que el store puede diagnosticar por sí solo (cifrado, vectores rancios) |
+| `brain_create_note` / `brain_update_note` | Crea o edita una nota en el grafo de conocimiento |
+| `brain_create_task` / `brain_list_tasks` | Crea o lista tareas (con filtro por estado) |
+| `brain_search` | Busca en notas del grafo |
+| `brain_connect` / `brain_backlinks` / `brain_graph` | Conecta dos notas, lista quién enlaza a una, o trae su ego-grafo |
+| ... | (22 en el perfil `standard`, 29 en `full`) |
 
 ### Otros clientes MCP
 
@@ -768,7 +770,7 @@ Notas, aristas tipadas y tareas en SQLite. Búsqueda semántica de notas. Ego-gr
 | Pieza | Estado |
 |---|---|
 | Motor 3 capas (Hot/Warm/Cold) + sessions | ✅ |
-| 27 herramientas MCP (stdio JSON-RPC) | ✅ |
+| 29 herramientas MCP (stdio JSON-RPC), 22 por defecto | ✅ |
 | Consolidador heurístico Hot→Warm→Cold | ✅ |
 | Consolidador LLM (por sesión, chunking, dedup) | ✅ |
 | Búsqueda keyword FTS5 | ✅ |
