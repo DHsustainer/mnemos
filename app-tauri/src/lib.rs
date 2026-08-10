@@ -74,9 +74,14 @@ async fn degradations(
 /// hasta que el usuario pulse guardar.
 #[tauri::command]
 fn read_raw_config() -> Result<String, String> {
-    let path = AppConfig::default_path();
+    read_raw_config_at(&AppConfig::default_path())
+}
+
+/// Lógica pura de `read_raw_config`, separada para poder probarla contra un
+/// fichero temporal en vez de `AppConfig::default_path()` (el config real).
+fn read_raw_config_at(path: &std::path::Path) -> Result<String, String> {
     if path.exists() {
-        std::fs::read_to_string(&path).map_err(|e| e.to_string())
+        std::fs::read_to_string(path).map_err(|e| e.to_string())
     } else {
         let default = AppConfig::default();
         Ok(mnemos_core::config::annotated_template(
@@ -96,10 +101,22 @@ fn read_raw_config() -> Result<String, String> {
 /// comentarios del usuario sobreviven.
 #[tauri::command]
 fn write_raw_config(yaml: String) -> Result<(), String> {
-    let path = AppConfig::default_path();
+    write_raw_config_at(&AppConfig::default_path(), yaml)
+}
+
+/// Lógica pura de `write_raw_config`, separada por la misma razón que
+/// [`read_raw_config_at`]: probarla sin arriesgar el config real.
+fn write_raw_config_at(path: &std::path::Path, yaml: String) -> Result<(), String> {
+    // Nanosegundos + thread id además del pid: dos tests en paralelo validando
+    // configs distintos no deben poder pisarse el mismo fichero temporal.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
     let tmp = std::env::temp_dir().join(format!(
-        "mnemos-config-validate-{}.yaml",
-        std::process::id()
+        "mnemos-config-validate-{}-{:?}-{nanos}.yaml",
+        std::process::id(),
+        std::thread::current().id(),
     ));
     std::fs::write(&tmp, &yaml).map_err(|e| e.to_string())?;
     let validated = AppConfig::load_or_default(Some(&tmp));
@@ -109,7 +126,7 @@ fn write_raw_config(yaml: String) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&path, yaml).map_err(|e| e.to_string())
+    std::fs::write(path, yaml).map_err(|e| e.to_string())
 }
 
 // ── mantenimiento ────────────────────────────────────────────────────────────
@@ -233,13 +250,13 @@ fn generate_encryption_key() -> String {
     mnemos::Cipher::generate_key()
 }
 
-fn resolve_sync_dir(app: &App, dir: Option<String>) -> PathBuf {
-    dir.map(PathBuf::from).unwrap_or_else(|| {
-        app.config
-            .sync_dir
-            .clone()
-            .unwrap_or_else(mnemos_core::sync::default_sync_dir)
-    })
+/// Puro a propósito (no toma `&App`): así se prueba sin arrancar nada. La
+/// precedencia es explícita en la petición > la del config > la de siempre.
+fn resolve_sync_dir(configured: Option<&std::path::Path>, requested: Option<String>) -> PathBuf {
+    requested
+        .map(PathBuf::from)
+        .or_else(|| configured.map(PathBuf::from))
+        .unwrap_or_else(mnemos_core::sync::default_sync_dir)
 }
 
 #[tauri::command]
@@ -249,7 +266,7 @@ async fn sync_init(
     dir: Option<String>,
 ) -> Result<String, String> {
     let app = require(&*state.app.lock().await)?;
-    let sync_dir = resolve_sync_dir(&app, dir);
+    let sync_dir = resolve_sync_dir(app.config.sync_dir.as_deref(), dir);
     mnemos_core::sync::init(&sync_dir, remote.as_deref()).map_err(|e| e.to_string())?;
     Ok(sync_dir.display().to_string())
 }
@@ -261,7 +278,7 @@ async fn sync_push(
     dir: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let app = require(&*state.app.lock().await)?;
-    let sync_dir = resolve_sync_dir(&app, dir);
+    let sync_dir = resolve_sync_dir(app.config.sync_dir.as_deref(), dir);
     let report = mnemos_core::sync::push(&app.store, &sync_dir, message.as_deref())
         .await
         .map_err(|e| e.to_string())?;
@@ -274,7 +291,7 @@ async fn sync_pull(
     dir: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let app = require(&*state.app.lock().await)?;
-    let sync_dir = resolve_sync_dir(&app, dir);
+    let sync_dir = resolve_sync_dir(app.config.sync_dir.as_deref(), dir);
     let report = mnemos_core::sync::pull(&app.store, &sync_dir)
         .await
         .map_err(|e| e.to_string())?;
@@ -284,7 +301,7 @@ async fn sync_pull(
 #[tauri::command]
 async fn sync_status(state: State<'_, AppState>, dir: Option<String>) -> Result<String, String> {
     let app = require(&*state.app.lock().await)?;
-    let sync_dir = resolve_sync_dir(&app, dir);
+    let sync_dir = resolve_sync_dir(app.config.sync_dir.as_deref(), dir);
     mnemos_core::sync::status(&sync_dir).map_err(|e| e.to_string())
 }
 
@@ -935,4 +952,124 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error running mnemos desktop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn require_rejects_when_nothing_booted() {
+        match require(&None) {
+            Err(e) => assert!(e.contains("not booted")),
+            Ok(_) => panic!("expected an error"),
+        }
+    }
+
+    /// `read_raw_config_at` NUNCA debe tocar `AppConfig::default_path()` — solo
+    /// el `path` que se le pasa. Por eso todos estos tests usan un `TempDir`.
+    #[test]
+    fn read_raw_config_at_returns_annotated_template_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        assert!(!path.exists());
+
+        let text = read_raw_config_at(&path).unwrap();
+        assert!(text.contains("identity"));
+        // No debe haber escrito nada: es solo una plantilla para editar.
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn read_raw_config_at_reads_existing_file_verbatim() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            "identity: probando
+# un comentario del usuario
+",
+        )
+        .unwrap();
+
+        let text = read_raw_config_at(&path).unwrap();
+        assert_eq!(
+            text,
+            "identity: probando
+# un comentario del usuario
+"
+        );
+    }
+
+    #[test]
+    fn write_raw_config_at_rejects_invalid_yaml_without_touching_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            "identity: original
+",
+        )
+        .unwrap();
+
+        let err = write_raw_config_at(&path, "esto: [no, cierra".to_string());
+        assert!(err.is_err());
+        // El fichero real no se toca si la validación falla.
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "identity: original
+"
+        );
+    }
+
+    #[test]
+    fn write_raw_config_at_writes_valid_yaml_verbatim_including_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let yaml = "identity: probando
+# comentario que debe sobrevivir
+"
+        .to_string();
+
+        write_raw_config_at(&path, yaml.clone()).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), yaml);
+    }
+
+    #[test]
+    fn write_raw_config_at_creates_missing_parent_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("dir").join("config.yaml");
+
+        write_raw_config_at(
+            &path,
+            "identity: anidado
+"
+            .to_string(),
+        )
+        .unwrap();
+
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn resolve_sync_dir_prefers_the_explicit_request_over_config() {
+        let got = resolve_sync_dir(
+            Some(std::path::Path::new("/config/dir")),
+            Some("/requested/dir".to_string()),
+        );
+        assert_eq!(got, PathBuf::from("/requested/dir"));
+    }
+
+    #[test]
+    fn resolve_sync_dir_falls_back_to_the_configured_value() {
+        let got = resolve_sync_dir(Some(std::path::Path::new("/config/dir")), None);
+        assert_eq!(got, PathBuf::from("/config/dir"));
+    }
+
+    #[test]
+    fn resolve_sync_dir_falls_back_to_the_default_when_nothing_is_set() {
+        let got = resolve_sync_dir(None, None);
+        assert_eq!(got, mnemos_core::sync::default_sync_dir());
+    }
 }

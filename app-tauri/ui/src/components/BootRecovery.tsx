@@ -24,7 +24,7 @@ import { friendlyError } from "@/lib/errors";
 type Diagnosis = { title: string; body: string; hint?: string };
 
 /** Traduce el string de error de Rust a algo que no exige conocer el código fuente. */
-function diagnose(raw: string): Diagnosis {
+export function diagnose(raw: string): Diagnosis {
   if (raw.includes("MNEMOS_KEY") && raw.includes("no corresponde")) {
     return {
       title: "La clave de cifrado no es la que abrió esta base la última vez",

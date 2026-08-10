@@ -30,3 +30,6 @@ mnemos-core = { path = "../crates/mnemos-core", features = ["fastembed"] }
 mnemos = { path = "../crates/mnemos" }
 agent-core = { path = "../crates/agent-core" }
 skills = { path = "../crates/skills" }
+
+[dev-dependencies]
+tempfile = "3"
