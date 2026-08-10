@@ -8,6 +8,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { Tab } from "../App";
+import DegradationsIndicator from "./DegradationsIndicator";
 
 const ITEMS: { id: Tab; label: string; hint: string; icon: LucideIcon }[] = [
   { id: "chat", label: "Chat", hint: "Conversar con el agente", icon: MessageSquare },
@@ -128,7 +129,10 @@ export default function Sidebar({
             {activeSession}
           </span>
         </div>
-        <Status booted={booted} />
+        <div className="flex items-center justify-between">
+          <Status booted={booted} />
+          <DegradationsIndicator booted={booted} />
+        </div>
       </div>
     </aside>
   );

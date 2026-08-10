@@ -46,6 +46,21 @@ fn config_path() -> String {
     AppConfig::default_path().to_string_lossy().to_string()
 }
 
+/// Qué NO está haciendo Mnemos ahora mismo, y por qué (ver `mnemos_core::health`).
+///
+/// Existía desde la tanda de robustez (`App::degradations`) y no tenía ningún
+/// consumidor en la GUI — solo `mnemos doctor` y `/health` lo mostraban. Una app
+/// de escritorio que promete memoria persistente y no dice "ahora mismo estoy
+/// buscando solo por palabras" deja al usuario deduciendo por qué la búsqueda no
+/// encuentra nada.
+#[tauri::command]
+async fn degradations(
+    state: State<'_, AppState>,
+) -> Result<Vec<mnemos_core::health::Degradation>, String> {
+    let app = require(&*state.app.lock().await)?;
+    Ok(app.degradations().await)
+}
+
 /// Lee el YAML del config tal cual está en disco, sin pasar por `App::boot`.
 ///
 /// Es lo que permite arreglar un config roto desde la propia app: `get_config`
@@ -870,6 +885,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             boot,
             config_path,
+            degradations,
             read_raw_config,
             write_raw_config,
             run_decay,
