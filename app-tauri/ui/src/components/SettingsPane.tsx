@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
+import { Switch } from "@/components/ui/switch";
 import { Field, PAGE_INSET_X, Section } from "@/components/ui/layout";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ErrorState, LoaderPanel } from "@/components/ui/states";
@@ -512,6 +513,111 @@ export default function SettingsPane({ disabled }: { disabled: boolean }) {
                   </Select>
                 </Field>
               </div>
+            </Section>
+          )}
+
+          {mode === "general" && (
+            <Section
+              title="Motor LLM local"
+              description="Un motor OpenAI-compatible en esta misma máquina (llama.cpp, colibrì, vLLM…), sin nube ni clave. Distinto del proveedor «Modelos locales» de arriba: ese apunta a Ollama vía llm.providers; esto es local_llm — Mnemos lo descubre solo, y opcionalmente lo arranca y lo supervisa."
+            >
+              <div className="flex items-center gap-3">
+                <Switch
+                  checked={cfg.local_llm?.enabled ?? false}
+                  onCheckedChange={(enabled) =>
+                    setCfg({
+                      ...cfg,
+                      local_llm: { ...cfg.local_llm, enabled },
+                    })
+                  }
+                />
+                <span className="text-sm text-text">
+                  {cfg.local_llm?.enabled ? "Activado" : "Desactivado"}
+                </span>
+              </div>
+              {cfg.local_llm?.enabled && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field
+                    label="Base URL"
+                    hint="Vacío = probar los puertos habituales (llama.cpp 8080, colibrì 8000, vLLM 8001, Ollama 11434, LM Studio 1234)."
+                  >
+                    <Input
+                      value={cfg.local_llm?.base_url ?? ""}
+                      placeholder="autodescubrir"
+                      onChange={(e) =>
+                        setCfg({
+                          ...cfg,
+                          local_llm: {
+                            ...cfg.local_llm!,
+                            base_url: e.target.value || null,
+                          },
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field
+                    label="Comando"
+                    hint="Solo si quieres que Mnemos ARRANQUE el motor cuando no encuentre ninguno — vacío = solo engancharse a uno que ya esté corriendo, nunca lanzar nada."
+                  >
+                    <Input
+                      value={cfg.local_llm?.command ?? ""}
+                      placeholder="p. ej. llama-server"
+                      onChange={(e) =>
+                        setCfg({
+                          ...cfg,
+                          local_llm: {
+                            ...cfg.local_llm!,
+                            command: e.target.value || null,
+                          },
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field
+                    label="Argumentos"
+                    hint="Separados por espacios. Solo se usan si hay comando."
+                  >
+                    <Input
+                      value={(cfg.local_llm?.args ?? []).join(" ")}
+                      placeholder="-m /modelos/qwen3-8b.gguf --port 8080"
+                      onChange={(e) =>
+                        setCfg({
+                          ...cfg,
+                          local_llm: {
+                            ...cfg.local_llm!,
+                            args: e.target.value.split(/\s+/).filter(Boolean),
+                          },
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field
+                    label="Timeout de arranque (segundos)"
+                    hint="Cuánto esperar a que el modelo cargue antes de rendirse."
+                  >
+                    <Input
+                      type="number"
+                      min={1}
+                      value={cfg.local_llm?.startup_timeout_secs ?? 120}
+                      onChange={(e) =>
+                        setCfg({
+                          ...cfg,
+                          local_llm: {
+                            ...cfg.local_llm!,
+                            startup_timeout_secs:
+                              parseInt(e.target.value, 10) || 120,
+                          },
+                        })
+                      }
+                    />
+                  </Field>
+                </div>
+              )}
+              <p className="text-xs text-text-dim">
+                Regla de oro: si el motor ya estaba corriendo, Mnemos se
+                engancha y no lo mata al salir — solo para el que arrancó él
+                mismo.
+              </p>
             </Section>
           )}
 
