@@ -1,5 +1,5 @@
 use crate::error::{Error, Result};
-use crate::manifest::{Skill, SkillManifest};
+use crate::manifest::{normalize_frontmatter, Skill, SkillManifest};
 use gray_matter::engine::YAML;
 use gray_matter::Matter;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ pub fn load_skill(path: &Path) -> Result<Skill> {
     let yaml_value: serde_yaml::Value = fm
         .deserialize()
         .map_err(|e| Error::InvalidManifest(format!("frontmatter deserialize: {e}")))?;
-    let manifest: SkillManifest = serde_yaml::from_value(yaml_value)?;
+    let manifest: SkillManifest = serde_yaml::from_value(normalize_frontmatter(yaml_value))?;
     let source_dir = path
         .parent()
         .map(PathBuf::from)
