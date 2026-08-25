@@ -1157,3 +1157,129 @@ async fn review_flag_survives_export_import() {
     assert_eq!(needy.len(), 1, "needs_review debe sobrevivir al import");
     assert_eq!(needy[0].subject, "user");
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// No-pérdida de datos en la consolidación
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Sintetizador que nunca extrae nada — el caso real de una instalación sin LLM
+/// configurado, donde el heurístico solo reconoce "my name is …" / "i prefer …".
+struct NullSynthesizer;
+
+#[async_trait::async_trait]
+impl mnemos::consolidator::Synthesizer for NullSynthesizer {
+    async fn extract_facts(&self, _episodes: &[Episode]) -> mnemos::Result<Vec<Fact>> {
+        Ok(Vec::new())
+    }
+}
+
+/// Sintetizador capaz: convierte cualquier episodio en un fact.
+struct AlwaysSynthesizer;
+
+#[async_trait::async_trait]
+impl mnemos::consolidator::Synthesizer for AlwaysSynthesizer {
+    async fn extract_facts(&self, episodes: &[Episode]) -> mnemos::Result<Vec<Fact>> {
+        Ok(episodes
+            .iter()
+            .map(|e| Fact::new("user", "dijo", e.content.clone()))
+            .collect())
+    }
+}
+
+async fn append_expired(store: &Mnemos, session: &str, content: &str) {
+    let mut ep = Episode::new(session, Role::User, content);
+    ep.created_at = chrono::Utc::now() - chrono::Duration::days(30);
+    store.hot().append(ep).await.unwrap();
+}
+
+/// El agujero que se comía la memoria: el ciclo purgaba TODO lo expirado, produjera o
+/// no facts. Con el sintetizador heurístico y un usuario que no escribe en inglés eso
+/// significaba `episodes_processed=1 facts_created=0 episodes_purged=1` — la entrada
+/// consumida y nada aprendido. Un episodio que no se destila debe sobrevivir.
+#[tokio::test]
+async fn an_episode_that_yields_no_fact_is_not_destroyed() {
+    let (_d, store) = fresh().await;
+    append_expired(
+        &store,
+        "s1",
+        "una conversación en español sobre el proyecto",
+    )
+    .await;
+
+    let report = Consolidator::new(store.clone(), NullSynthesizer)
+        .run_once()
+        .await
+        .unwrap();
+
+    assert_eq!(report.facts_created, 0);
+    assert_eq!(
+        report.episodes_purged, 0,
+        "sin destilar nada no se puede borrar nada"
+    );
+    assert_eq!(report.episodes_kept, 1);
+    assert_eq!(
+        store.hot().undistilled_count().await.unwrap(),
+        1,
+        "el episodio debe seguir en Hot esperando un sintetizador capaz"
+    );
+}
+
+/// Y el material conservado debe ser aprovechable después: es toda la razón de
+/// guardarlo. Cuando por fin hay un sintetizador capaz, el backlog se destila y
+/// entonces sí se consume.
+#[tokio::test]
+async fn kept_episodes_are_distilled_once_a_capable_synthesizer_arrives() {
+    let (_d, store) = fresh().await;
+    append_expired(&store, "s1", "el proyecto usa Rust").await;
+
+    Consolidator::new(store.clone(), NullSynthesizer)
+        .run_once()
+        .await
+        .unwrap();
+
+    let report = Consolidator::new(store.clone(), AlwaysSynthesizer)
+        .run_once()
+        .await
+        .unwrap();
+
+    assert_eq!(report.facts_created, 1, "el backlog debe destilarse");
+    assert_eq!(
+        report.episodes_purged, 1,
+        "ya destilado, ahora sí se consume"
+    );
+    assert_eq!(store.hot().undistilled_count().await.unwrap(), 0);
+
+    let facts = store.warm().all().await.unwrap();
+    assert!(facts.iter().any(|f| f.object.contains("Rust")));
+}
+
+/// El segundo filo del mismo bug: `purge_expired` borraba todo lo expirado, incluidos
+/// los episodios que quedaron fuera del lote y que ningún sintetizador llegó a ver.
+/// Con `consolidation_batch` pequeño, el excedente desaparecía sin ser leído jamás.
+#[tokio::test]
+async fn episodes_beyond_the_batch_are_never_deleted_unseen() {
+    let dir = TempDir::new().unwrap();
+    let cfg = MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 64,
+        consolidation_batch: 2,
+        ..Default::default()
+    };
+    let store = Mnemos::open(cfg).await.unwrap();
+    for i in 0..5 {
+        append_expired(&store, &format!("s{i}"), &format!("episodio {i}")).await;
+    }
+
+    let report = Consolidator::new(store.clone(), AlwaysSynthesizer)
+        .run_once()
+        .await
+        .unwrap();
+
+    assert_eq!(report.episodes_processed, 2, "solo el lote configurado");
+    assert_eq!(report.episodes_purged, 2, "y solo se borra lo procesado");
+    assert_eq!(
+        store.hot().undistilled_count().await.unwrap(),
+        3,
+        "los 3 restantes no los vio nadie: deben seguir ahí"
+    );
+}

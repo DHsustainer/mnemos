@@ -29,11 +29,31 @@ const MIGRATION_SQL_3: &str = include_str!("../migrations/003_provenance.sql");
 const MIGRATION_SQL_4: &str = include_str!("../migrations/004_heat.sql");
 const MIGRATION_SQL_5: &str = include_str!("../migrations/005_keyguard.sql");
 const MIGRATION_SQL_6: &str = include_str!("../migrations/006_tombstones.sql");
+// Migration 7 adds a column, so the ALTER lives in Rust (apply_distillation_migration);
+// the file only carries the index.
+const MIGRATION_SQL_7: &str = include_str!("../migrations/007_consolidation_attempts.sql");
 
 /// Nombre de la colección de vectores (y de calor) de los Warm facts.
 pub const FACTS_COLLECTION: &str = "facts";
 /// Nombre de la colección de vectores (y de calor) de las Cold core memories.
 pub const CORE_COLLECTION: &str = "core";
+
+/// Add the distillation-bookkeeping column to `episodes` if absent.
+///
+/// Separate from the index in `007_consolidation_attempts.sql` because
+/// `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` needs SQLite 3.37+, and the index must
+/// not be created before the column it references exists.
+async fn apply_distillation_migration(pool: &SqlitePool) -> Result<()> {
+    let cols = existing_columns(pool, "episodes").await?;
+    if !cols.contains("consolidation_attempts") {
+        sqlx::query(
+            "ALTER TABLE episodes ADD COLUMN consolidation_attempts INTEGER NOT NULL DEFAULT 0",
+        )
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
 
 /// Add provenance columns if absent, dedup existing rows, then create UNIQUE indexes.
 /// Compatible with any SQLite version (no IF NOT EXISTS on ALTER TABLE).
@@ -222,6 +242,9 @@ impl Mnemos {
         sqlx::raw_sql(MIGRATION_SQL_5).execute(&pool).await?;
         // Migration 6: tombstones (deletions that survive a sync).
         sqlx::raw_sql(MIGRATION_SQL_6).execute(&pool).await?;
+        // Migration 7: distillation bookkeeping — column in Rust, then its index.
+        apply_distillation_migration(&pool).await?;
+        sqlx::raw_sql(MIGRATION_SQL_7).execute(&pool).await?;
 
         // Build cipher: MNEMOS_KEY env var takes precedence over config field.
         let cipher_key = std::env::var("MNEMOS_KEY")

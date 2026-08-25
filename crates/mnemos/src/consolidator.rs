@@ -74,9 +74,17 @@ impl<S: Synthesizer> Consolidator<S> {
         }
 
         // Stage 2: synthesize facts per session, stamping provenance.
+        //
+        // An episode is only consumable once it has been distilled into something. The
+        // ids of sessions that produced a fact go to `distilled`; everything else is
+        // kept for a later cycle, so a missing or incapable synthesizer can no longer
+        // eat the input silently.
         let mut facts_created = 0usize;
+        let mut distilled: Vec<String> = Vec::new();
+        let mut kept: Vec<String> = Vec::new();
         for (session_id, episodes) in &by_session {
             let mut facts = self.synthesizer.extract_facts(episodes).await?;
+            let produced = !facts.is_empty();
             for f in &mut facts {
                 f.source_agent = "consolidator".into();
                 if f.source_session.is_none() {
@@ -88,12 +96,30 @@ impl<S: Synthesizer> Consolidator<S> {
                 self.store.upsert_fact(f).await?;
                 facts_created += 1;
             }
+            let ids = episodes.iter().map(|e| e.id.clone());
+            if produced {
+                distilled.extend(ids);
+            } else {
+                kept.extend(ids);
+            }
         }
 
         // Stage 3: promote high-confidence Warm facts to Cold.
         let cores_promoted = self.promote_to_cold().await?;
 
-        let episodes_purged = self.store.hot().purge_expired().await?;
+        let episodes_purged = self.store.hot().purge_ids(&distilled).await?;
+        self.store.hot().mark_attempted(&kept).await?;
+        let episodes_kept = kept.len();
+        if episodes_kept > 0 {
+            let backlog = self.store.hot().undistilled_count().await?;
+            tracing::warn!(
+                kept = episodes_kept,
+                backlog,
+                "episodios expirados que el sintetizador no pudo destilar: se conservan \
+                 para un ciclo posterior. Si el número no baja, no hay sintetizador capaz \
+                 configurado (`consolidation_model`) y la memoria no está aprendiendo nada."
+            );
+        }
         // Stage 4: cerrar el ciclo enfriando (ver la nota de cabecera sobre el orden) y
         // olvidando las lápidas caducadas, que es la otra mitad de la jardinería.
         let heat = self.store.heat().decay().await?;
@@ -102,6 +128,7 @@ impl<S: Synthesizer> Consolidator<S> {
             episodes_processed: expired.len(),
             facts_created,
             episodes_purged,
+            episodes_kept,
             cores_promoted,
             heat,
             tombstones_pruned,
@@ -161,6 +188,9 @@ pub struct ConsolidationReport {
     pub episodes_processed: usize,
     pub facts_created: usize,
     pub episodes_purged: u64,
+    /// Episodios expirados que no se destilaron y por tanto NO se borraron.
+    #[serde(default)]
+    pub episodes_kept: usize,
     /// Warm facts promoted to Cold core memories in this cycle.
     pub cores_promoted: usize,
     /// Enfriamiento del calor de uso aplicado en este ciclo.

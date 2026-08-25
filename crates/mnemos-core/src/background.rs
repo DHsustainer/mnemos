@@ -84,6 +84,7 @@ pub async fn run_once(
             facts_created = report.facts_created,
             cores_promoted = report.cores_promoted,
             episodes_purged = report.episodes_purged,
+            episodes_kept = report.episodes_kept,
             "consolidation cycle"
         );
     }

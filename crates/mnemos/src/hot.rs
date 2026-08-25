@@ -106,12 +106,17 @@ impl HotStore {
         self.expired_batch(10_000).await
     }
 
+    /// Expired episodes awaiting distillation, fewest attempts first.
+    ///
+    /// The ordering matters once undistilled episodes survive a cycle: ordering by
+    /// `created_at` alone would hand the synthesizer the same permanently-unextractable
+    /// backlog every time and never reach today's episodes.
     pub async fn expired_batch(&self, limit: i64) -> Result<Vec<Episode>> {
         let now = Utc::now();
         let rows = sqlx::query_as::<_, EpisodeRow>(
             "SELECT id, session_id, role, content, metadata, created_at, expires_at
              FROM episodes WHERE expires_at IS NOT NULL AND expires_at < ?1
-             ORDER BY created_at ASC LIMIT ?2",
+             ORDER BY consolidation_attempts ASC, created_at ASC LIMIT ?2",
         )
         .bind(now)
         .bind(limit)
@@ -120,6 +125,61 @@ impl HotStore {
         Ok(rows.into_iter().map(|r| self.decrypt_episode(r)).collect())
     }
 
+    /// Delete exactly these episodes, whatever their expiry.
+    ///
+    /// The consolidator purges by id instead of by expiry so it can only ever delete
+    /// episodes it actually distilled. `purge_expired` deletes everything expired,
+    /// including episodes past the batch limit that no synthesizer ever saw.
+    pub async fn purge_ids(&self, ids: &[String]) -> Result<u64> {
+        let mut removed = 0u64;
+        // Chunked to stay under SQLite's bound-parameter ceiling, which
+        // `consolidation_batch` is free to exceed.
+        for chunk in ids.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!("DELETE FROM episodes WHERE id IN ({placeholders})");
+            let mut q = sqlx::query(&sql);
+            for id in chunk {
+                q = q.bind(id);
+            }
+            removed += q.execute(&self.pool).await?.rows_affected();
+        }
+        Ok(removed)
+    }
+
+    /// Record that these episodes were run through the synthesizer and yielded nothing.
+    pub async fn mark_attempted(&self, ids: &[String]) -> Result<()> {
+        for chunk in ids.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "UPDATE episodes SET consolidation_attempts = consolidation_attempts + 1
+                 WHERE id IN ({placeholders})"
+            );
+            let mut q = sqlx::query(&sql);
+            for id in chunk {
+                q = q.bind(id);
+            }
+            q.execute(&self.pool).await?;
+        }
+        Ok(())
+    }
+
+    /// Expired episodes still waiting to be distilled — the backlog the consolidator
+    /// refuses to throw away.
+    pub async fn undistilled_count(&self) -> Result<i64> {
+        let now = Utc::now();
+        let (n,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM episodes WHERE expires_at IS NOT NULL AND expires_at < ?1",
+        )
+        .bind(now)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(n)
+    }
+
+    /// Delete every expired episode, distilled or not.
+    ///
+    /// This is the explicit user-driven purge (`memory_prune`, `mnemos memory` tooling).
+    /// The consolidator must not use it — see `purge_ids`.
     pub async fn purge_expired(&self) -> Result<u64> {
         let now = Utc::now();
         let r =
