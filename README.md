@@ -137,8 +137,10 @@ embedder:
 
 # Servidor HTTP REST (`mnemos serve --port 3001`). El puerto es un flag de
 # `serve`, no config; aquí solo vive la clave de acceso.
+# http_port: 3001                  # también lo usa el interruptor de la app de escritorio
 # http_api_key: ""                 # vacío = sin autenticación (o exporta MNEMOS_HTTP_KEY)
 # http_rate_limit_rpm: 60          # requests por minuto por clave (omite = sin límite)
+# http_autostart: false            # app de escritorio: encender el servidor al abrir
 ```
 
 ### Variables de entorno
@@ -250,20 +252,63 @@ las de administración poco frecuentes (`memory_consolidate`, `memory_prune`,
 | `brain_connect` / `brain_backlinks` / `brain_graph` | Conecta dos notas, lista quién enlaza a una, o trae su ego-grafo |
 | ... | (22 en el perfil `standard`, 29 en `full`) |
 
-### Otros clientes MCP
+### Cualquier otro cliente de IA — `mnemos mcp install`
 
-Mnemos implementa el protocolo MCP estándar sobre stdio. Cualquier cliente compatible puede conectarse:
+Mnemos habla MCP estándar, así que cualquier cliente puede usarlo. Lo que cambia
+entre clientes es *dónde* y *con qué forma* guardan la lista de servidores, y eso
+lo resuelve el CLI: escribe la entrada de Mnemos en el config del cliente
+fusionándola con lo que ya hubiera (nunca reescribe el fichero desde cero).
 
-```json
-{
-  "mcpServers": {
-    "mnemos": {
-      "command": "mnemos",
-      "args": ["mcp", "serve"]
-    }
-  }
-}
+```bash
+mnemos mcp clients                 # qué clientes detecta esta máquina y cuáles ya están conectados
+mnemos mcp install cursor          # escribe la entrada en ~/.cursor/mcp.json
+mnemos mcp install codex           # sección [mcp_servers.mnemos] en ~/.codex/config.toml
+mnemos mcp uninstall cursor        # la quita
+mnemos mcp snippet zed             # solo enseña el fragmento, sin tocar nada
 ```
+
+| Cliente | id | Fichero que edita |
+|---|---|---|
+| Claude Code | `claude-code` | `~/.claude.json` (ámbito usuario) |
+| Claude Desktop | `claude-desktop` | `claude_desktop_config.json` |
+| Cursor | `cursor` | `~/.cursor/mcp.json` |
+| Windsurf | `windsurf` | `~/.codeium/windsurf/mcp_config.json` |
+| Gemini CLI | `gemini` | `~/.gemini/settings.json` |
+| Codex CLI | `codex` | `~/.codex/config.toml` |
+| OpenCode | `opencode` | `~/.config/opencode/opencode.json` |
+| VS Code (Copilot agente) | `vscode` | `mcp.json` de usuario |
+| Zed | `zed` | `~/.config/zed/settings.json` |
+| Cualquier otro | `generic` | te imprime el JSON `mcpServers` para pegarlo |
+
+La app de escritorio tiene lo mismo en el panel **Conectar**, con un botón por
+cliente y el estado de cada uno.
+
+### Clientes remotos: ChatGPT, claude.ai, Gemini, n8n… (MCP por HTTP)
+
+Los clientes que no pueden lanzar un proceso en tu máquina se conectan por HTTP.
+`mnemos serve` expone, además del REST, el transporte **Streamable HTTP** de MCP
+en `/mcp` (sin sesiones ni SSE: cada `POST` lleva un mensaje JSON-RPC y vuelve
+la respuesta en JSON).
+
+```bash
+mnemos serve --port 3001            # REST en /v1, MCP en /mcp
+# con clave (recomendado si sales de localhost):
+MNEMOS_HTTP_KEY=tu-clave mnemos serve
+```
+
+La clave se acepta como `Authorization: Bearer <clave>` o `X-Api-Key: <clave>`,
+porque los conectores remotos solo saben mandar Bearer. Para que un servicio de
+fuera llegue a tu máquina, pon un túnel delante (`cloudflared tunnel`,
+`tailscale serve`) — Mnemos solo escucha en `127.0.0.1`.
+
+```bash
+# Un cliente local también puede ir por HTTP en vez de lanzar el proceso:
+mnemos mcp install cursor --url http://127.0.0.1:3001/mcp --key tu-clave
+```
+
+En la app de escritorio, el mismo servidor se enciende con un interruptor en
+**Conectar** (puerto, clave y arranque automático se guardan en el config:
+`http_port`, `http_api_key`, `http_autostart`).
 
 ### API HTTP REST
 
@@ -795,6 +840,9 @@ Notas, aristas tipadas y tareas en SQLite. Búsqueda semántica de notas. Ego-gr
 | Graceful shutdown (SIGTERM + Ctrl-C en serve y daemon) | ✅ |
 | `mnemos doctor` con estado del servicio (systemd/launchd) | ✅ |
 | `mnemos serve` con consolidador en background | ✅ |
+| MCP por HTTP (`POST /mcp`, Streamable HTTP, Bearer) para clientes remotos | ✅ |
+| `mnemos mcp install <cliente>` — 9 clientes + snippet genérico | ✅ |
+| App de escritorio: panel Conectar (clientes + servidor HTTP en proceso) | ✅ |
 | `mnemos init` (genera config anotado) | ✅ |
 | Binarios ARM Linux (aarch64, Raspberry Pi) via `cross` | ✅ |
 | Servicio de sistema (systemd user service / launchd plist) | ✅ |

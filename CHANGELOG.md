@@ -8,6 +8,39 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **MCP over HTTP.** `mnemos serve` now speaks the MCP Streamable HTTP transport on
+  `POST /mcp` (stateless: one JSON-RPC message or batch per request, notifications
+  get `202`, `GET` is `405`, `DELETE` is `204`). Same `dispatch` as stdio, so there
+  is one tool surface. This is what lets clients that cannot spawn a local process
+  — ChatGPT connectors, claude.ai, Gemini, n8n, an editor on another machine — use
+  Mnemos as memory. `Authorization: Bearer <key>` is now accepted everywhere
+  alongside `X-Api-Key`, because remote connectors only know how to send Bearer.
+- `mnemos mcp clients | install | uninstall | snippet` — wire Mnemos into an AI
+  client's own config with one command (Claude Code, Claude Desktop, Cursor,
+  Windsurf, Gemini CLI, Codex CLI, OpenCode, VS Code, Zed, or `generic`). Merges
+  into the existing file instead of rewriting it, refuses to touch a file it cannot
+  parse, and can point a client at a remote `--url … --key …` instead of a local
+  process. Module `mnemos_core::mcp_clients`, unit-tested against temp dirs.
+- Desktop: **Conectar** pane — every known client with its detected/connected
+  state and a Conectar/Actualizar/Quitar button, a "Proceso local / Por HTTP"
+  switch, the generic snippet, and an **Acceso remoto** section that starts the
+  HTTP server (REST + MCP) inside the app: port, API key (with generator),
+  autostart, and copyable `/mcp` and `/v1` URLs. New config keys `http_port` and
+  `http_autostart`; the server re-attaches to the new store after a config save.
+- Desktop: `npm run dev:mock` renders the whole UI in a normal browser against a
+  fake backend (`ui/src/mock`), so a screen can be looked at without building
+  the 60 MB binary. Used to review every pane visually.
+- Desktop: Ctrl/⌘+1…7 switch panes; the sidebar shows the number on hover.
+
+### Changed
+- Desktop: Memoria, Sesiones, Skills and Chat rebuilt on the shared design system
+  (PaneHeader, SegmentedControl, Badge, Button, Loader/Empty/Error states) and in
+  the same language as the rest of the app. No more native `prompt()` for
+  renaming (a Dialog), no `confirm()` for deleting (two-step button), memory
+  meters and badges in the layer colours, an auto-growing chat box, tool calls as
+  chips with their status, per-turn errors shown in place. Sessions validate ids
+  before creating.
+- `mnemos serve --port` is optional and falls back to `http_port` from config.
 - Recall evals are now a regression gate, not a printout. `recall_eval` measures
   recall@1/@3/@5 for keyword-only vs hybrid over the same corpus and pins floors, so a
   drop fails the build — the previous `assert!(avg > 0.3)` let a 100%→40% regression pass

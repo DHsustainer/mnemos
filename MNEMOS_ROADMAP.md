@@ -331,6 +331,12 @@ futura drop-in tras la misma interfaz (`open`/`upsert`/`search`).
       (`npm run build` a secas), `frontendDist: "ui/dist"` (relativo al config dir),
       y bundles **sin firmar por defecto** (la firma con env vars inexistentes
       rompía codesign/signtool). Artefactos: deb/AppImage 268MB, dmg 30MB, msi 25MB.
+- [x] **Panel Conectar (2026-09-03).** Un botón por cliente MCP (9 conocidos +
+      snippet genérico) que escribe la entrada en el config del cliente vía
+      `mnemos_core::mcp_clients`, y un interruptor que levanta el servidor HTTP
+      (REST + MCP) dentro del proceso de la app. Memoria/Sesiones/Skills/Chat
+      rehechos sobre el sistema de diseño; `npm run dev:mock` para revisar la UI en
+      un navegador sin compilar Tauri.
 - [ ] Firma de código real (`SIGNING.md`) — requiere certificados Apple/Windows;
       se activa por env (macOS) o `--config` (Windows) cuando existan los secrets.
 - [x] Instalación local Ubuntu (2026-07-23): binario release en
@@ -577,6 +583,10 @@ El pago:
 
 - [ ] **Namespaces / multi-tenancy + scoping** (por usuario/proyecto/agente; auto-scope opcional).
 - [ ] **Interop import/export:** Obsidian, mem0, engram, Markdown. Baja la barrera a casi cero.
+- [x] **MCP por HTTP + `mnemos mcp install` (2026-09-03).** `POST /mcp` (Streamable
+      HTTP, Bearer) para ChatGPT/claude.ai/Gemini/n8n y clientes en otra máquina;
+      `mnemos mcp install <cliente>` para los locales. La barrera de "cualquier IA"
+      baja a un comando o un click.
 - [ ] **Spec abierta del contrato de herramientas Mnemos** — para ser *el estándar* de memoria
       de agentes, no solo una implementación. Único + adoptable a la vez.
 - [ ] **i18n / neutralidad cultural:** nada en el núcleo asume idioma o región.
