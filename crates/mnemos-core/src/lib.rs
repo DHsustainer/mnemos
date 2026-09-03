@@ -7,6 +7,7 @@ pub mod config;
 pub mod error;
 pub mod health;
 pub mod http_server;
+pub mod mcp_clients;
 pub mod mcp_server;
 pub mod sync;
 pub mod webhook;

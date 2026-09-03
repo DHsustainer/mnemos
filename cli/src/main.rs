@@ -93,9 +93,9 @@ enum Cmd {
         /// Bind address (default: 127.0.0.1)
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
-        /// TCP port (default: 3001)
-        #[arg(short, long, default_value_t = 3001)]
-        port: u16,
+        /// TCP port (default: `http_port` from config, else 3001)
+        #[arg(short, long)]
+        port: Option<u16>,
         /// Max requests per minute per API key on /v1/* (overrides config)
         #[arg(long)]
         rate_limit: Option<u32>,
@@ -312,6 +312,38 @@ enum SessionOp {
 enum MnemosOp {
     /// Start the MCP server on stdio
     Serve,
+    /// List the AI clients Mnemos knows how to plug into, and whether each one is wired
+    Clients,
+    /// Write the Mnemos MCP entry into a client's config (claude-code, cursor, codex, …)
+    Install {
+        /// Client id — see `mnemos mcp clients`
+        client: String,
+        /// Path to the `mnemos` binary the client should launch (default: this one)
+        #[arg(long)]
+        binary: Option<PathBuf>,
+        /// Point the client at a remote Mnemos (`http://host:3001/mcp`) instead of a local process
+        #[arg(long)]
+        url: Option<String>,
+        /// API key for `--url` (sent as Bearer / X-Api-Key)
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Remove the Mnemos entry from a client's config
+    Uninstall {
+        /// Client id — see `mnemos mcp clients`
+        client: String,
+    },
+    /// Print the config snippet for a client without touching any file
+    Snippet {
+        /// Client id — see `mnemos mcp clients`, or `generic`
+        client: String,
+        #[arg(long)]
+        binary: Option<PathBuf>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        key: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -662,6 +694,51 @@ async fn main() -> Result<()> {
                     mnemos::Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
                 mnemos_core::mcp_server::serve_stdio(store).await?;
             }
+            MnemosOp::Clients => {
+                use mnemos_core::mcp_clients;
+                println!("{:<15} {:<15} {:<12} config", "client", "app", "mnemos");
+                for c in mcp_clients::status() {
+                    let app = if c.app_present { "detected" } else { "-" };
+                    let wired = match (&c.installed, c.installed_as.as_deref()) {
+                        (true, Some(kind)) => kind,
+                        (true, None) => "yes",
+                        _ => "-",
+                    };
+                    println!(
+                        "{:<15} {:<15} {:<12} {}",
+                        c.id,
+                        app,
+                        wired,
+                        c.config_path.as_deref().unwrap_or("?")
+                    );
+                }
+                println!();
+                println!("wire one:   mnemos mcp install <client>");
+                println!("remote:     mnemos mcp install <client> --url http://host:{}/mcp --key <key>", config.http_port.unwrap_or(3001));
+                println!("just show:  mnemos mcp snippet <client|generic>");
+            }
+            MnemosOp::Install { client, binary, url, key } => {
+                use mnemos_core::mcp_clients;
+                let target = mcp_target(binary, url, key)?;
+                let path = mcp_clients::install(&client, &target)?;
+                println!("mnemos wired into {client}: {}", path.display());
+                if client == "claude-code" {
+                    println!("(equivalent: claude mcp add mnemos -s user -- mnemos mcp serve)");
+                }
+                println!("restart {client} to pick it up.");
+            }
+            MnemosOp::Uninstall { client } => {
+                let (path, removed) = mnemos_core::mcp_clients::uninstall(&client)?;
+                if removed {
+                    println!("removed mnemos from {client}: {}", path.display());
+                } else {
+                    println!("{client} had no mnemos entry ({})", path.display());
+                }
+            }
+            MnemosOp::Snippet { client, binary, url, key } => {
+                let target = mcp_target(binary, url, key)?;
+                print!("{}", mnemos_core::mcp_clients::snippet(&client, &target)?);
+            }
         },
         Cmd::Doctor => doctor(&config, cli.config.as_deref()).await?,
         Cmd::Backup { to } => backup(&config, to).await?,
@@ -751,6 +828,7 @@ async fn main() -> Result<()> {
                 eprintln!("mnemos serve: no API key set — all requests are unauthenticated");
             }
             let rpm = rate_limit.or(config.http_rate_limit_rpm);
+            let port = port.or(config.http_port).unwrap_or(3001);
             // La foto de salud se toma antes de ceder el store: el servidor necesita
             // saber qué falta para poder contarlo en /health.
             let health = mnemos_core::health::HealthInputs::from_app(&app);
@@ -969,6 +1047,26 @@ async fn main() -> Result<()> {
         },
     }
     Ok(())
+}
+
+/// Resuelve a qué Mnemos debe apuntar un cliente: a un `mnemos serve` remoto si se
+/// dio `--url`, o a este mismo binario (o el indicado) por stdio.
+fn mcp_target(
+    binary: Option<PathBuf>,
+    url: Option<String>,
+    key: Option<String>,
+) -> Result<mnemos_core::mcp_clients::Target> {
+    use mnemos_core::mcp_clients::{find_mnemos_binary, Target};
+    if let Some(url) = url {
+        return Ok(Target::Remote { url, api_key: key });
+    }
+    let binary = match binary {
+        Some(b) => b,
+        None => find_mnemos_binary().ok_or_else(|| {
+            anyhow::anyhow!("no encuentro el binario `mnemos` — pásalo con --binary /ruta/a/mnemos")
+        })?,
+    };
+    Ok(Target::Local { binary })
 }
 
 async fn doctor(config: &AppConfig, config_arg: Option<&std::path::Path>) -> Result<()> {
