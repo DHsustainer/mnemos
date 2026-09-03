@@ -1,16 +1,22 @@
-//! Mnemos HTTP REST API — lightweight alternative to MCP for non-Claude clients.
+//! Mnemos HTTP server: REST API for any HTTP client **and** MCP over HTTP for any
+//! MCP client that can't spawn a local process (ChatGPT connectors, claude.ai,
+//! Gemini, n8n, a Cursor on another machine…).
 //!
 //! Start with `mnemos serve [--port 3001] [--host 127.0.0.1]`.
-//! Optional authentication via `X-Api-Key: <key>` header.
+//! Optional authentication via `X-Api-Key: <key>` or `Authorization: Bearer <key>`
+//! (both accepted everywhere — remote MCP clients only know how to send Bearer).
 //! Optional rate limiting via `--rate-limit` (requests per minute per API key).
 //!
 //! Middleware stack (outer → inner):
 //!   TraceLayer  — per-request span (method, path, status, latency)
 //!   CorsLayer   — permissive CORS so browser clients work out of the box
-//!   rate_limit  — sliding-window per-key limiter on /v1/* (bypasses /health)
-//!   check_auth  — X-Api-Key guard on /v1/* handlers
+//!   rate_limit  — sliding-window per-key limiter on /v1/* and /mcp (bypasses /health)
+//!   check_auth  — API-key guard on /v1/* and /mcp handlers
 //!
 //! Routes:
+//!   POST /mcp              — MCP Streamable HTTP transport (stateless JSON-RPC)
+//!   GET  /mcp              — 405: no server-initiated stream in this transport
+//!   DELETE /mcp            — 204: sessions are stateless, nothing to close
 //!   GET  /health
 //!   GET  /v1/stats
 //!   GET  /v1/facts[?subject=&limit=]        POST /v1/facts
@@ -137,16 +143,27 @@ fn not_found_err() -> ApiErr {
     api_err(StatusCode::NOT_FOUND, "not found")
 }
 
+/// The credential a request carries, whichever header it used. `X-Api-Key` is the
+/// REST convention this API started with; `Authorization: Bearer` is the only thing
+/// most remote MCP clients (ChatGPT, claude.ai, Gemini) let you configure — so both
+/// unlock the same key, on every route.
+fn presented_key(headers: &HeaderMap) -> Option<&str> {
+    if let Some(k) = headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
+        return Some(k);
+    }
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .map(str::trim)
+}
+
 fn check_auth(state: &S, headers: &HeaderMap) -> Result<(), ApiErr> {
     if let Some(key) = &state.0.api_key {
-        let given = headers
-            .get("x-api-key")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        if given != key.as_str() {
+        if presented_key(headers) != Some(key.as_str()) {
             return Err(api_err(
                 StatusCode::UNAUTHORIZED,
-                "invalid or missing X-Api-Key",
+                "invalid or missing API key (X-Api-Key or Authorization: Bearer)",
             ));
         }
     }
@@ -155,10 +172,52 @@ fn check_auth(state: &S, headers: &HeaderMap) -> Result<(), ApiErr> {
 
 // ── serve ─────────────────────────────────────────────────────────────────────
 
-/// Start the HTTP server. Blocks until the server shuts down.
+/// Build the state a server runs with. `health` is the snapshot `/health` reports.
+pub fn build_state_with_health(
+    store: mnemos::Mnemos,
+    health: crate::health::HealthInputs,
+    api_key: Option<String>,
+    rate_limit_rpm: Option<u32>,
+) -> S {
+    let rate_limiter = rate_limit_rpm.map(|n| Arc::new(RateLimiter::new(n)));
+    S(Arc::new(Inner {
+        store,
+        api_key,
+        rate_limiter,
+        health,
+    }))
+}
+
+/// Bind the listening socket. Separated from [`run`] so a caller (the desktop app)
+/// can learn *before* spawning anything whether the port was free, and report that
+/// to the user instead of discovering it from a task that died in the background.
+pub async fn bind(host: &str, port: u16) -> crate::Result<tokio::net::TcpListener> {
+    let addr = format!("{host}:{port}");
+    tokio::net::TcpListener::bind(&addr)
+        .await
+        .map_err(|e| crate::error::Error::Other(format!("no se pudo escuchar en {addr}: {e}")))
+}
+
+/// Serve `router` on an already-bound listener until `shutdown` resolves.
+pub async fn run(
+    listener: tokio::net::TcpListener,
+    router: axum::Router,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> crate::Result<()> {
+    if let Ok(addr) = listener.local_addr() {
+        tracing::info!("Mnemos HTTP API + MCP on http://{addr}");
+    }
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown)
+        .await
+        .map_err(|e| crate::error::Error::Other(e.to_string()))?;
+    Ok(())
+}
+
+/// Start the HTTP server. Blocks until SIGTERM / Ctrl-C.
 ///
-/// - `api_key`: when `Some`, all `/v1/*` routes require `X-Api-Key: <key>`
-/// - `rate_limit_rpm`: max requests per minute per key on `/v1/*`; `None` = unlimited
+/// - `api_key`: when `Some`, `/v1/*` and `/mcp` require the key
+/// - `rate_limit_rpm`: max requests per minute per key; `None` = unlimited
 pub async fn serve(
     store: mnemos::Mnemos,
     health: crate::health::HealthInputs,
@@ -167,32 +226,12 @@ pub async fn serve(
     api_key: Option<String>,
     rate_limit_rpm: Option<u32>,
 ) -> crate::Result<()> {
-    let rate_limiter = rate_limit_rpm.map(|n| Arc::new(RateLimiter::new(n)));
-    let state = S(Arc::new(Inner {
-        store,
-        api_key,
-        rate_limiter,
-        health,
-    }));
-
-    let app = build_router(state);
-
-    let addr = format!("{host}:{port}");
-    let listener = tokio::net::TcpListener::bind(&addr)
-        .await
-        .map_err(|e| crate::error::Error::Other(e.to_string()))?;
-
+    let state = build_state_with_health(store, health, api_key, rate_limit_rpm);
+    let listener = bind(host, port).await?;
     if let Some(rpm) = rate_limit_rpm {
-        tracing::info!("Mnemos HTTP API on http://{addr} (rate limit: {rpm} req/min)");
-    } else {
-        tracing::info!("Mnemos HTTP API on http://{addr}");
+        tracing::info!("rate limit: {rpm} req/min per key");
     }
-
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(|e| crate::error::Error::Other(e.to_string()))?;
-    Ok(())
+    run(listener, build_router(state), shutdown_signal()).await
 }
 
 async fn shutdown_signal() {
@@ -248,6 +287,7 @@ pub fn build_router(state: S) -> axum::Router {
         .route("/v1/consolidate", post(consolidate_handler))
         .route("/v1/export", get(export))
         .route("/v1/import", post(import))
+        .route("/mcp", post(mcp_post).get(mcp_get).delete(mcp_delete))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             rate_limit_mw,
@@ -267,13 +307,86 @@ pub fn build_state(
     api_key: Option<String>,
     rate_limit_rpm: Option<u32>,
 ) -> S {
-    let rate_limiter = rate_limit_rpm.map(|n| Arc::new(RateLimiter::new(n)));
-    S(Arc::new(Inner {
+    build_state_with_health(
         store,
+        crate::health::HealthInputs::default(),
         api_key,
-        rate_limiter,
-        health: crate::health::HealthInputs::default(),
-    }))
+        rate_limit_rpm,
+    )
+}
+
+// ── /mcp — Streamable HTTP transport ─────────────────────────────────────────
+
+/// MCP over HTTP, stateless flavour of the Streamable HTTP transport
+/// (spec 2025-03-26+): each `POST /mcp` carries one JSON-RPC message (or a batch)
+/// and gets its response back as plain JSON. No SSE, no session ids — Mnemos has
+/// nothing to push to the client, so the simplest legal shape is also the one
+/// every client agrees on. The same `dispatch` that serves stdio serves here, so
+/// there is exactly one tool surface to keep correct.
+async fn mcp_post(State(s): State<S>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    if let Err(e) = check_auth(&s, &headers) {
+        return e.into_response();
+    }
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": { "code": -32700, "message": format!("parse error: {e}") }
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    // A notification (no `id`) gets no body back — 202 is what the spec asks for.
+    let is_request = |v: &Value| v.get("id").is_some_and(|id| !id.is_null());
+
+    match parsed {
+        Value::Array(msgs) => {
+            let mut out = Vec::with_capacity(msgs.len());
+            for m in msgs {
+                if is_request(&m) {
+                    out.push(crate::mcp_server::dispatch(&s.0.store, m).await);
+                }
+            }
+            if out.is_empty() {
+                StatusCode::ACCEPTED.into_response()
+            } else {
+                Json(Value::Array(out)).into_response()
+            }
+        }
+        m if is_request(&m) => Json(crate::mcp_server::dispatch(&s.0.store, m).await).into_response(),
+        _ => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+/// The transport lets a client open a GET stream for server-initiated messages.
+/// Mnemos never initiates any, and the spec says to answer 405 in that case.
+async fn mcp_get(State(s): State<S>, headers: HeaderMap) -> Response {
+    if let Err(e) = check_auth(&s, &headers) {
+        return e.into_response();
+    }
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [("Allow", "POST, DELETE")],
+        Json(json!({
+            "error": "this server has no server-initiated messages; POST JSON-RPC to /mcp"
+        })),
+    )
+        .into_response()
+}
+
+/// Clients that track sessions send DELETE when they are done. There is no
+/// session state to drop, so acknowledging is the whole job.
+async fn mcp_delete(State(s): State<S>, headers: HeaderMap) -> Response {
+    if let Err(e) = check_auth(&s, &headers) {
+        return e.into_response();
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 // ── /health ──────────────────────────────────────────────────────────────────

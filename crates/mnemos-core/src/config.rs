@@ -92,6 +92,15 @@ pub struct AppConfig {
     /// Max requests per minute per API key on /v1/* routes. `None` = no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http_rate_limit_rpm: Option<u32>,
+    /// Port for the HTTP server (`mnemos serve` and the desktop app's "acceso
+    /// remoto" switch). `None` = 3001.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_port: Option<u16>,
+    /// Arrancar el servidor HTTP (REST + MCP) junto con la app de escritorio, sin
+    /// tener que encenderlo a mano cada vez. Solo lo lee el desktop; el CLI tiene
+    /// `mnemos serve`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub http_autostart: bool,
     /// Outbound webhooks fired after each consolidation cycle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub webhooks: Vec<WebhookConfig>,
@@ -120,6 +129,8 @@ impl Default for AppConfig {
             http_api_key: None,
             sync_dir: None,
             http_rate_limit_rpm: None,
+            http_port: None,
+            http_autostart: false,
             webhooks: Vec::new(),
             consolidation_model: None,
             local_llm: llm_router::LocalEngineConfig::default(),
@@ -262,9 +273,12 @@ mnemos:
 # concreto (`local/qwen3:8b`, `ollama/llama3.1`).
 # consolidation_model: "local/qwen3:8b"
 
-# HTTP REST API
-# http_api_key: ""                  # Require X-Api-Key on /v1/* (or set MNEMOS_HTTP_KEY env)
+# HTTP server: REST API (/v1/*) + MCP over HTTP (/mcp) for remote AI clients
+# (ChatGPT, claude.ai, Gemini, n8n…). Local clients use `mnemos mcp install`.
+# http_port: 3001
+# http_api_key: ""                  # Require X-Api-Key / Bearer (or set MNEMOS_HTTP_KEY env)
 # http_rate_limit_rpm: 60           # Max requests per minute per key (0 = unlimited)
+# http_autostart: false             # Desktop app: start the server on launch
 
 # Outbound webhooks after each consolidation cycle
 # webhooks:

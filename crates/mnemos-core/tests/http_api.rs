@@ -461,3 +461,158 @@ async fn export_import_roundtrip() {
     let report = body_json(resp.into_body()).await;
     assert_eq!(report["facts_added"], 1);
 }
+
+// ── /mcp — MCP over HTTP ─────────────────────────────────────────────────────
+
+fn mcp(body: serde_json::Value) -> Request<Body> {
+    post_json("/mcp", body)
+}
+
+fn mcp_bearer(body: serde_json::Value, key: &str) -> Request<Body> {
+    Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {key}"))
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn mcp_initialize_over_http_answers_like_stdio() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(build_state(fresh_store(&dir).await, None, None));
+    let res = app
+        .oneshot(mcp(serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}
+        })))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res.into_body()).await;
+    assert_eq!(v["jsonrpc"], "2.0");
+    assert_eq!(v["id"], 1);
+    assert_eq!(v["result"]["serverInfo"]["name"], "mnemos");
+    assert!(v["result"]["capabilities"]["tools"].is_object());
+}
+
+#[tokio::test]
+async fn mcp_tools_call_writes_and_reads_the_same_store_as_rest() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(build_state(fresh_store(&dir).await, None, None));
+
+    let res = app
+        .clone()
+        .oneshot(mcp(serde_json::json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {"name": "mnemos_remember", "arguments": {
+                "category": "identity", "content": "el usuario programa en Rust", "importance": 0.9
+            }}
+        })))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res.into_body()).await;
+    assert_eq!(v["result"]["isError"], false, "{v}");
+
+    // Lo que entró por MCP sale por REST: es el mismo store.
+    let res = app.oneshot(get("/v1/core")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res.into_body()).await;
+    let list = v.as_array().expect("array");
+    assert!(list.iter().any(|c| c["content"].as_str().unwrap_or("").contains("Rust")));
+}
+
+#[tokio::test]
+async fn mcp_notifications_get_202_and_no_body() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(build_state(fresh_store(&dir).await, None, None));
+    let res = app
+        .oneshot(mcp(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"})))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::ACCEPTED);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(bytes.is_empty());
+}
+
+#[tokio::test]
+async fn mcp_batch_answers_only_the_requests() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(build_state(fresh_store(&dir).await, None, None));
+    let res = app
+        .oneshot(mcp(serde_json::json!([
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": "a", "method": "ping"},
+            {"jsonrpc": "2.0", "id": "b", "method": "tools/list"}
+        ])))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res.into_body()).await;
+    let arr = v.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["id"], "a");
+    assert!(arr[1]["result"]["tools"].as_array().unwrap().len() > 10);
+}
+
+#[tokio::test]
+async fn mcp_parse_error_is_a_jsonrpc_error_with_400() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(build_state(fresh_store(&dir).await, None, None));
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{not json"))
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let v = body_json(res.into_body()).await;
+    assert_eq!(v["error"]["code"], -32700);
+}
+
+#[tokio::test]
+async fn mcp_requires_the_key_and_accepts_bearer() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(build_state(fresh_store(&dir).await, Some("s3cret".into()), None));
+    let ping = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+
+    let res = app.clone().oneshot(mcp(ping.clone())).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let res = app.clone().oneshot(mcp_bearer(ping.clone(), "wrong")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let res = app.clone().oneshot(mcp_bearer(ping, "s3cret")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Bearer también abre el REST, no solo /mcp.
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/v1/stats")
+        .header(header::AUTHORIZATION, "Bearer s3cret")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    // …y la cabecera de siempre sigue funcionando.
+    let res = app.oneshot(get_auth("/v1/stats", "s3cret")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn mcp_get_is_405_and_delete_is_204() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(build_state(fresh_store(&dir).await, None, None));
+    let res = app.clone().oneshot(get("/mcp")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let req = Request::builder()
+        .method(Method::DELETE)
+        .uri("/mcp")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+}
