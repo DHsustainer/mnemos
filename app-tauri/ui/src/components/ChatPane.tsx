@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { AlertCircle, Check, MessageSquare, SendHorizontal, Wrench } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { PAGE_INSET_X, PaneHeader } from "@/components/ui/layout";
+import { EmptyState, Loader } from "@/components/ui/states";
 import { friendlyError } from "@/lib/errors";
 import Markdown from "./Markdown";
 
 type Turn =
   | { role: "user"; text: string }
-  | { role: "assistant"; text: string; tools: ToolEvent[]; streaming: boolean };
+  | { role: "assistant"; text: string; tools: ToolEvent[]; streaming: boolean; error?: string };
 
 type ToolEvent = {
   server: string;
@@ -45,6 +49,30 @@ function episodeToTurn(role: string, text: string): Turn | null {
   return null;
 }
 
+function ToolChip({ tool }: { tool: ToolEvent }) {
+  const Icon = tool.status === "error" ? AlertCircle : tool.status === "done" ? Check : Wrench;
+  return (
+    <div className="flex items-center gap-1.5 text-[11px]" title={tool.preview}>
+      <Icon
+        size={11}
+        className={
+          tool.status === "error"
+            ? "text-danger"
+            : tool.status === "done"
+            ? "text-success"
+            : "animate-pulse text-hot"
+        }
+      />
+      <span className="font-mono text-text-muted">
+        {tool.server}::{tool.tool}
+      </span>
+      {tool.preview && (
+        <span className="max-w-[32ch] truncate text-text-dim">{tool.preview}</span>
+      )}
+    </div>
+  );
+}
+
 export default function ChatPane({
   disabled,
   session,
@@ -57,6 +85,7 @@ export default function ChatPane({
   const [busy, setBusy] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   // Restaura el historial al entrar a una sesión o cambiar de una a otra — antes
   // esto no existía y cambiar de pestaña, o simplemente reabrir la app, vaciaba la
@@ -104,28 +133,44 @@ export default function ChatPane({
     }
   }, [turns]);
 
+  // El campo crece con el texto hasta un tope, en vez de un `rows` fijo que o
+  // sobra para una línea o se queda corto para un párrafo.
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "0px";
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [input]);
+
   async function send() {
     const text = input.trim();
     if (!text || disabled || busy) return;
     setInput("");
     setBusy(true);
 
-    setTurns((t) => [...t, { role: "user", text }]);
     setTurns((t) => [
       ...t,
+      { role: "user", text },
       { role: "assistant", text: "", tools: [], streaming: true },
     ]);
 
     const requestId = crypto.randomUUID();
     const topic = `mnemos://chat/${requestId}`;
     let unlisten: UnlistenFn | null = null;
+
+    const patchLast = (fn: (last: Extract<Turn, { role: "assistant" }>) => Turn) =>
+      setTurns((prev) => {
+        const last = prev[prev.length - 1];
+        if (!last || last.role !== "assistant") return prev;
+        const copy = [...prev];
+        copy[copy.length - 1] = fn({ ...last });
+        return copy;
+      });
+
     try {
       unlisten = await listen<ChatStreamPayload>(topic, (ev) => {
-        setTurns((prev) => {
-          const last = prev[prev.length - 1];
-          if (!last || last.role !== "assistant") return prev;
-          const updated = { ...last };
-          const payload = ev.payload;
+        const payload = ev.payload;
+        patchLast((updated) => {
           switch (payload.kind) {
             case "text":
               updated.text += payload.text;
@@ -133,11 +178,7 @@ export default function ChatPane({
             case "tool_start":
               updated.tools = [
                 ...updated.tools,
-                {
-                  server: payload.server,
-                  tool: payload.tool,
-                  status: "started",
-                },
+                { server: payload.server, tool: payload.tool, status: "started" },
               ];
               break;
             case "tool_end":
@@ -155,107 +196,97 @@ export default function ChatPane({
               updated.streaming = false;
               break;
             case "error":
-              updated.text += `\n[error: ${payload.message}]`;
+              updated.error = payload.message;
               updated.streaming = false;
               break;
           }
-          const copy = [...prev];
-          copy[copy.length - 1] = updated;
-          return copy;
+          return updated;
         });
       });
 
-      await invoke("chat_stream", {
-        session,
-        message: text,
-        requestId,
-      });
+      await invoke("chat_stream", { session, message: text, requestId });
     } catch (e) {
-      setTurns((prev) => {
-        const last = prev[prev.length - 1];
-        if (!last || last.role !== "assistant") return prev;
-        const copy = [...prev];
-        copy[copy.length - 1] = {
-          ...last,
-          text: last.text + `\n[error: ${friendlyError(e)}]`,
-          streaming: false,
-        };
-        return copy;
-      });
+      patchLast((last) => ({ ...last, error: friendlyError(e), streaming: false }));
     } finally {
       if (unlisten) unlisten();
       setBusy(false);
+      inputRef.current?.focus();
     }
   }
 
   return (
     <div className="flex h-full flex-col">
-      <div ref={scrollRef} className="flex-1 overflow-auto p-6 space-y-4">
-        {turns.length === 0 && loadingHistory && (
-          <div className="text-text-muted text-sm">Loading conversation…</div>
-        )}
-        {turns.length === 0 && !loadingHistory && (
-          <div className="text-text-muted text-sm">
-            Configure a provider + API key in Settings, then ask anything.
-          </div>
-        )}
-        {turns.map((t, i) => (
-          <div
-            key={i}
-            className={t.role === "user" ? "text-right" : "text-left"}
-          >
-            <div
-              className={`inline-block max-w-[80%] px-4 py-2 rounded-2xl text-sm align-top ${
-                t.role === "user"
-                  ? "bg-cold text-bg whitespace-pre-wrap"
-                  : "bg-surface border border-border text-text prose prose-invert prose-sm max-w-none"
-              }`}
-            >
-              {t.role === "assistant" ? (
-                t.text ? (
-                  <Markdown>{t.text}</Markdown>
-                ) : t.streaming ? (
-                  <span className="text-text-muted">…</span>
-                ) : null
-              ) : (
-                t.text
-              )}
-              {t.role === "assistant" && t.tools.length > 0 && (
-                <div className="mt-2 text-xs text-text-muted space-y-1">
-                  {t.tools.map((tool, j) => (
-                    <div key={j} className="flex items-center gap-1">
-                      <span
-                        className={
-                          tool.status === "error"
-                            ? "text-danger"
-                            : tool.status === "done"
-                            ? "text-cold"
-                            : "text-yellow-400"
-                        }
-                      >
-                        ●
-                      </span>
-                      <span>
-                        {tool.server}::{tool.tool}
-                      </span>
-                      {tool.preview && (
-                        <span className="text-text-muted/70 truncate max-w-[24ch]">
-                          {tool.preview}
-                        </span>
-                      )}
-                    </div>
-                  ))}
+      <PaneHeader title="Chat" subtitle={`sesión ${session}`}>
+        {busy && <Loader label="pensando" className="ml-auto" />}
+      </PaneHeader>
+
+      <div ref={scrollRef} className={`min-h-0 flex-1 overflow-y-auto py-5 ${PAGE_INSET_X}`}>
+        <div className="mx-auto flex max-w-3xl flex-col gap-4">
+          {turns.length === 0 && loadingHistory && (
+            <Loader label="Recuperando la conversación" className="py-12" />
+          )}
+          {turns.length === 0 && !loadingHistory && (
+            <EmptyState
+              icon={MessageSquare}
+              title={disabled ? "Arrancando Mnemos" : "¿Qué quieres hacer?"}
+              description={
+                disabled
+                  ? "Un momento: se abre la memoria y se conectan los proveedores."
+                  : "Todo lo que hables aquí queda en la memoria de esta sesión y, con el tiempo, se destila en hechos. Si no hay ningún modelo configurado, conéctalo en Ajustes."
+              }
+              className="py-16"
+            />
+          )}
+
+          {turns.map((t, i) =>
+            t.role === "user" ? (
+              <div key={i} className="flex justify-end animate-rise">
+                <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-cold px-4 py-2.5 text-sm text-bg">
+                  {t.text}
                 </div>
-              )}
-            </div>
-          </div>
-        ))}
+              </div>
+            ) : (
+              <div key={i} className="flex justify-start animate-rise">
+                <div className="max-w-[86%] space-y-2 rounded-2xl rounded-bl-md border border-border bg-surface px-4 py-3 text-sm text-text">
+                  {t.tools.length > 0 && (
+                    <div className="space-y-1">
+                      {t.tools.map((tool, j) => (
+                        <ToolChip key={j} tool={tool} />
+                      ))}
+                    </div>
+                  )}
+                  {t.text ? (
+                    <div className="prose prose-invert prose-sm max-w-none">
+                      <Markdown>{t.text}</Markdown>
+                    </div>
+                  ) : t.streaming ? (
+                    <Loader />
+                  ) : null}
+                  {t.error && (
+                    <div className="flex items-start gap-1.5 text-xs text-danger">
+                      <AlertCircle size={13} className="mt-0.5 shrink-0" />
+                      <span className="break-words">{t.error}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )
+          )}
+        </div>
       </div>
-      <div className="border-t border-border p-4">
-        <div className="flex gap-2">
+
+      <div className={`border-t border-border py-3 ${PAGE_INSET_X}`}>
+        <form
+          className="mx-auto flex max-w-3xl items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            send();
+          }}
+        >
           <textarea
-            className="flex-1 resize-none bg-surface border border-border rounded-md px-3 py-2 text-sm focus:outline-none focus:border-cold"
-            rows={2}
+            ref={inputRef}
+            rows={1}
+            className="max-h-[200px] min-h-[38px] flex-1 resize-none rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text placeholder-dim transition-colors hover:border-border-strong focus:border-warm focus:outline-none disabled:opacity-50"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
@@ -265,20 +296,21 @@ export default function ChatPane({
               }
             }}
             placeholder={
-              disabled
-                ? "booting…"
-                : "Message Mnemos…  (Enter to send, Shift+Enter for newline)"
+              disabled ? "Arrancando…" : "Escribe a Mnemos — Enter envía, Shift+Enter salta de línea"
             }
             disabled={disabled || busy}
+            aria-label="Mensaje"
           />
-          <button
-            onClick={send}
-            disabled={disabled || busy}
-            className="px-4 py-2 rounded-md bg-cold text-bg text-sm font-medium disabled:opacity-50"
+          <Button
+            type="submit"
+            size="icon"
+            disabled={disabled || busy || !input.trim()}
+            title="Enviar (Enter)"
+            aria-label="Enviar"
           >
-            {busy ? "…" : "Send"}
-          </button>
-        </div>
+            <SendHorizontal />
+          </Button>
+        </form>
       </div>
     </div>
   );

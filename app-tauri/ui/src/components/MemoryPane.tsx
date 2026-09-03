@@ -1,7 +1,35 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import {
+  Brain,
+  ChevronLeft,
+  ChevronRight,
+  Flame,
+  Layers,
+  Plus,
+  Search,
+  Trash2,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { PAGE_INSET_X, PaneHeader } from "@/components/ui/layout";
+import { SearchField } from "@/components/ui/search-field";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { EmptyState, ErrorState, Loader } from "@/components/ui/states";
 import { friendlyError } from "@/lib/errors";
 import Cortex from "./Cortex";
+
+/*
+  Memoria: las tres capas, tal como las guarda el motor.
+
+    Hot   episodios crudos de la sesión, caducan
+    Warm  hechos destilados (sujeto · predicado · objeto) con confianza
+    Cold  memoria central: identidad, preferencias, lo que casi no cambia
+
+  Más dos vistas transversales: Buscar (híbrida, semántica + palabras) y Córtex
+  (todas las memorias a la vez, con su calor de uso).
+*/
 
 type Layer = "hot" | "warm" | "cold" | "search" | "cortex";
 const PAGE_SIZE = 25;
@@ -63,20 +91,39 @@ type SemHit = {
   score: number;
 };
 
+const LAYER_OPTIONS = [
+  { value: "hot", label: "Hot", dot: "hsl(var(--hot))", title: "Episodios recientes de la sesión" },
+  { value: "warm", label: "Warm", dot: "hsl(var(--warm))", title: "Hechos consolidados" },
+  { value: "cold", label: "Cold", dot: "hsl(var(--cold))", title: "Memoria central" },
+  { value: "search", label: "Buscar", title: "Búsqueda híbrida" },
+  { value: "cortex", label: "Córtex", title: "Todas las memorias, con su calor de uso" },
+] as const;
+
 function fmtDate(iso?: string): string {
   if (!iso) return "—";
   const d = new Date(iso);
   return isNaN(d.getTime()) ? "—" : d.toLocaleString();
 }
 
-function Meter({ value, label }: { value: number; label: string }) {
+/** Barra 0–1 con el color de la capa. */
+function Meter({
+  value,
+  label,
+  tone,
+}: {
+  value: number;
+  label: string;
+  tone: "warm" | "cold" | "hot";
+}) {
   const pct = Math.round(Math.max(0, Math.min(1, value)) * 100);
   return (
-    <span className="inline-flex items-center gap-1" title={`${label}: ${value.toFixed(2)}`}>
-      <span className="text-text-muted">{label}</span>
-      <span className="w-16 h-1.5 bg-surface-2 rounded-full overflow-hidden inline-block">
+    <span className="inline-flex items-center gap-1.5" title={`${label}: ${value.toFixed(2)}`}>
+      <span className="text-text-dim">{label}</span>
+      <span className="inline-block h-1 w-14 overflow-hidden rounded-full bg-surface-2">
         <span
-          className="block h-full bg-cold rounded-full"
+          className={`block h-full rounded-full ${
+            tone === "warm" ? "bg-warm" : tone === "cold" ? "bg-cold" : "bg-hot"
+          }`}
           style={{ width: `${pct}%` }}
         />
       </span>
@@ -84,7 +131,8 @@ function Meter({ value, label }: { value: number; label: string }) {
   );
 }
 
-function DeleteButton({ onClick }: { onClick: () => void }) {
+/** Olvidar en dos pasos, sin diálogo nativo. */
+function ForgetButton({ onConfirm }: { onConfirm: () => void }) {
   const [arming, setArming] = useState(false);
   useEffect(() => {
     if (!arming) return;
@@ -92,104 +140,114 @@ function DeleteButton({ onClick }: { onClick: () => void }) {
     return () => clearTimeout(t);
   }, [arming]);
   return (
-    <button
-      onClick={() => (arming ? onClick() : setArming(true))}
-      className={`text-xs px-2 py-0.5 rounded border ${
-        arming
-          ? "border-danger text-danger"
-          : "border-border text-text-muted hover:text-danger"
-      }`}
+    <Button
+      variant={arming ? "destructive" : "ghost"}
+      size="xs"
+      onClick={() => (arming ? onConfirm() : setArming(true))}
+      title={arming ? "Click otra vez para confirmar" : "Olvidar esta memoria"}
     >
-      {arming ? "confirm" : "forget"}
-    </button>
+      <Trash2 />
+      {arming ? "¿Seguro?" : "Olvidar"}
+    </Button>
   );
 }
 
-function FactCard({ fact, onForget }: { fact: Fact; onForget?: () => void }) {
+function Provenance({
+  agent,
+  updated,
+  id,
+}: {
+  agent?: string;
+  updated?: string;
+  id: string;
+}) {
   return (
-    <div className="border border-border rounded-md p-3 bg-surface text-sm">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
+    <>
+      <span title={id}>de {agent || "?"}</span>
+      <span>{fmtDate(updated)}</span>
+    </>
+  );
+}
+
+function FactCard({ fact, onForget }: { fact: Fact; onForget: () => void }) {
+  return (
+    <article className="space-y-2 rounded-lg border border-border bg-surface p-3 text-sm animate-rise">
+      <div className="flex items-start justify-between gap-3">
+        <p className="min-w-0 leading-relaxed">
           <span className="text-cold">{fact.subject}</span>{" "}
-          <span className="text-text-muted italic">{fact.predicate}</span>{" "}
+          <span className="italic text-text-muted">{fact.predicate}</span>{" "}
           <span className="text-text">{fact.object}</span>
+        </p>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {fact.needs_review && <Badge variant="warning">revisar</Badge>}
+          <ForgetButton onConfirm={onForget} />
         </div>
-        {onForget && <DeleteButton onClick={onForget} />}
       </div>
-      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-muted items-center">
-        <Meter value={fact.confidence ?? 0} label="confidence" />
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-text-dim">
+        <Meter value={fact.confidence ?? 0} label="confianza" tone="warm" />
         {typeof fact.trust_level === "number" && (
-          <Meter value={fact.trust_level} label="trust" />
+          <Meter value={fact.trust_level} label="fiabilidad" tone="cold" />
         )}
-        <span title={fact.id}>src: {fact.source_agent || "?"}</span>
-        <span>updated {fmtDate(fact.updated_at)}</span>
+        <Provenance agent={fact.source_agent} updated={fact.updated_at} id={fact.id} />
       </div>
-    </div>
+    </article>
   );
 }
 
-function CoreCard({ core, onForget }: { core: CoreMemory; onForget?: () => void }) {
+function CoreCard({ core, onForget }: { core: CoreMemory; onForget: () => void }) {
   return (
-    <div className="border border-border rounded-md p-3 bg-surface text-sm">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <span className="inline-block text-xs px-1.5 py-0.5 rounded bg-surface-2 text-cold mr-2 align-middle">
-            {core.category}
-          </span>
-          <span className="text-text whitespace-pre-wrap">{core.content}</span>
+    <article className="space-y-2 rounded-lg border border-border bg-surface p-3 text-sm animate-rise">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <Badge variant="cold">{core.category}</Badge>
+          <p className="whitespace-pre-wrap break-words leading-relaxed text-text">
+            {core.content}
+          </p>
         </div>
-        {onForget && <DeleteButton onClick={onForget} />}
+        <ForgetButton onConfirm={onForget} />
       </div>
-      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-muted items-center">
-        <Meter value={core.importance ?? 0} label="importance" />
-        <span title={core.id}>src: {core.source_agent || "?"}</span>
-        <span>updated {fmtDate(core.updated_at)}</span>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-text-dim">
+        <Meter value={core.importance ?? 0} label="importancia" tone="cold" />
+        <Provenance agent={core.source_agent} updated={core.updated_at} id={core.id} />
       </div>
-    </div>
+    </article>
   );
 }
 
 function EpisodeCard({ ep }: { ep: Episode }) {
   const role = typeof ep.role === "string" ? ep.role : JSON.stringify(ep.role);
   return (
-    <div className="border border-border rounded-md p-3 bg-surface text-sm">
-      <div className="flex items-center gap-2 text-xs text-text-muted mb-1">
-        <span
-          className={`px-1.5 py-0.5 rounded ${
-            role === "user" ? "bg-cold/20 text-cold" : "bg-surface-2 text-text-muted"
-          }`}
-        >
+    <article className="space-y-1.5 rounded-lg border border-border bg-surface p-3 text-sm animate-rise">
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-text-dim">
+        <Badge variant={role === "user" ? "cold" : role === "assistant" ? "warm" : "neutral"}>
           {role}
-        </span>
+        </Badge>
         <span>{fmtDate(ep.created_at)}</span>
-        {ep.expires_at && <span>expires {fmtDate(ep.expires_at)}</span>}
+        {ep.expires_at && <span>caduca {fmtDate(ep.expires_at)}</span>}
       </div>
-      <div className="text-text whitespace-pre-wrap break-words">
-        {ep.content}
-      </div>
-    </div>
+      <p className="whitespace-pre-wrap break-words leading-relaxed text-text">{ep.content}</p>
+    </article>
   );
 }
 
 function HitCard({ hit, kind }: { hit: SemHit; kind: "fact" | "core" }) {
   return (
-    <div className="border border-border rounded-md p-3 bg-surface text-sm">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <span
-            className={`inline-block text-xs px-1.5 py-0.5 rounded mr-2 align-middle ${
-              kind === "fact" ? "bg-surface-2 text-yellow-300" : "bg-surface-2 text-cold"
-            }`}
-          >
-            {kind}
-          </span>
-          <span className="text-text whitespace-pre-wrap">{hit.text}</span>
+    <article className="space-y-1.5 rounded-lg border border-border bg-surface p-3 text-sm animate-rise">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <Badge variant={kind === "fact" ? "warm" : "cold"}>
+            {kind === "fact" ? "hecho" : "core"}
+          </Badge>
+          <p className="whitespace-pre-wrap break-words leading-relaxed text-text">{hit.text}</p>
         </div>
-        <span className="text-xs text-text-muted shrink-0" title="RRF fusion score">
+        <span
+          className="shrink-0 font-mono text-[11px] text-text-dim"
+          title="Puntuación de fusión RRF (semántica + palabras)"
+        >
           {hit.score.toFixed(4)}
         </span>
       </div>
-    </div>
+    </article>
   );
 }
 
@@ -201,19 +259,16 @@ export default function MemoryPane({ session }: { session: string }) {
     offset: 0,
     limit: PAGE_SIZE,
   });
+  const [loading, setLoading] = useState(false);
   const [hits, setHits] = useState<{ kind: "fact" | "core"; hit: SemHit }[]>([]);
   const [searched, setSearched] = useState(false);
   const [offset, setOffset] = useState(0);
   const [query, setQuery] = useState("");
   const [stats, setStats] = useState<Stats | null>(null);
   const [consolidating, setConsolidating] = useState(false);
-  const [remember, setRemember] = useState({
-    category: "preferences",
-    content: "",
-    importance: 0.7,
-  });
+  const [remember, setRemember] = useState({ category: "preferences", content: "", importance: 0.7 });
   const [error, setError] = useState<string | null>(null);
-  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   // Ids que devolvió el último recall: el córtex los hace destellar. Se guarda el array
   // aunque se repitan los mismos ids, para que dos búsquedas iguales seguidas destellen
   // dos veces (una identidad nueva de array es lo que dispara el efecto).
@@ -223,35 +278,26 @@ export default function MemoryPane({ session }: { session: string }) {
     try {
       setStats(await invoke<Stats>("memory_stats"));
     } catch {
-      /* stats are decoration; the pane works without them */
+      /* las cifras son decoración; el panel funciona sin ellas */
     }
   }
 
   async function refresh(off = offset) {
     setError(null);
+    setLoading(true);
     try {
       if (layer === "hot") {
-        setPage(
-          await invoke<Page<Episode>>("recent_memory", {
-            session,
-            limit: PAGE_SIZE,
-            offset: off,
-          })
-        );
+        setPage(await invoke<Page<Episode>>("recent_memory", { session, limit: PAGE_SIZE, offset: off }));
       } else if (layer === "warm") {
-        setPage(
-          await invoke<Page<Fact>>("list_facts", { limit: PAGE_SIZE, offset: off })
-        );
+        setPage(await invoke<Page<Fact>>("list_facts", { limit: PAGE_SIZE, offset: off }));
       } else if (layer === "cold") {
-        setPage(
-          await invoke<Page<CoreMemory>>("list_core", { limit: PAGE_SIZE, offset: off })
-        );
+        setPage(await invoke<Page<CoreMemory>>("list_core", { limit: PAGE_SIZE, offset: off }));
       } else if (layer === "search") {
         if (!query.trim()) return;
-        const r = await invoke<{ facts: SemHit[]; core: SemHit[] }>(
-          "search_memory",
-          { query, limit: 25 }
-        );
+        const r = await invoke<{ facts: SemHit[]; core: SemHit[] }>("search_memory", {
+          query,
+          limit: 25,
+        });
         const merged = [
           ...r.facts.map((hit) => ({ kind: "fact" as const, hit })),
           ...r.core.map((hit) => ({ kind: "core" as const, hit })),
@@ -263,6 +309,8 @@ export default function MemoryPane({ session }: { session: string }) {
       loadStats();
     } catch (e) {
       setError(friendlyError(e));
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -280,11 +328,12 @@ export default function MemoryPane({ session }: { session: string }) {
     if (!remember.content.trim()) return;
     try {
       await invoke("remember", {
-        category: remember.category,
+        category: remember.category.trim() || "general",
         content: remember.content,
         importance: remember.importance,
       });
       setRemember({ ...remember, content: "" });
+      setNote("Guardado en la memoria central.");
       setLayer("cold");
       setOffset(0);
       refresh(0);
@@ -305,9 +354,13 @@ export default function MemoryPane({ session }: { session: string }) {
   async function consolidate() {
     setConsolidating(true);
     setError(null);
+    setNote(null);
     try {
-      const report = await invoke<Record<string, unknown>>("consolidate_now");
-      setStatusNote(`consolidated: ${JSON.stringify(report)}`.slice(0, 200));
+      const r = await invoke<Record<string, unknown>>("consolidate_now");
+      const parts = Object.entries(r)
+        .filter(([, v]) => typeof v === "number" || typeof v === "string")
+        .map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`);
+      setNote(`Consolidado — ${parts.join(" · ") || "sin cambios"}`);
       refresh();
     } catch (e) {
       setError(friendlyError(e));
@@ -317,188 +370,184 @@ export default function MemoryPane({ session }: { session: string }) {
   }
 
   function changePage(delta: number) {
-    if (layer === "search") return;
     const next = Math.max(0, Math.min(page.total - 1, offset + delta * PAGE_SIZE));
     setOffset(next);
     refresh(next);
   }
 
+  const paged = layer === "hot" || layer === "warm" || layer === "cold";
+
   return (
-    <div className="h-full flex flex-col">
-      {stats && (
-        <div className="border-b border-border px-4 py-2 flex gap-4 text-xs text-text-muted items-center flex-wrap">
-          <span>
-            <span className="text-text">{stats.episodes}</span> episodes
-          </span>
-          <span>
-            <span className="text-text">{stats.facts}</span> facts
-          </span>
-          <span>
-            <span className="text-text">{stats.core_memories}</span> core
-          </span>
-          <span>
-            <span className="text-text">{stats.brain_notes}</span> notes
-          </span>
-          <span>
-            <span className="text-text">{stats.vector_items}</span> vectors
-          </span>
-          <button
+    <div className="flex h-full flex-col">
+      <PaneHeader title="Memoria" subtitle="Hot → Warm → Cold: lo vivido, lo aprendido, lo que eres">
+        <SegmentedControl value={layer} onChange={setLayer} size="sm" options={LAYER_OPTIONS} />
+        <div className="ml-auto flex items-center gap-2">
+          {stats && (
+            <span className="hidden text-xs text-text-dim lg:inline">
+              <span className="text-text-muted">{stats.episodes}</span> episodios ·{" "}
+              <span className="text-text-muted">{stats.facts}</span> hechos ·{" "}
+              <span className="text-text-muted">{stats.core_memories}</span> core ·{" "}
+              <span className="text-text-muted">{stats.vector_items}</span> vectores
+            </span>
+          )}
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={consolidate}
             disabled={consolidating}
-            className="ml-auto px-2 py-0.5 rounded border border-border hover:border-cold disabled:opacity-40"
-            title="Run one Hot → Warm consolidation cycle now"
+            title="Un ciclo de consolidación Hot → Warm ahora mismo"
           >
-            {consolidating ? "consolidating…" : "consolidate now"}
-          </button>
+            <Flame />
+            {consolidating ? "Consolidando…" : "Consolidar"}
+          </Button>
+        </div>
+      </PaneHeader>
+
+      {layer === "search" && (
+        <div className={`border-b border-border py-2.5 ${PAGE_INSET_X}`}>
+         <div className="mx-auto flex max-w-3xl items-center gap-3">
+          <SearchField
+            value={query}
+            onChange={setQuery}
+            onEnter={() => refresh()}
+            placeholder="Búsqueda híbrida: semántica + palabras, también entre idiomas…"
+            autoFocus
+          />
+          <Button size="sm" onClick={() => refresh()} disabled={!query.trim() || loading}>
+            <Search />
+            Buscar
+          </Button>
+         </div>
         </div>
       )}
 
-      <div className="border-b border-border p-3 flex gap-2 items-center flex-wrap">
-        {(["hot", "warm", "cold", "search", "cortex"] as Layer[]).map((l) => (
-          <button
-            key={l}
-            onClick={() => setLayer(l)}
-            className={`px-3 py-1 rounded-md text-sm ${
-              layer === l
-                ? "bg-cold text-bg"
-                : "bg-surface text-text-muted border border-border"
-            }`}
-          >
-            {l.toUpperCase()}
-          </button>
-        ))}
-        {layer === "search" && (
-          <>
-            <input
-              className="bg-surface border border-border rounded-md px-2 py-1 text-sm flex-1"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && refresh()}
-              placeholder="hybrid search (semantic + keyword)…"
-              autoFocus
-            />
-            <button
-              onClick={() => refresh()}
-              className="px-3 py-1 rounded-md text-sm bg-cold text-bg"
-            >
-              Search
-            </button>
-          </>
-        )}
-        {layer !== "search" && layer !== "cortex" && page.total > PAGE_SIZE && (
-          <div className="ml-auto flex items-center gap-2 text-xs text-text-muted">
-            <button
-              onClick={() => changePage(-1)}
-              disabled={offset === 0}
-              className="px-2 py-1 rounded border border-border disabled:opacity-40"
-            >
-              ‹
-            </button>
-            <span>
-              {offset + 1}–{Math.min(offset + PAGE_SIZE, page.total)} of {page.total}
-            </span>
-            <button
-              onClick={() => changePage(1)}
-              disabled={offset + PAGE_SIZE >= page.total}
-              className="px-2 py-1 rounded border border-border disabled:opacity-40"
-            >
-              ›
-            </button>
-          </div>
-        )}
-      </div>
-
       {layer === "cold" && (
-        <div className="border-b border-border p-3 flex gap-2 flex-wrap items-end">
-          <div className="flex flex-col">
-            <label className="text-xs text-text-muted">category</label>
-            <input
-              className="bg-surface border border-border rounded px-2 py-1 text-sm"
+        <form
+          className={`border-b border-border py-2.5 ${PAGE_INSET_X}`}
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveCore();
+          }}
+        >
+         <div className="mx-auto flex max-w-3xl flex-wrap items-end gap-2">
+          <label className="block w-36 space-y-1">
+            <span className="block text-[11px] font-medium text-text-muted">Categoría</span>
+            <Input
               value={remember.category}
-              onChange={(e) =>
-                setRemember({ ...remember, category: e.target.value })
-              }
+              onChange={(e) => setRemember({ ...remember, category: e.target.value })}
+              className="h-8 text-xs"
             />
-          </div>
-          <div className="flex flex-col">
-            <label className="text-xs text-text-muted">importance</label>
-            <input
+          </label>
+          <label className="block w-24 space-y-1">
+            <span className="block text-[11px] font-medium text-text-muted">Importancia</span>
+            <Input
               type="number"
               step={0.05}
               min={0}
               max={1}
-              className="bg-surface border border-border rounded px-2 py-1 text-sm w-24"
               value={remember.importance}
               onChange={(e) =>
-                setRemember({
-                  ...remember,
-                  importance: parseFloat(e.target.value) || 0,
-                })
+                setRemember({ ...remember, importance: parseFloat(e.target.value) || 0 })
               }
+              className="h-8 text-xs"
             />
-          </div>
-          <input
-            className="flex-1 bg-surface border border-border rounded px-2 py-1 text-sm"
-            placeholder="content to remember…"
-            value={remember.content}
-            onChange={(e) =>
-              setRemember({ ...remember, content: e.target.value })
-            }
-            onKeyDown={(e) => e.key === "Enter" && saveCore()}
-          />
-          <button
-            onClick={saveCore}
-            className="px-3 py-1 rounded-md bg-cold text-bg text-sm"
+          </label>
+          <label className="block min-w-48 flex-1 space-y-1">
+            <span className="block text-[11px] font-medium text-text-muted">Recordar</span>
+            <Input
+              placeholder="Algo que Mnemos debe saber de ti o de tu trabajo…"
+              value={remember.content}
+              onChange={(e) => setRemember({ ...remember, content: e.target.value })}
+              className="h-8 text-xs"
+            />
+          </label>
+          <Button type="submit" size="sm" disabled={!remember.content.trim()}>
+            <Plus />
+            Guardar
+          </Button>
+         </div>
+        </form>
+      )}
+
+      {paged && page.total > PAGE_SIZE && (
+        <div className={`flex items-center justify-end gap-2 border-b border-border py-1.5 text-xs text-text-dim ${PAGE_INSET_X}`}>
+          <Button variant="ghost" size="icon-xs" onClick={() => changePage(-1)} disabled={offset === 0} aria-label="Página anterior">
+            <ChevronLeft />
+          </Button>
+          <span>
+            {offset + 1}–{Math.min(offset + PAGE_SIZE, page.total)} de {page.total}
+          </span>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => changePage(1)}
+            disabled={offset + PAGE_SIZE >= page.total}
+            aria-label="Página siguiente"
           >
-            Remember
-          </button>
+            <ChevronRight />
+          </Button>
         </div>
       )}
 
       {layer === "cortex" && (
-        <div className="flex-1 overflow-auto">
+        <div className="min-h-0 flex-1 overflow-auto">
           <Cortex flashIds={recalled} />
         </div>
       )}
 
-      <div
-        className={`flex-1 overflow-auto p-4 space-y-2 ${
-          layer === "cortex" ? "hidden" : ""
-        }`}
-      >
-        {error && <div className="text-danger text-sm">{error}</div>}
-        {statusNote && !error && (
-          <div className="text-xs text-text-muted border border-border rounded px-2 py-1 bg-surface">
-            {statusNote}
-          </div>
-        )}
+      <div className={`min-h-0 flex-1 overflow-y-auto py-4 ${PAGE_INSET_X} ${layer === "cortex" ? "hidden" : ""}`}>
+        <div className="mx-auto max-w-3xl space-y-2">
+          {error && <ErrorState title="Memoria" detail={error} />}
+          {note && !error && <p className="text-xs text-success">{note}</p>}
 
-        {layer === "search" ? (
-          !searched ? (
-            <div className="text-text-muted text-sm">
-              Type a query — results fuse semantic (cosine) and keyword (FTS)
-              rankings via RRF. Works cross-language (ES ↔ EN).
-            </div>
-          ) : hits.length === 0 ? (
-            <div className="text-text-muted text-sm">no results</div>
-          ) : (
-            hits.map(({ kind, hit }) => (
-              <HitCard key={`${kind}-${hit.id}`} hit={hit} kind={kind} />
+          {layer === "search" ? (
+            !searched ? (
+              <EmptyState
+                icon={Search}
+                title="Busca en lo que Mnemos recuerda"
+                description="Los resultados fusionan similitud semántica y coincidencia de palabras. Funciona entre idiomas: pregunta en español lo que guardaste en inglés."
+                className="py-16"
+              />
+            ) : loading ? (
+              <Loader label="Buscando" className="py-12" />
+            ) : hits.length === 0 ? (
+              <EmptyState icon={Search} title="Sin resultados" description={`Nada parecido a «${query}».`} className="py-16" />
+            ) : (
+              hits.map(({ kind, hit }) => <HitCard key={`${kind}-${hit.id}`} hit={hit} kind={kind} />)
+            )
+          ) : loading && page.items.length === 0 ? (
+            <Loader label="Cargando" className="py-12" />
+          ) : page.items.length === 0 && !error ? (
+            <EmptyState
+              icon={layer === "hot" ? Flame : layer === "warm" ? Layers : Brain}
+              title={
+                layer === "hot"
+                  ? "Sin episodios en esta sesión"
+                  : layer === "warm"
+                  ? "Todavía no hay hechos"
+                  : "La memoria central está vacía"
+              }
+              description={
+                layer === "hot"
+                  ? "Cada mensaje del chat, y cada episodio que registre un agente conectado, aparece aquí hasta que caduca o se consolida."
+                  : layer === "warm"
+                  ? "Los hechos se destilan de los episodios al consolidar. Chatea un rato o pulsa Consolidar."
+                  : "Guarda arriba lo que quieras que Mnemos sepa siempre: quién eres, cómo trabajas, qué prefieres."
+              }
+              className="py-16"
+            />
+          ) : layer === "hot" ? (
+            page.items.map((ep) => <EpisodeCard key={ep.id} ep={ep as Episode} />)
+          ) : layer === "warm" ? (
+            page.items.map((f) => (
+              <FactCard key={f.id} fact={f as Fact} onForget={() => forget("fact", f.id)} />
             ))
-          )
-        ) : page.items.length === 0 && !error ? (
-          <div className="text-text-muted text-sm">empty</div>
-        ) : layer === "hot" ? (
-          page.items.map((ep) => <EpisodeCard key={ep.id} ep={ep as Episode} />)
-        ) : layer === "warm" ? (
-          page.items.map((f) => (
-            <FactCard key={f.id} fact={f as Fact} onForget={() => forget("fact", f.id)} />
-          ))
-        ) : (
-          page.items.map((c) => (
-            <CoreCard key={c.id} core={c as CoreMemory} onForget={() => forget("core", c.id)} />
-          ))
-        )}
+          ) : (
+            page.items.map((c) => (
+              <CoreCard key={c.id} core={c as CoreMemory} onForget={() => forget("core", c.id)} />
+            ))
+          )}
+        </div>
       </div>
     </div>
   );

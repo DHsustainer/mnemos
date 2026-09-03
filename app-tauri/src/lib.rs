@@ -13,6 +13,36 @@ use tokio::sync::Mutex;
 
 struct AppState {
     app: Mutex<Option<Arc<App>>>,
+    /// Servidor HTTP (REST + MCP) en proceso, si está encendido. Vive aquí y no en
+    /// `App` porque sobrevive a un `save_config` (que reconstruye la `App`) — se
+    /// reengancha al store nuevo en vez de morir con el viejo.
+    http: Mutex<Option<HttpHandle>>,
+}
+
+/// Un servidor HTTP en marcha: lo que hace falta para describirlo y para pararlo.
+struct HttpHandle {
+    host: String,
+    port: u16,
+    api_key: Option<String>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl HttpHandle {
+    fn url(&self) -> String {
+        format!("http://{}:{}", self.host, self.port)
+    }
+}
+
+#[derive(Serialize)]
+struct HttpStatus {
+    running: bool,
+    host: String,
+    port: u16,
+    /// `http://host:port` — la base; `/mcp` y `/v1/*` cuelgan de aquí.
+    url: Option<String>,
+    api_key: Option<String>,
+    autostart: bool,
 }
 
 fn require(app: &Option<Arc<App>>) -> Result<Arc<App>, String> {
@@ -35,7 +65,18 @@ async fn boot(state: State<'_, AppState>) -> Result<String, String> {
     if let Err(e) = app.spawn_second_brain().await {
         tracing::warn!("second-brain spawn failed: {e}");
     }
-    *guard = Some(app);
+    let autostart = app.config.http_autostart;
+    let port = app.config.http_port.unwrap_or(3001);
+    let key = app.config.http_api_key.clone();
+    *guard = Some(app.clone());
+    drop(guard);
+    if autostart {
+        // Que el servidor no arranque (puerto ocupado, típicamente) no es motivo para
+        // dejar la app sin arrancar: se avisa en Conectar, que lo muestra como apagado.
+        if let Err(e) = start_http(&state, &app, "127.0.0.1", port, key).await {
+            tracing::warn!("http autostart failed: {e}");
+        }
+    }
     Ok("booted".into())
 }
 
@@ -605,8 +646,12 @@ async fn skills_deactivate(
 
 #[tauri::command]
 async fn get_config(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let app = require(&*state.app.lock().await)?;
-    serde_json::to_value(&app.config).map_err(|e| e.to_string())
+    // Se lee del disco, no de `app.config`: `http_save_settings` escribe el fichero
+    // sin reconstruir la App, y devolver la copia en memoria haría que el siguiente
+    // "Guardar" de Ajustes (que manda el config entero) pisara lo recién guardado.
+    let _ = require(&*state.app.lock().await)?;
+    let cfg = AppConfig::load_or_default(None).map_err(|e| e.to_string())?;
+    serde_json::to_value(&cfg).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -618,9 +663,225 @@ async fn save_config(state: State<'_, AppState>, config: serde_json::Value) -> R
     if let Err(e) = new_app.spawn_second_brain().await {
         tracing::warn!("second-brain spawn failed after reconfig: {e}");
     }
-    let mut guard = state.app.lock().await;
-    *guard = Some(Arc::new(new_app));
+    let new_app = Arc::new(new_app);
+    {
+        let mut guard = state.app.lock().await;
+        *guard = Some(new_app.clone());
+    }
+    // El servidor HTTP servía el store de la App anterior. Se relanza sobre el nuevo
+    // con los mismos parámetros: para el cliente remoto es un parpadeo, no una caída.
+    let running = {
+        let mut h = state.http.lock().await;
+        h.take().map(|mut old| {
+            if let Some(stop) = old.stop.take() {
+                let _ = stop.send(());
+            }
+            (old.host, old.port, old.api_key)
+        })
+    };
+    if let Some((host, port, key)) = running {
+        if let Err(e) = start_http(&state, &new_app, &host, port, key).await {
+            tracing::warn!("http restart after reconfig failed: {e}");
+        }
+    }
     Ok(())
+}
+
+// ── HTTP (REST + MCP) en proceso ─────────────────────────────────────────────
+
+/// Arranca el servidor HTTP sobre el store de `app` y lo registra en el estado.
+/// Falla en el `bind` (puerto ocupado) antes de tocar nada.
+async fn start_http(
+    state: &State<'_, AppState>,
+    app: &Arc<App>,
+    host: &str,
+    port: u16,
+    api_key: Option<String>,
+) -> Result<(), String> {
+    let mut slot = state.http.lock().await;
+    if slot.is_some() {
+        return Err("el servidor HTTP ya está en marcha".into());
+    }
+    let api_key = api_key.filter(|k| !k.trim().is_empty());
+    let health = mnemos_core::health::HealthInputs::from_app(app);
+    let s = mnemos_core::http_server::build_state_with_health(
+        app.store.clone(),
+        health,
+        api_key.clone(),
+        app.config.http_rate_limit_rpm,
+    );
+    let listener = mnemos_core::http_server::bind(host, port)
+        .await
+        .map_err(|e| e.to_string())?;
+    let router = mnemos_core::http_server::build_router(s);
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        if let Err(e) = mnemos_core::http_server::run(listener, router, async {
+            let _ = rx.await;
+        })
+        .await
+        {
+            tracing::error!("http server stopped with error: {e}");
+        }
+    });
+    *slot = Some(HttpHandle {
+        host: host.to_string(),
+        port,
+        api_key,
+        stop: Some(tx),
+        task,
+    });
+    Ok(())
+}
+
+async fn http_status_of(state: &State<'_, AppState>) -> HttpStatus {
+    let cfg = state
+        .app
+        .lock()
+        .await
+        .as_ref()
+        .map(|a| a.config.clone())
+        .unwrap_or_default();
+    let h = state.http.lock().await;
+    match h.as_ref() {
+        Some(h) if !h.task.is_finished() => HttpStatus {
+            running: true,
+            host: h.host.clone(),
+            port: h.port,
+            url: Some(h.url()),
+            api_key: h.api_key.clone(),
+            autostart: cfg.http_autostart,
+        },
+        _ => HttpStatus {
+            running: false,
+            host: "127.0.0.1".into(),
+            port: cfg.http_port.unwrap_or(3001),
+            url: None,
+            api_key: cfg.http_api_key.clone(),
+            autostart: cfg.http_autostart,
+        },
+    }
+}
+
+#[tauri::command]
+async fn http_status(state: State<'_, AppState>) -> Result<HttpStatus, String> {
+    Ok(http_status_of(&state).await)
+}
+
+/// Enciende el servidor. `port`/`api_key` vacíos = lo que diga el config.
+#[tauri::command]
+async fn http_start(
+    state: State<'_, AppState>,
+    port: Option<u16>,
+    api_key: Option<String>,
+) -> Result<HttpStatus, String> {
+    let app = require(&*state.app.lock().await)?;
+    let port = port.unwrap_or_else(|| app.config.http_port.unwrap_or(3001));
+    let key = api_key.or_else(|| app.config.http_api_key.clone());
+    start_http(&state, &app, "127.0.0.1", port, key).await?;
+    Ok(http_status_of(&state).await)
+}
+
+#[tauri::command]
+async fn http_stop(state: State<'_, AppState>) -> Result<HttpStatus, String> {
+    {
+        let mut h = state.http.lock().await;
+        if let Some(mut old) = h.take() {
+            if let Some(stop) = old.stop.take() {
+                let _ = stop.send(());
+            }
+            // Esperar a que suelte el puerto, para que un "parar y arrancar" seguido
+            // no choque con el socket todavía abierto.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), old.task).await;
+        }
+    }
+    Ok(http_status_of(&state).await)
+}
+
+/// Guarda puerto, clave y autoarranque en el config **sin** reconstruir la App:
+/// nada de esto cambia cómo recuerda Mnemos, solo cómo se expone.
+#[tauri::command]
+async fn http_save_settings(
+    port: u16,
+    api_key: Option<String>,
+    autostart: bool,
+) -> Result<(), String> {
+    let mut cfg = AppConfig::load_or_default(None).map_err(|e| e.to_string())?;
+    cfg.http_port = Some(port);
+    cfg.http_api_key = api_key.filter(|k| !k.trim().is_empty());
+    cfg.http_autostart = autostart;
+    cfg.save(None).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ── Clientes MCP ─────────────────────────────────────────────────────────────
+
+#[derive(Serialize)]
+struct McpClientsReport {
+    /// Binario `mnemos` que se escribiría en los configs. `None` = no se encontró.
+    binary: Option<String>,
+    clients: Vec<mnemos_core::mcp_clients::ClientStatus>,
+}
+
+#[tauri::command]
+fn mcp_clients_status() -> McpClientsReport {
+    McpClientsReport {
+        binary: mnemos_core::mcp_clients::find_mnemos_binary()
+            .map(|p| p.to_string_lossy().to_string()),
+        clients: mnemos_core::mcp_clients::status(),
+    }
+}
+
+fn mcp_target(
+    binary: Option<String>,
+    url: Option<String>,
+    api_key: Option<String>,
+) -> Result<mnemos_core::mcp_clients::Target, String> {
+    use mnemos_core::mcp_clients::{find_mnemos_binary, Target};
+    if let Some(url) = url.filter(|u| !u.trim().is_empty()) {
+        return Ok(Target::Remote {
+            url,
+            api_key: api_key.filter(|k| !k.trim().is_empty()),
+        });
+    }
+    let binary = match binary.filter(|b| !b.trim().is_empty()) {
+        Some(b) => PathBuf::from(b),
+        None => find_mnemos_binary().ok_or_else(|| {
+            "no encuentro el binario `mnemos` en esta máquina — instala el CLI (curl … | bash) o indica su ruta".to_string()
+        })?,
+    };
+    Ok(Target::Local { binary })
+}
+
+#[tauri::command]
+fn mcp_client_install(
+    client: String,
+    binary: Option<String>,
+    url: Option<String>,
+    api_key: Option<String>,
+) -> Result<String, String> {
+    let target = mcp_target(binary, url, api_key)?;
+    mnemos_core::mcp_clients::install(&client, &target)
+        .map(|p| p.to_string_lossy().to_string())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn mcp_client_uninstall(client: String) -> Result<bool, String> {
+    mnemos_core::mcp_clients::uninstall(&client)
+        .map(|(_, removed)| removed)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn mcp_client_snippet(
+    client: String,
+    binary: Option<String>,
+    url: Option<String>,
+    api_key: Option<String>,
+) -> Result<String, String> {
+    let target = mcp_target(binary, url, api_key)?;
+    mnemos_core::mcp_clients::snippet(&client, &target).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -896,6 +1157,7 @@ pub fn run() {
         .setup(|app| {
             app.manage(AppState {
                 app: Mutex::new(None),
+                http: Mutex::new(None),
             });
             Ok(())
         })
@@ -939,6 +1201,14 @@ pub fn run() {
             skills_deactivate,
             get_config,
             save_config,
+            http_status,
+            http_start,
+            http_stop,
+            http_save_settings,
+            mcp_clients_status,
+            mcp_client_install,
+            mcp_client_uninstall,
+            mcp_client_snippet,
             brain_graph_data,
             brain_create_note,
             brain_update_note,

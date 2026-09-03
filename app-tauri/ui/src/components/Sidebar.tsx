@@ -3,6 +3,7 @@ import {
   Layers,
   MessageSquare,
   Network,
+  Plug,
   Settings,
   Sparkles,
   type LucideIcon,
@@ -10,13 +11,15 @@ import {
 import type { Tab } from "../App";
 import DegradationsIndicator from "./DegradationsIndicator";
 
-const ITEMS: { id: Tab; label: string; hint: string; icon: LucideIcon }[] = [
+/** Orden de la barra = orden de los atajos Ctrl/⌘+1…7 (ver App.tsx). */
+export const NAV_ITEMS: { id: Tab; label: string; hint: string; icon: LucideIcon }[] = [
   { id: "chat", label: "Chat", hint: "Conversar con el agente", icon: MessageSquare },
-  { id: "memory", label: "Memory", hint: "Las tres capas de memoria", icon: Layers },
-  { id: "brain", label: "Brain", hint: "Grafo de notas y tareas", icon: Network },
-  { id: "sessions", label: "Sessions", hint: "Cambiar de sesión", icon: History },
+  { id: "memory", label: "Memoria", hint: "Las tres capas de memoria", icon: Layers },
+  { id: "brain", label: "Cerebro", hint: "Grafo de notas y tareas", icon: Network },
+  { id: "sessions", label: "Sesiones", hint: "Cambiar de sesión", icon: History },
   { id: "skills", label: "Skills", hint: "Habilidades activas", icon: Sparkles },
-  { id: "settings", label: "Settings", hint: "Configuración", icon: Settings },
+  { id: "connect", label: "Conectar", hint: "Mnemos con cualquier IA", icon: Plug },
+  { id: "settings", label: "Ajustes", hint: "Configuración", icon: Settings },
 ];
 
 /**
@@ -61,6 +64,9 @@ function Status({ booted }: { booted: boolean }) {
   );
 }
 
+const isMac =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+
 export default function Sidebar({
   tab,
   onChange,
@@ -78,19 +84,19 @@ export default function Sidebar({
         <LogoMark />
         <div className="leading-tight">
           <div className="text-sm font-semibold text-text">Mnemos</div>
-          <div className="text-[11px] text-text-dim">life &amp; code partner</div>
+          <div className="text-[11px] text-text-dim">memoria para cualquier IA</div>
         </div>
       </div>
 
-      <nav className="flex-1 space-y-0.5 px-2">
-        {ITEMS.map((it) => {
+      <nav className="flex-1 space-y-0.5 px-2" aria-label="Secciones">
+        {NAV_ITEMS.map((it, i) => {
           const active = tab === it.id;
           const Icon = it.icon;
           return (
             <button
               key={it.id}
               onClick={() => onChange(it.id)}
-              title={it.hint}
+              title={`${it.hint} (${isMac ? "⌘" : "Ctrl"}+${i + 1})`}
               aria-current={active ? "page" : undefined}
               className={`group relative flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors ${
                 active
@@ -114,6 +120,9 @@ export default function Sidebar({
                 }
               />
               <span>{it.label}</span>
+              <span className="ml-auto font-mono text-[10px] text-text-dim opacity-0 transition-opacity group-hover:opacity-100">
+                {i + 1}
+              </span>
             </button>
           );
         })}

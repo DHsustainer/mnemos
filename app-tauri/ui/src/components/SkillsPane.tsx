@@ -1,7 +1,21 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { Download, RefreshCw, RotateCw, Sparkles, Store, Trash2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { PAGE_INSET_X, PaneHeader } from "@/components/ui/layout";
+import { SearchField } from "@/components/ui/search-field";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Separator } from "@/components/ui/separator";
+import { EmptyState, ErrorState, Loader, LoaderPanel } from "@/components/ui/states";
+import { Switch } from "@/components/ui/switch";
 import { friendlyError } from "@/lib/errors";
-import { Loader } from "@/components/ui/states";
+
+/*
+  Skills: instrucciones (SKILL.md) que el agente puede activar por sesión.
+  Dos vistas: lo instalado, con su interruptor por sesión; y el marketplace
+  (registro remoto), para traer más.
+*/
 
 type InstalledSkill = {
   id: string;
@@ -25,6 +39,15 @@ type ActiveSkill = {
   activated_at: string;
 };
 
+type View = "installed" | "market";
+
+function trustVariant(trust?: string): "success" | "warning" | "neutral" {
+  if (!trust) return "neutral";
+  if (/verified|official|trusted/i.test(trust)) return "success";
+  if (/untrusted|unknown/i.test(trust)) return "warning";
+  return "neutral";
+}
+
 export default function SkillsPane({
   session,
   disabled,
@@ -32,250 +55,263 @@ export default function SkillsPane({
   session: string;
   disabled: boolean;
 }) {
+  const [view, setView] = useState<View>("installed");
   const [installed, setInstalled] = useState<InstalledSkill[]>([]);
-  const [registry, setRegistry] = useState<RegistryEntry[]>([]);
+  const [registry, setRegistry] = useState<RegistryEntry[] | null>(null);
   const [active, setActive] = useState<ActiveSkill[]>([]);
   const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [searching, setSearching] = useState(false);
 
   async function refresh() {
-    setStatus(null);
+    setError(null);
     try {
       setInstalled(await invoke<InstalledSkill[]>("skills_installed"));
       setActive(await invoke<ActiveSkill[]>("skills_active", { session }));
     } catch (e) {
-      setStatus(friendlyError(e));
+      setError(friendlyError(e));
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    refresh();
+    if (!disabled) refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session]);
+  }, [session, disabled]);
+
+  async function run(id: string, label: string, fn: () => Promise<unknown>) {
+    setBusy(id);
+    setError(null);
+    setNote(null);
+    try {
+      await fn();
+      setNote(label);
+      await refresh();
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function search() {
+    setSearching(true);
+    setError(null);
+    try {
+      setRegistry(await invoke<RegistryEntry[]>("skills_search", { query }));
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setSearching(false);
+    }
+  }
 
   async function sync() {
-    setBusy(true);
-    setStatus("syncing registry…");
-    try {
-      await invoke("skills_sync");
-      setStatus("registry synced");
-      doSearch();
-    } catch (e) {
-      setStatus(`sync failed: ${friendlyError(e)}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function doSearch() {
-    try {
-      const hits = await invoke<RegistryEntry[]>("skills_search", { query });
-      setRegistry(hits);
-    } catch (e) {
-      setStatus(`search failed: ${friendlyError(e)}`);
-    }
-  }
-
-  async function install(id: string) {
-    setBusy(true);
-    setStatus(`installing ${id}…`);
-    try {
-      await invoke("skills_install", { id });
-      setStatus(`installed ${id}`);
-      refresh();
-    } catch (e) {
-      setStatus(`install failed: ${friendlyError(e)}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function uninstall(id: string) {
-    setBusy(true);
-    try {
-      await invoke("skills_uninstall", { id });
-      setStatus(`uninstalled ${id}`);
-      refresh();
-    } catch (e) {
-      setStatus(`uninstall failed: ${friendlyError(e)}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function activate(id: string) {
-    try {
-      await invoke("skills_activate", { session, id });
-      refresh();
-    } catch (e) {
-      setStatus(`activate failed: ${friendlyError(e)}`);
-    }
-  }
-
-  async function deactivate(id: string) {
-    try {
-      await invoke("skills_deactivate", { session, id });
-      refresh();
-    } catch (e) {
-      setStatus(`deactivate failed: ${friendlyError(e)}`);
-    }
+    await run("__sync", "Registro sincronizado", () => invoke("skills_sync"));
+    search();
   }
 
   const isActive = (id: string) => active.some((a) => a.skill_id === id);
+  const activeCount = installed.filter((s) => isActive(s.id)).length;
 
   return (
-    <div className="h-full overflow-auto p-6 space-y-6">
-      {status && (
-        <div className="text-xs text-text-muted border border-border rounded px-2 py-1 bg-surface">
-          {status}
+    <div className="flex h-full flex-col">
+      <PaneHeader title="Skills" subtitle={`${activeCount} activas en «${session}»`}>
+        <SegmentedControl
+          value={view}
+          onChange={setView}
+          size="sm"
+          options={[
+            { value: "installed", label: `Instaladas (${installed.length})` },
+            { value: "market", label: "Marketplace" },
+          ]}
+        />
+        <div className="ml-auto flex items-center gap-2">
+          {view === "market" && (
+            <>
+              <SearchField
+                value={query}
+                onChange={setQuery}
+                onEnter={search}
+                placeholder="Buscar en el registro…"
+                className="w-56"
+              />
+              <Button variant="secondary" size="sm" onClick={sync} disabled={busy !== null}>
+                <RefreshCw />
+                Sincronizar
+              </Button>
+            </>
+          )}
+          <Button variant="ghost" size="icon-sm" onClick={refresh} title="Recargar">
+            <RotateCw size={14} />
+          </Button>
         </div>
-      )}
+      </PaneHeader>
 
-      <section>
-        <header className="flex justify-between items-center mb-3">
-          <h2 className="text-sm font-medium">
-            Installed skills{" "}
-            <span className="text-text-muted text-xs">({installed.length})</span>
-          </h2>
-          <button
-            onClick={refresh}
-            className="text-xs text-text-muted hover:text-cold"
-          >
-            refresh
-          </button>
-        </header>
-        {loading ? (
-          <Loader label="Cargando skills" />
-        ) : (
-          installed.length === 0 && (
-            <div className="text-text-muted text-sm">
-              none installed yet — search the registry below.
-            </div>
-          )
-        )}
-        <div className="space-y-2">
-          {installed.map((s) => (
-            <div
-              key={s.id}
-              className="border border-border bg-surface rounded p-3 text-sm flex justify-between items-start gap-3"
-            >
+      <div className={`min-h-0 flex-1 overflow-y-auto py-5 ${PAGE_INSET_X}`}>
+        <div className="mx-auto max-w-2xl space-y-4">
+          {error && <ErrorState title="Skills" detail={error} />}
+          {note && !error && <p className="text-xs text-success">{note}</p>}
+
+          {view === "installed" &&
+            (loading ? (
+              <LoaderPanel label="Cargando skills" />
+            ) : installed.length === 0 ? (
+              <EmptyState
+                icon={Sparkles}
+                title="No hay skills instaladas"
+                description="Sincroniza el marketplace y trae las que quieras. Una skill activa se inyecta en el contexto del agente de esta sesión."
+                action={
+                  <Button variant="secondary" size="sm" onClick={() => setView("market")}>
+                    <Store />
+                    Ir al marketplace
+                  </Button>
+                }
+              />
+            ) : (
               <div>
-                <div className="font-medium">
-                  {s.id}{" "}
-                  <span className="text-text-muted text-xs">v{s.version}</span>{" "}
-                  <span className="text-xs text-cold">{s.trust}</span>
-                </div>
-                {s.description && (
-                  <div className="text-text-muted text-xs">{s.description}</div>
-                )}
-                {s.tags && s.tags.length > 0 && (
-                  <div className="text-xs text-text-muted/70 mt-1">
-                    {s.tags.map((t) => `#${t}`).join(" ")}
-                  </div>
-                )}
+                {installed.map((s, i) => {
+                  const on = isActive(s.id);
+                  return (
+                    <div key={s.id}>
+                      {i > 0 && <Separator />}
+                      <div className="flex items-start justify-between gap-4 py-3">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-medium text-text">{s.id}</span>
+                            <span className="font-mono text-[11px] text-text-dim">
+                              v{s.version}
+                            </span>
+                            {s.trust && (
+                              <Badge variant={trustVariant(s.trust)}>{s.trust}</Badge>
+                            )}
+                            {on && <Badge variant="warm">activa</Badge>}
+                          </div>
+                          {s.description && (
+                            <p className="text-xs leading-relaxed text-text-dim">
+                              {s.description}
+                            </p>
+                          )}
+                          {s.tags && s.tags.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {s.tags.map((t) => (
+                                <Badge key={t} variant="outline">
+                                  {t}
+                                </Badge>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <label className="flex items-center gap-2 text-xs text-text-muted">
+                            <Switch
+                              checked={on}
+                              disabled={disabled || busy === s.id}
+                              onCheckedChange={(next) =>
+                                run(
+                                  s.id,
+                                  next ? `${s.id} activada` : `${s.id} desactivada`,
+                                  () =>
+                                    invoke(next ? "skills_activate" : "skills_deactivate", {
+                                      session,
+                                      id: s.id,
+                                    })
+                                )
+                              }
+                              aria-label={`Usar ${s.id} en esta sesión`}
+                            />
+                            en sesión
+                          </label>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            title="Desinstalar"
+                            disabled={disabled || busy === s.id}
+                            onClick={() =>
+                              run(s.id, `${s.id} desinstalada`, () =>
+                                invoke("skills_uninstall", { id: s.id })
+                              )
+                            }
+                          >
+                            <Trash2 />
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-              <div className="flex gap-2">
-                {isActive(s.id) ? (
-                  <button
-                    onClick={() => deactivate(s.id)}
-                    className="text-xs px-2 py-1 rounded bg-cold text-bg"
-                    disabled={disabled}
-                  >
-                    active — drop
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => activate(s.id)}
-                    className="text-xs px-2 py-1 rounded border border-border hover:border-cold"
-                    disabled={disabled}
-                  >
-                    use in session
-                  </button>
-                )}
-                <button
-                  onClick={() => uninstall(s.id)}
-                  className="text-xs px-2 py-1 rounded border border-border text-text-muted hover:text-danger"
-                  disabled={disabled || busy}
-                >
-                  uninstall
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
+            ))}
 
-      <section>
-        <header className="flex justify-between items-center mb-3 gap-2">
-          <h2 className="text-sm font-medium">Marketplace</h2>
-          <div className="flex gap-2 items-center">
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && doSearch()}
-              placeholder="search"
-              className="bg-surface border border-border rounded px-2 py-1 text-sm"
-            />
-            <button
-              onClick={doSearch}
-              className="text-xs px-2 py-1 rounded bg-cold text-bg"
-              disabled={busy}
-            >
-              search
-            </button>
-            <button
-              onClick={sync}
-              className="text-xs px-2 py-1 rounded border border-border"
-              disabled={busy}
-            >
-              sync
-            </button>
-          </div>
-        </header>
-        {registry.length === 0 && (
-          <div className="text-text-muted text-sm">
-            click <em>sync</em> to fetch the registry, then search.
-          </div>
-        )}
-        <div className="space-y-2">
-          {registry.map((s) => {
-            const inst = installed.some((i) => i.id === s.id);
-            return (
-              <div
-                key={s.id}
-                className="border border-border bg-surface rounded p-3 text-sm flex justify-between items-start gap-3"
-              >
-                <div>
-                  <div className="font-medium">
-                    {s.id}{" "}
-                    <span className="text-text-muted text-xs">v{s.version}</span>
-                  </div>
-                  {s.description && (
-                    <div className="text-text-muted text-xs">{s.description}</div>
-                  )}
-                </div>
-                <div className="flex gap-2">
-                  {inst ? (
-                    <span className="text-xs text-text-muted">installed</span>
-                  ) : (
-                    <button
-                      onClick={() => install(s.id)}
-                      className="text-xs px-2 py-1 rounded bg-cold text-bg"
-                      disabled={busy}
-                    >
-                      install
-                    </button>
-                  )}
-                </div>
+          {view === "market" &&
+            (searching ? (
+              <Loader label="Buscando" className="py-8" />
+            ) : registry === null ? (
+              <EmptyState
+                icon={Store}
+                title="Marketplace"
+                description="Sincroniza el registro para ver qué hay, y filtra por nombre o etiqueta."
+                action={
+                  <Button size="sm" onClick={sync} disabled={busy !== null}>
+                    <RefreshCw />
+                    Sincronizar ahora
+                  </Button>
+                }
+              />
+            ) : registry.length === 0 ? (
+              <EmptyState
+                icon={Store}
+                title="Sin resultados"
+                description={query ? `Nada coincide con «${query}».` : "El registro está vacío."}
+              />
+            ) : (
+              <div>
+                {registry.map((s, i) => {
+                  const inst = installed.some((x) => x.id === s.id);
+                  return (
+                    <div key={s.id}>
+                      {i > 0 && <Separator />}
+                      <div className="flex items-start justify-between gap-4 py-3">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-medium text-text">{s.id}</span>
+                            <span className="font-mono text-[11px] text-text-dim">
+                              v{s.version}
+                            </span>
+                            {inst && <Badge variant="success">instalada</Badge>}
+                          </div>
+                          {s.description && (
+                            <p className="text-xs leading-relaxed text-text-dim">
+                              {s.description}
+                            </p>
+                          )}
+                        </div>
+                        {!inst && (
+                          <Button
+                            size="sm"
+                            disabled={busy !== null}
+                            onClick={() =>
+                              run(s.id, `${s.id} instalada`, () =>
+                                invoke("skills_install", { id: s.id })
+                              )
+                            }
+                          >
+                            <Download />
+                            {busy === s.id ? "Instalando…" : "Instalar"}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })}
+            ))}
         </div>
-      </section>
+      </div>
     </div>
   );
 }

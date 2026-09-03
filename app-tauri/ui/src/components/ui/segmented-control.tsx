@@ -62,7 +62,7 @@ export function SegmentedControl<T extends string>({
             title={o.title}
             onClick={() => onChange(o.value)}
             className={cn(
-              "relative z-10 flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md font-medium transition-colors",
+              "relative z-10 flex flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors",
               size === "sm"
                 ? "px-2.5 py-1 text-[11px]"
                 : "px-3 py-1.5 text-xs",
