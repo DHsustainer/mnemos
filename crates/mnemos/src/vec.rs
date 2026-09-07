@@ -213,6 +213,13 @@ fn f32_vec_to_bytes(v: &[f32]) -> Vec<u8> {
     out
 }
 
+// `as_chunks::<4>()`, que es lo que pide clippy aquí, se estabilizó en Rust 1.88 y
+// el workspace declara `rust-version = "1.80"`. El lint no es consciente del MSRV,
+// así que se silencia en vez de subir el mínimo por un detalle de estilo.
+// `unknown_lints` va delante porque el lint es de clippy 1.98: sin él, un toolchain
+// anterior convierte este mismo `allow` en un error bajo `-D warnings`.
+#[allow(unknown_lints)]
+#[allow(clippy::chunks_exact_to_as_chunks)]
 fn bytes_to_f32_vec(b: &[u8]) -> Vec<f32> {
     b.chunks_exact(4)
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))

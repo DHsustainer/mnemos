@@ -16,6 +16,7 @@
 
 use crate::embeddings::Embedder;
 use crate::error::{Error, Result};
+#[cfg(unix)]
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -30,6 +31,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Linux y 104 en macOS; se usa el mínimo, menos el NUL final. Rebasarlo da un
 /// `io error: path must be shorter than SUN_LEN` que no dice nada útil, así que se
 /// valida antes con un mensaje que nombra el límite.
+#[cfg(unix)]
 const MAX_SOCKET_PATH_LEN: usize = 103;
 
 /// Ruta del socket: `$MNEMOS_EMBED_SOCKET` → `~/.mnemos/run/embed.sock`.
@@ -45,6 +47,7 @@ pub fn socket_path() -> PathBuf {
     }
 }
 
+#[cfg(unix)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
@@ -56,6 +59,7 @@ enum Request {
 
 /// Respuesta con campos opcionales en vez de un enum etiquetado: así un cliente viejo
 /// ignora campos nuevos y un campo añadido no rompe el parseo.
+#[cfg(unix)]
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Response {
     ok: bool,
@@ -71,6 +75,7 @@ struct Response {
     vectors: Option<Vec<Vec<f32>>>,
 }
 
+#[cfg(unix)]
 impl Response {
     fn info(dim: usize, model_id: String) -> Self {
         Self {
@@ -182,6 +187,7 @@ pub fn cleanup_socket_at(path: &Path) {
     }
 }
 
+#[cfg(unix)]
 fn check_socket_path(path: &Path) -> Result<()> {
     let len = path.as_os_str().as_encoded_bytes().len();
     if len > MAX_SOCKET_PATH_LEN {
