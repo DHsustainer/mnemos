@@ -148,8 +148,43 @@ jobs:
       - name: Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
 
-      - name: Build signed bundle
+      # `createUpdaterArtifacts: true` obliga a firmar el bundle. Sin
+      # `TAURI_SIGNING_PRIVATE_KEY` en los secrets, `cargo tauri build` aborta con
+      # "failed to decode secret key: Missing comment in secret key" y se lleva por
+      # delante la release entera — que es justo lo que pasó con v0.2.0. Mientras la
+      # clave no exista (ver `app-tauri/SIGNING.md`), se publica el bundle sin
+      # artefactos de updater en lugar de no publicar nada.
+      - name: ¿Hay clave de updater?
+        id: updater
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          # La clave es minisign: en claro o en base64, pero siempre con su línea
+          # `untrusted comment:`. Si no la tiene, tauri muere con "Missing comment in
+          # secret key" — que es exactamente lo que pasó en v0.2.0 con un secreto
+          # presente pero malformado. Así que no basta con mirar si está: hay que
+          # mirar si sirve. Nada de esto imprime la clave.
+          usable=no
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            if printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | grep -qi 'untrusted comment'; then
+              usable=yes
+            elif printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | base64 -d 2>/dev/null \
+                 | grep -qi 'untrusted comment'; then
+              usable=yes
+            fi
+          fi
+          if [ "$usable" = yes ]; then
+            echo "override=" >> "$GITHUB_OUTPUT"
+          else
+            echo '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/no-updater.json"
+            echo "override=$RUNNER_TEMP/no-updater.json" >> "$GITHUB_OUTPUT"
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY ausente o malformada: el bundle sale sin artefactos de updater (ver app-tauri/SIGNING.md)."
+          fi
+
+      - name: Build bundle (firmado si hay secrets)
         working-directory: app-tauri
+        shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -160,7 +195,13 @@ jobs:
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: cargo tauri build --target ${{ matrix.target }}
+          UPDATER_OVERRIDE: ${{ steps.updater.outputs.override }}
+        run: |
+          if [ -n "$UPDATER_OVERRIDE" ]; then
+            cargo tauri build --target ${{ matrix.target }} --config "$UPDATER_OVERRIDE"
+          else
+            cargo tauri build --target ${{ matrix.target }}
+          fi
 
       - name: Upload to release
         uses: softprops/action-gh-release@v2
