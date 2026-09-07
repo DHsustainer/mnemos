@@ -55,9 +55,17 @@ pub const DISCOVERY: &[(&str, &str)] = &[
     ("lm-studio", "http://127.0.0.1:1234/v1"),
 ];
 
-/// Cuánto se espera a cada candidato. Corto a propósito: son sockets locales, y si no
-/// contestan en este tiempo es que no hay nadie, no que estén ocupados.
+/// Cuánto se espera a cada candidato del **descubrimiento**. Corto a propósito: son
+/// sockets locales y hay cinco puertos que recorrer en serie, así que un timeout
+/// generoso se multiplica por cinco en la máquina de alguien que no tiene ninguno.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(400);
+
+/// Cuánto se espera al endpoint **configurado explícitamente**. Aquí el razonamiento de
+/// arriba no vale: no se recorre nada, y equivocarse no cuesta 400 ms de más — cuesta
+/// arrancar un segundo motor encima del que ya estaba, que es justo lo que este módulo
+/// promete no hacer nunca. Un runner de CI cargado tardaba más de 400 ms en la primera
+/// petición y disparaba exactamente ese fallo.
+const ATTACH_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Los motores locales no autentican, pero el cliente OpenAI manda `Authorization`
 /// igualmente. Se manda un valor evidente para que, si alguna vez aparece en un log,
@@ -86,12 +94,27 @@ impl LocalProvider {
     /// «hay alguien ahí» —un 401 o un 404 sigue siendo un servidor vivo, y fallar por eso
     /// dejaría fuera montajes perfectamente utilizables detrás de un proxy.
     pub async fn probe(client: &reqwest::Client, base_url: &str) -> bool {
+        Self::probe_with_timeout(client, base_url, PROBE_TIMEOUT).await
+    }
+
+    /// Como [`probe`](Self::probe) pero con un presupuesto de espera explícito, para
+    /// quien sabe a qué endpoint va y no puede permitirse un falso negativo.
+    pub async fn probe_with_timeout(
+        client: &reqwest::Client,
+        base_url: &str,
+        timeout: Duration,
+    ) -> bool {
         client
             .get(format!("{base_url}/models"))
-            .timeout(PROBE_TIMEOUT)
+            .timeout(timeout)
             .send()
             .await
             .is_ok()
+    }
+
+    /// Presupuesto de espera para un endpoint fijado por configuración.
+    pub const fn attach_probe_timeout() -> Duration {
+        ATTACH_PROBE_TIMEOUT
     }
 
     /// Primer endpoint local que responde, o `None` si no hay ninguno.

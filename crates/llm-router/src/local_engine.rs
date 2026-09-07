@@ -94,10 +94,17 @@ impl LocalEngine {
         let client = reqwest::Client::new();
 
         // ¿Hay alguien ya?
+        // Con `base_url` explícito se sondea con el presupuesto largo: aquí un falso
+        // negativo no cuesta unos milisegundos, cuesta arrancar un segundo motor encima
+        // del que ya estaba — exactamente lo que la regla de oro de este módulo prohíbe.
         let existing = match &cfg.base_url {
-            Some(url) => LocalProvider::probe(&client, url)
-                .await
-                .then(|| url.clone()),
+            Some(url) => LocalProvider::probe_with_timeout(
+                &client,
+                url,
+                LocalProvider::attach_probe_timeout(),
+            )
+            .await
+            .then(|| url.clone()),
             None => LocalProvider::discover(&client).await.map(|(_, url)| url),
         };
         if let Some(base_url) = existing {
