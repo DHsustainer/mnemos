@@ -248,6 +248,7 @@ pub async fn build_embedder(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
 }
 
 /// Try the daemon's shared embedder. `None` on any failure — the caller falls back.
+#[cfg(unix)]
 async fn connect_shared_embedder() -> Option<Arc<dyn Embedder>> {
     // The expected model id guards vector compatibility: a daemon serving a different
     // model would silently produce vectors that are not comparable with what is already
@@ -269,6 +270,15 @@ async fn connect_shared_embedder() -> Option<Arc<dyn Embedder>> {
             None
         }
     }
+}
+
+/// El embedder compartido viaja por un socket AF_UNIX, así que fuera de Unix no hay
+/// nada que pedir prestado: cada proceso carga su propia copia del modelo. Es la misma
+/// degradación que ya hace `embed_ipc::serve`, y sin este contrapunto `mnemos-core` ni
+/// siquiera compilaba en Windows — `DaemonEmbedder` está tras `#[cfg(unix)]`.
+#[cfg(not(unix))]
+async fn connect_shared_embedder() -> Option<Arc<dyn Embedder>> {
+    None
 }
 
 /// Build the embedder in-process, always loading the model locally.

@@ -18,6 +18,7 @@ use crate::embeddings::Embedder;
 use crate::error::{Error, Result};
 #[cfg(unix)]
 use async_trait::async_trait;
+#[cfg(unix)]
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
