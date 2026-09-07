@@ -6,6 +6,13 @@ on:
       - "v*"
   workflow_dispatch:
 
+# El permiso por defecto del token de Actions en este repo es `read`, así que
+# `action-gh-release` no podía crear la release: los binarios se compilaban bien y
+# morían al subir con "Resource not accessible by integration". Es la razón por la
+# que el proyecto no tenía ni una sola release pese a que el workflow existía.
+permissions:
+  contents: write
+
 jobs:
   # ── CLI binary release (no Tauri, no GUI deps, cross-compiled) ──────────────
   cli:
