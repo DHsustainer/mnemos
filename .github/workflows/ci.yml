@@ -93,6 +93,25 @@ jobs:
           MNEMOS_EVAL_REAL: "1"
         run: cargo test -p mnemos --features fastembed -- --nocapture
 
+  # ── El instalador, ejecutado como lo ejecuta un usuario ─────────────────────
+  # `scripts/install.sh` es la primera línea de código que corre cualquiera que llegue
+  # al proyecto, y nunca lo había probado nadie. Dos fallos que solo aparecen por el
+  # pipe (`read` leyendo del propio script; un `set -e` que mataba el aviso de error)
+  # hacían que `curl … | bash` —la única instalación documentada— no pudiera funcionar.
+  # El test lo ejecuta por un pipe y sin terminal, con `curl` y `mnemos` de mentira:
+  # no toca la red y tarda segundos.
+  installer:
+    name: install.sh (curl | bash)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sintaxis
+        run: bash -n scripts/install.sh
+      - name: Shellcheck
+        run: shellcheck -S warning scripts/install.sh scripts/install-test.sh
+      - name: Test de regresión
+        run: bash scripts/install-test.sh
+
   ui:
     name: tauri UI test + build
     runs-on: ubuntu-latest

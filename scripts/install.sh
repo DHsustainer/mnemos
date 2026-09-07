@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Mnemos installer — curl -fsSL https://mnemos.danielherrera.pro/install | bash
 # Installs the mnemos binary, generates an encryption key, and runs guided first-time setup.
+#
+# El config.yaml se genera con un heredoc que interpola `$(...)` dentro; shellcheck no
+# mira ahí y da por muertas variables que sí se escriben en el fichero
+# (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_PROVIDER_KEY`).
+# shellcheck disable=SC2034
 set -euo pipefail
 
 # ── Colours ───────────────────────────────────────────────────────────────────
@@ -18,6 +23,30 @@ warn()    { printf "${YELLOW}  ⚠${RESET} %s\n" "$*"; }
 fatal()   { printf "${RED}  ✗${RESET} %s\n" "$*" >&2; exit 1; }
 ask()     { printf "${BOLD}%s${RESET} " "$*"; }
 divider() { printf "${DIM}%s${RESET}\n" "────────────────────────────────────────────────────"; }
+
+# ── Cómo se pregunta ──────────────────────────────────────────────────────────
+# La forma de instalar que anuncia el README es `curl -fsSL … | bash`, y ahí la
+# entrada estándar **es el propio script**: bash lo va leyendo del pipe mientras lo
+# ejecuta. Un `read -r VAR` a secas no espera al usuario — se come la siguiente línea
+# del script, que desaparece sin ejecutarse. Con las ~12 preguntas de este asistente
+# eso significaba que la instalación por `curl | bash`, la única documentada, saltaba
+# doce líneas al azar del instalador. Nunca funcionó.
+#
+# Así que se pregunta por `/dev/tty`, no por stdin. Si no hay terminal (CI, Docker
+# sin `-t`, un pipe encadenado) no hay a quién preguntar: cada respuesta se deja
+# vacía y manda el valor por defecto de su `${VAR:-…}`, que es lo que ya hacía falta
+# para una instalación desatendida.
+TTY_IN=""
+if ( exec 3< /dev/tty ) 2>/dev/null; then TTY_IN="/dev/tty"; fi
+
+# answer <NOMBRE_VARIABLE> — lee una respuesta del terminal real, o la deja vacía.
+answer() {
+  if [ -n "$TTY_IN" ]; then
+    IFS= read -r "$1" < "$TTY_IN" || eval "$1=''"
+  else
+    eval "$1=''"
+  fi
+}
 
 # ── Platform detection ────────────────────────────────────────────────────────
 OS=$(uname -s)
@@ -66,6 +95,7 @@ printf "${BOLD}${CYAN}  Mnemos${RESET} — persistent AI memory engine\n"
 printf "${DIM}  Universal, local-first, single binary${RESET}\n"
 printf "\n"
 divider
+[ -z "$TTY_IN" ] && warn "Sin terminal interactivo: se responderá a todo con los valores por defecto."
 
 # ── Detect existing install ───────────────────────────────────────────────────
 EXISTING=$(command -v mnemos 2>/dev/null || true)
@@ -73,7 +103,7 @@ if [ -n "$EXISTING" ]; then
   EXISTING_VER=$("$EXISTING" --version 2>/dev/null | head -1 || echo "unknown")
   warn "Existing install detected: $EXISTING_VER ($EXISTING)"
   ask "Overwrite? [y/N]"
-  read -r OVERWRITE
+  answer OVERWRITE
   [ "${OVERWRITE:-n}" != "y" ] && [ "${OVERWRITE:-n}" != "Y" ] && { info "Aborted."; exit 0; }
 fi
 
@@ -84,7 +114,12 @@ GH_RESPONSE=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 
 if echo "$GH_RESPONSE" | grep -q '"API rate limit exceeded"'; then
   fatal "GitHub API rate limit exceeded. Wait a minute and try again, or download manually from https://github.com/${REPO}/releases"
 fi
-LATEST_TAG=$(echo "$GH_RESPONSE" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\(.*\)".*/\1/')
+# El `|| true` no es decorativo: con `set -euo pipefail`, si la respuesta de la API no
+# trae `tag_name` (sin red, repo sin releases, error de GitHub) el `grep` devuelve 1, la
+# sustitución de comandos hereda ese estado y el script se moría **en silencio absoluto**
+# —exit 1, ni una línea— justo después de "Fetching latest release tag…". El mensaje de
+# la línea siguiente, escrito precisamente para ese caso, no llegaba a ejecutarse nunca.
+LATEST_TAG=$(echo "$GH_RESPONSE" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\(.*\)".*/\1/' || true)
 [ -z "$LATEST_TAG" ] && fatal "Could not fetch latest release tag. Check your internet connection or visit https://github.com/${REPO}/releases"
 
 DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${LATEST_TAG}/${BINARY_NAME}"
@@ -154,7 +189,7 @@ printf "\n${BOLD}  First-time setup${RESET}\n\n"
 
 # 1. Agent identity name
 ask "  Agent name (default: mnemos):"
-read -r IDENTITY
+answer IDENTITY
 IDENTITY="${IDENTITY:-mnemos}"
 
 # 2. Encryption
@@ -162,10 +197,11 @@ printf "\n"
 printf "  ${BOLD}Encryption at rest${RESET} encrypts every memory field with XChaCha20-Poly1305.\n"
 printf "  ${DIM}You will need the key to read your data on another machine.${RESET}\n"
 ask "  Enable encryption? [Y/n]:"
-read -r ENCRYPT_ANSWER
+answer ENCRYPT_ANSWER
 ENCRYPT_KEY=""
 if [ "${ENCRYPT_ANSWER:-y}" = "y" ] || [ "${ENCRYPT_ANSWER:-y}" = "Y" ]; then
-  ENCRYPT_KEY=$("$MNEMOS_BIN" key generate 2>/dev/null | head -1)
+  ENCRYPT_KEY=$("$MNEMOS_BIN" key generate 2>/dev/null | head -1 || true)
+  [ -z "$ENCRYPT_KEY" ] && fatal "\`mnemos key generate\` no devolvió ninguna clave. El binario descargado no funciona en esta máquina; nada se ha configurado todavía."
   success "Generated encryption key (keep this safe!)"
   printf "  ${BOLD}${YELLOW}%s${RESET}\n" "$ENCRYPT_KEY"
   printf "\n  ${DIM}Save this key — without it your memories cannot be recovered.${RESET}\n"
@@ -183,7 +219,7 @@ if [ "$TARGET" = "aarch64-unknown-linux-gnu" ]; then
   warn "silently fall back to keyword-only. Skipping; 'mnemos doctor' will confirm this."
 else
   ask "  Enable semantic search? [Y/n]:"
-  read -r EMBED_ANSWER
+  answer EMBED_ANSWER
   [ "${EMBED_ANSWER:-y}" = "y" ] || [ "${EMBED_ANSWER:-y}" = "Y" ] && EMBEDDER_KIND="fastembed"
 fi
 
@@ -191,17 +227,17 @@ fi
 printf "\n"
 printf "  ${BOLD}HTTP REST API${RESET} lets external tools read/write your memory over HTTP.\n"
 ask "  Enable HTTP server on startup? [y/N]:"
-read -r HTTP_ANSWER
+answer HTTP_ANSWER
 HTTP_PORT="3001"
 HTTP_KEY=""
 if [ "${HTTP_ANSWER:-n}" = "y" ] || [ "${HTTP_ANSWER:-n}" = "Y" ]; then
   ask "  HTTP port (default: 3001):"
-  read -r INPUT_PORT
+  answer INPUT_PORT
   HTTP_PORT="${INPUT_PORT:-3001}"
   printf "\n"
   printf "  ${BOLD}API key${RESET} (optional) — require X-Api-Key header on all /v1/* requests.\n"
   ask "  Set an API key? Leave blank to allow all requests:"
-  read -r HTTP_KEY
+  answer HTTP_KEY
   printf "\n"
   warn "The port is a flag, not a config field — 'mnemos serve' always needs --port."
   warn "'mnemos daemon' (used by the systemd/launchd service below) does NOT start"
@@ -215,7 +251,7 @@ printf "  ${BOLD}LLM consolidation${RESET} uses a language model to extract sema
 printf "  conversations (instead of the built-in heuristic extractor).\n"
 printf "  Compatible with any OpenAI-compatible API (OpenAI, Ollama, LM Studio…)\n"
 ask "  Configure an LLM provider? [y/N]:"
-read -r LLM_ANSWER
+answer LLM_ANSWER
 # LLM_PROVIDER_KEY must be one router.rs recognizes — "openai"/"ollama"/"openai-compat" —
 # writing anything else (the previous script used the literal string "main") silently
 # fails at chat time with UnknownProvider, and there was no test catching it because the
@@ -231,31 +267,31 @@ if [ "${LLM_ANSWER:-n}" = "y" ] || [ "${LLM_ANSWER:-n}" = "Y" ]; then
   printf "    3) LM Studio (http://localhost:1234/v1)\n"
   printf "    4) Custom OpenAI-compatible URL\n"
   ask "  Choice [1-4]:"
-  read -r LLM_CHOICE
+  answer LLM_CHOICE
   case "${LLM_CHOICE:-1}" in
     1) LLM_PROVIDER_KEY="openai"
        LLM_BASE_URL="https://api.openai.com/v1"
        ask "  OpenAI API key:"
-       read -r LLM_API_KEY
+       answer LLM_API_KEY
        ask "  Model (default: gpt-4o-mini):"
-       read -r LLM_MODEL; LLM_MODEL="${LLM_MODEL:-gpt-4o-mini}" ;;
+       answer LLM_MODEL; LLM_MODEL="${LLM_MODEL:-gpt-4o-mini}" ;;
     2) LLM_PROVIDER_KEY="ollama"
        # Sin /v1: OllamaProvider construye sus propias rutas (/api/chat, /api/tags)
        # sobre el base_url tal cual — con /v1 pegado quedaría /v1/api/chat, que no existe.
        LLM_BASE_URL="http://localhost:11434"
        ask "  Model name (e.g. llama3.1):"
-       read -r LLM_MODEL; LLM_MODEL="${LLM_MODEL:-llama3.1}" ;;
+       answer LLM_MODEL; LLM_MODEL="${LLM_MODEL:-llama3.1}" ;;
     3) LLM_PROVIDER_KEY="openai-compat"
        LLM_BASE_URL="http://localhost:1234/v1"
        ask "  Model name:"
-       read -r LLM_MODEL; LLM_MODEL="${LLM_MODEL:-local-model}" ;;
+       answer LLM_MODEL; LLM_MODEL="${LLM_MODEL:-local-model}" ;;
     4) LLM_PROVIDER_KEY="openai-compat"
        ask "  Base URL:"
-       read -r LLM_BASE_URL
+       answer LLM_BASE_URL
        ask "  API key (leave blank if not required):"
-       read -r LLM_API_KEY
+       answer LLM_API_KEY
        ask "  Model name:"
-       read -r LLM_MODEL ;;
+       answer LLM_MODEL ;;
   esac
 fi
 
@@ -264,7 +300,7 @@ printf "\n"
 printf "  ${BOLD}MCP integration${RESET} wires mnemos into Claude Code (or any MCP client) so the\n"
 printf "  AI can read and write your persistent memory automatically.\n"
 ask "  Register with Claude Code now? [Y/n]:"
-read -r MCP_ANSWER
+answer MCP_ANSWER
 
 divider
 
@@ -378,7 +414,7 @@ fi
 if [ "$OS" = "Linux" ] && command -v systemctl &>/dev/null; then
   printf "\n"
   ask "  Install systemd user service (auto-start on login)? [y/N]:"
-  read -r SYSTEMD_ANSWER
+  answer SYSTEMD_ANSWER
   if [ "${SYSTEMD_ANSWER:-n}" = "y" ] || [ "${SYSTEMD_ANSWER:-n}" = "Y" ]; then
     SYSTEMD_DIR="${HOME}/.config/systemd/user"
     mkdir -p "$SYSTEMD_DIR"
@@ -397,7 +433,7 @@ fi
 if [ "$OS" = "Darwin" ]; then
   printf "\n"
   ask "  Install launchd agent (auto-start on login)? [y/N]:"
-  read -r LAUNCHD_ANSWER
+  answer LAUNCHD_ANSWER
   if [ "${LAUNCHD_ANSWER:-n}" = "y" ] || [ "${LAUNCHD_ANSWER:-n}" = "Y" ]; then
     PLIST_DIR="${HOME}/Library/LaunchAgents"
     mkdir -p "$PLIST_DIR"
