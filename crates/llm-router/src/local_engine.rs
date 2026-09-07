@@ -200,18 +200,32 @@ impl LocalEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     /// Servidor mínimo que responde cualquier cosa: basta para que la sonda lo vea vivo.
+    ///
+    /// Lee la petición **entera antes de contestar** aunque no le haga falta para nada. No
+    /// es cortesía: en Windows, cerrar un socket que aún tiene bytes sin leer manda un RST
+    /// y el cliente se come un error de conexión en vez de la respuesta que ya estaba
+    /// escrita. Eso hacía que la sonda diera negativo y el test intentara arrancar el
+    /// binario inexistente. En Linux y macOS el mismo código pasaba sin quejarse.
     async fn listening() -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
-                let _ = socket
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
-                    .await;
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let _ = socket.read(&mut buf).await;
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\
+                              Connection: close\r\n\r\n{}",
+                        )
+                        .await;
+                    let _ = socket.flush().await;
+                });
             }
         });
         format!("http://{addr}/v1")
