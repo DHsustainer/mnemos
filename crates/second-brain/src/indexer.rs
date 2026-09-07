@@ -60,10 +60,25 @@ impl Indexer {
         }
     }
 
+    /// El almacén en el que se indexa. Los tests lo usan para comprobar qué acabó
+    /// escrito de verdad, en vez de fiarse del valor de retorno.
+    pub fn store(&self) -> &Mnemos {
+        &self.store
+    }
+
+    /// Si la extensión está en la lista blanca. Se compara **sin distinguir mayúsculas**:
+    /// `NOTAS.MD` y `README.Md` son ficheros de texto igual que `notas.md`, y en macOS y
+    /// Windows —donde el sistema de ficheros ya ignora la caja— dejarlos fuera era una
+    /// sorpresa difícil de diagnosticar: el fichero está, el watcher lo ve, y no se indexa.
     pub fn allows(&self, p: &Path) -> bool {
         p.extension()
             .and_then(|e| e.to_str())
-            .map(|e| self.config.allowed_extensions.iter().any(|a| a == e))
+            .map(|e| {
+                self.config
+                    .allowed_extensions
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(e))
+            })
             .unwrap_or(false)
     }
 
@@ -80,11 +95,6 @@ impl Indexer {
                 if !self.allows(entry.path()) {
                     continue;
                 }
-                if let Ok(m) = entry.metadata() {
-                    if m.len() > self.config.max_file_bytes {
-                        continue;
-                    }
-                }
                 if self.index_file(entry.path()).await? {
                     count += 1;
                 }
@@ -93,7 +103,26 @@ impl Indexer {
         Ok(count)
     }
 
+    /// Indexa un fichero si hace falta. `Ok(false)` = no había nada que hacer (contenido
+    /// idéntico al de la última vez, o fichero demasiado grande).
+    ///
+    /// El límite de tamaño se comprueba **aquí**, no en el escaneo inicial. Estaba solo
+    /// allí, y el watcher —que es por donde entra casi todo: lo que se crea o se edita
+    /// mientras Mnemos corre— llamaba directo a esta función. Un volcado de 800 MB
+    /// guardado en una carpeta vigilada se leía entero a memoria sin que nadie mirara el
+    /// tamaño. Poniéndolo aquí lo respetan los dos caminos.
     pub async fn index_file(&self, path: &Path) -> Result<bool> {
+        if let Ok(m) = tokio::fs::metadata(path).await {
+            if m.len() > self.config.max_file_bytes {
+                tracing::debug!(
+                    "second-brain: {} ignorado ({} bytes > max_file_bytes {})",
+                    path.display(),
+                    m.len(),
+                    self.config.max_file_bytes
+                );
+                return Ok(false);
+            }
+        }
         let bytes = tokio::fs::read(path).await?;
         let mut hasher = Sha256::new();
         hasher.update(&bytes);
