@@ -714,10 +714,18 @@ async fn main() -> Result<()> {
                 }
                 println!();
                 println!("wire one:   mnemos mcp install <client>");
-                println!("remote:     mnemos mcp install <client> --url http://host:{}/mcp --key <key>", config.http_port.unwrap_or(3001));
+                println!(
+                    "remote:     mnemos mcp install <client> --url http://host:{}/mcp --key <key>",
+                    config.http_port.unwrap_or(3001)
+                );
                 println!("just show:  mnemos mcp snippet <client|generic>");
             }
-            MnemosOp::Install { client, binary, url, key } => {
+            MnemosOp::Install {
+                client,
+                binary,
+                url,
+                key,
+            } => {
                 use mnemos_core::mcp_clients;
                 let target = mcp_target(binary, url, key)?;
                 let path = mcp_clients::install(&client, &target)?;
@@ -735,7 +743,12 @@ async fn main() -> Result<()> {
                     println!("{client} had no mnemos entry ({})", path.display());
                 }
             }
-            MnemosOp::Snippet { client, binary, url, key } => {
+            MnemosOp::Snippet {
+                client,
+                binary,
+                url,
+                key,
+            } => {
                 let target = mcp_target(binary, url, key)?;
                 print!("{}", mnemos_core::mcp_clients::snippet(&client, &target)?);
             }

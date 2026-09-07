@@ -170,7 +170,9 @@ pub fn config_path(id: &str) -> Option<PathBuf> {
         "claude-code" => home().map(|h| h.join(".claude.json")),
         // `dirs::config_dir()` ya es ~/.config, ~/Library/Application Support o
         // %APPDATA% según la plataforma — justo donde Claude Desktop y VS Code miran.
-        "claude-desktop" => dirs::config_dir().map(|d| d.join("Claude").join("claude_desktop_config.json")),
+        "claude-desktop" => {
+            dirs::config_dir().map(|d| d.join("Claude").join("claude_desktop_config.json"))
+        }
         "vscode" => dirs::config_dir().map(|d| d.join("Code").join("User").join("mcp.json")),
         "cursor" => home().map(|h| h.join(".cursor").join("mcp.json")),
         "windsurf" => home().map(|h| h.join(".codeium").join("windsurf").join("mcp_config.json")),
@@ -216,7 +218,11 @@ pub fn find_mnemos_binary() -> Option<PathBuf> {
             return Some(exe);
         }
     }
-    let name = if cfg!(windows) { "mnemos.exe" } else { "mnemos" };
+    let name = if cfg!(windows) {
+        "mnemos.exe"
+    } else {
+        "mnemos"
+    };
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             let candidate = dir.join(name);
@@ -243,7 +249,10 @@ pub enum Target {
     /// Lanzar `<binary> mcp serve` por stdio.
     Local { binary: PathBuf },
     /// Hablar con un `mnemos serve` por HTTP.
-    Remote { url: String, api_key: Option<String> },
+    Remote {
+        url: String,
+        api_key: Option<String>,
+    },
 }
 
 fn bearer_headers(key: &Option<String>) -> Value {
@@ -351,7 +360,10 @@ fn codex_block(e: &Value) -> String {
     if let Some(h) = e.get("http_headers").and_then(Value::as_object) {
         let pairs: Vec<String> = h
             .iter()
-            .filter_map(|(k, v)| v.as_str().map(|s| format!("{} = {}", toml_str(k), toml_str(s))))
+            .filter_map(|(k, v)| {
+                v.as_str()
+                    .map(|s| format!("{} = {}", toml_str(k), toml_str(s)))
+            })
             .collect();
         out.push_str(&format!("http_headers = {{ {} }}\n", pairs.join(", ")));
     }
@@ -528,7 +540,10 @@ fn strip_codex_block(raw: &str) -> String {
 pub fn install(id: &str, target: &Target) -> crate::Result<PathBuf> {
     let spec = spec(id).ok_or_else(|| unknown_client(id))?;
     let path = config_path(id).ok_or_else(|| {
-        crate::Error::Other(format!("no sé dónde guarda su config {} en este sistema", spec.name))
+        crate::Error::Other(format!(
+            "no sé dónde guarda su config {} en este sistema",
+            spec.name
+        ))
     })?;
     let e = entry(spec, target)?;
     install_at(&path, spec.format, e)?;
@@ -538,7 +553,10 @@ pub fn install(id: &str, target: &Target) -> crate::Result<PathBuf> {
 pub fn uninstall(id: &str) -> crate::Result<(PathBuf, bool)> {
     let spec = spec(id).ok_or_else(|| unknown_client(id))?;
     let path = config_path(id).ok_or_else(|| {
-        crate::Error::Other(format!("no sé dónde guarda su config {} en este sistema", spec.name))
+        crate::Error::Other(format!(
+            "no sé dónde guarda su config {} en este sistema",
+            spec.name
+        ))
     })?;
     let removed = uninstall_at(&path, spec.format)?;
     Ok((path, removed))
@@ -577,7 +595,11 @@ fn installed_entry_at(path: &Path, format: Format) -> Option<Value> {
             .take_while(|l| !l.trim().starts_with('['))
             .collect::<Vec<_>>()
             .join("\n");
-        let kind = if block.contains("url") { "remote" } else { "local" };
+        let kind = if block.contains("url") {
+            "remote"
+        } else {
+            "local"
+        };
         return Some(json!({ "kind": kind }));
     }
     let v: Value = serde_json::from_str(&raw).ok()?;
@@ -600,7 +622,11 @@ fn classify(e: &Value) -> String {
     }
 }
 
-pub fn status_at(spec: &ClientSpec, path: Option<PathBuf>, marker: Option<PathBuf>) -> ClientStatus {
+pub fn status_at(
+    spec: &ClientSpec,
+    path: Option<PathBuf>,
+    marker: Option<PathBuf>,
+) -> ClientStatus {
     let entry = path
         .as_deref()
         .and_then(|p| installed_entry_at(p, spec.format));
@@ -644,7 +670,10 @@ mod tests {
         let e = entry(spec("cursor").unwrap(), &local()).unwrap();
         install_at(&p, Format::McpServers, e).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(v["mcpServers"]["mnemos"]["command"], "/usr/local/bin/mnemos");
+        assert_eq!(
+            v["mcpServers"]["mnemos"]["command"],
+            "/usr/local/bin/mnemos"
+        );
         assert_eq!(v["mcpServers"]["mnemos"]["args"], json!(["mcp", "serve"]));
     }
 
@@ -687,7 +716,11 @@ mod tests {
     fn uninstall_removes_only_mnemos() {
         let d = TempDir::new().unwrap();
         let p = d.path().join("mcp.json");
-        std::fs::write(&p, r#"{"mcpServers":{"other":{},"mnemos":{"command":"m"}}}"#).unwrap();
+        std::fs::write(
+            &p,
+            r#"{"mcpServers":{"other":{},"mnemos":{"command":"m"}}}"#,
+        )
+        .unwrap();
         assert!(uninstall_at(&p, Format::McpServers).unwrap());
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert!(v["mcpServers"]["mnemos"].is_null());
@@ -701,7 +734,11 @@ mod tests {
     fn codex_toml_round_trip() {
         let d = TempDir::new().unwrap();
         let p = d.path().join("config.toml");
-        std::fs::write(&p, "model = \"o3\"\n\n[mcp_servers.other]\ncommand = \"x\"\n").unwrap();
+        std::fs::write(
+            &p,
+            "model = \"o3\"\n\n[mcp_servers.other]\ncommand = \"x\"\n",
+        )
+        .unwrap();
         let e = entry(spec("codex").unwrap(), &local()).unwrap();
         install_at(&p, Format::CodexToml, e).unwrap();
         let text = std::fs::read_to_string(&p).unwrap();
@@ -749,7 +786,10 @@ mod tests {
 
         let oc = entry(spec("opencode").unwrap(), &local()).unwrap();
         assert_eq!(oc["type"], "local");
-        assert_eq!(oc["command"], json!(["/usr/local/bin/mnemos", "mcp", "serve"]));
+        assert_eq!(
+            oc["command"],
+            json!(["/usr/local/bin/mnemos", "mcp", "serve"])
+        );
         let oc = entry(spec("opencode").unwrap(), &remote).unwrap();
         assert_eq!(oc["type"], "remote");
 
@@ -780,7 +820,11 @@ mod tests {
     fn status_reads_what_is_installed() {
         let d = TempDir::new().unwrap();
         let p = d.path().join("mcp.json");
-        let st = status_at(spec("cursor").unwrap(), Some(p.clone()), Some(d.path().to_path_buf()));
+        let st = status_at(
+            spec("cursor").unwrap(),
+            Some(p.clone()),
+            Some(d.path().to_path_buf()),
+        );
         assert!(st.app_present && !st.installed);
         std::fs::write(&p, r#"{"mcpServers":{"mnemos":{"url":"http://x/mcp"}}}"#).unwrap();
         let st = status_at(spec("cursor").unwrap(), Some(p), None);

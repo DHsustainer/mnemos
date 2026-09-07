@@ -53,8 +53,48 @@ jobs:
       - name: Check (fastembed — la configuración que se publica)
         run: cargo check -p mnemos-cli --features fastembed
 
+      # `app-tauri` está `exclude`-ido del workspace (arrastra webkit y no debe
+      # entrar en `cargo build --workspace`), así que sus tests no los corría nadie:
+      # el bundle solo se construye en `workflow_dispatch`. Se corren aquí, en Linux,
+      # que es donde ya están instaladas las deps de GTK/WebKit.
+      - name: Test (app-tauri)
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: app-tauri
+        run: cargo test
+
+  # ── Calidad semántica real (modelo ONNX de verdad) ──────────────────────────
+  # `embeddings_eval`, `eval_real_embedder` y `embed_ipc_real` están tras
+  # `#![cfg(feature = "fastembed")]`, así que en el job de arriba compilan a CERO
+  # tests. El eval cross-lingüe que sostiene la promesa "multilingüe verificado"
+  # no se ejecutaba en ningún pipeline. Job aparte porque descarga el modelo
+  # (~465 MB) y enlaza ONNX Runtime: se cachea por id de modelo y no bloquea al
+  # resto de la matriz.
+  embeddings:
+    name: evals con el embedder real
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache del modelo ONNX
+        uses: actions/cache@v4
+        with:
+          path: ~/.mnemos/models/fastembed
+          key: fastembed-Xenova-paraphrase-multilingual-MiniLM-L12-v2
+
+      # MNEMOS_EVAL_REAL=1 es la segunda guarda: `eval_real_embedder` y
+      # `embed_ipc_real` no corren sin ella ni con la feature activada.
+      # Sin `FASTEMBED_CACHE_DIR` a propósito: así se ejercita la ruta de caché
+      # por defecto (`~/.mnemos/models/fastembed`), que es la que usa producción
+      # y la que cachea el paso de arriba.
+      - name: Test (fastembed + evals reales)
+        env:
+          MNEMOS_EVAL_REAL: "1"
+        run: cargo test -p mnemos --features fastembed -- --nocapture
+
   ui:
-    name: tauri UI build
+    name: tauri UI test + build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -68,6 +108,12 @@ jobs:
         working-directory: app-tauri/ui
       - name: Type-check
         run: npx tsc --noEmit
+        working-directory: app-tauri/ui
+      # Los tests de vitest existían y pasaban desde que se escribieron; CI hacía
+      # `tsc` y `build` pero nunca los corría, así que una regresión de UI entraba
+      # en silencio.
+      - name: Test
+        run: npm test
         working-directory: app-tauri/ui
       - name: Build
         run: npm run build

@@ -154,7 +154,10 @@ fn presented_key(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
         .map(str::trim)
 }
 
@@ -359,7 +362,9 @@ async fn mcp_post(State(s): State<S>, headers: HeaderMap, body: axum::body::Byte
                 Json(Value::Array(out)).into_response()
             }
         }
-        m if is_request(&m) => Json(crate::mcp_server::dispatch(&s.0.store, m).await).into_response(),
+        m if is_request(&m) => {
+            Json(crate::mcp_server::dispatch(&s.0.store, m).await).into_response()
+        }
         _ => StatusCode::ACCEPTED.into_response(),
     }
 }

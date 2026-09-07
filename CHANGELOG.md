@@ -7,6 +7,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+---
+
+## [0.2.0] — 2026-09-07
+
+> Primera release **publicada**. La sección `[0.1.0]` de más abajo describe un
+> estado real del código, pero nunca se tagueó ni llegó a GitHub Releases: hasta
+> hoy el `curl | bash` del README no podía instalar nada porque no existía ningún
+> binario que descargar.
+
 ### Added
 - **MCP over HTTP.** `mnemos serve` now speaks the MCP Streamable HTTP transport on
   `POST /mcp` (stateless: one JSON-RPC message or batch per request, notifications
@@ -31,6 +40,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   fake backend (`ui/src/mock`), so a screen can be looked at without building
   the 60 MB binary. Used to review every pane visually.
 - Desktop: Ctrl/⌘+1…7 switch panes; the sidebar shows the number on hover.
+- **LICENSE.** El repo declaraba `Apache-2.0` en `Cargo.toml` y el README
+  enlazaba al archivo, pero el archivo no existía.
+- CI corre los tests que ya existían y nadie ejecutaba: los 26 de vitest de la UI
+  (el job solo hacía `tsc` + `build`) y los 9 de `app-tauri` (excluido del
+  workspace, así que `cargo test --workspace` no lo tocaba y el bundle solo se
+  construía en `workflow_dispatch`).
+- CI corre los **evals con el embedder real** en un job propio
+  (`--features fastembed` + `MNEMOS_EVAL_REAL=1`, con el modelo cacheado).
+  `embeddings_eval`, `eval_real_embedder` y `embed_ipc_real` están tras
+  `#![cfg(feature = "fastembed")]`, así que en el pipeline compilaban a **cero
+  tests**: la alineación cross-lingüe ES↔EN y la igualdad bit a bit de los
+  vectores por IPC —las dos cosas que sostienen la promesa "multilingüe
+  verificado"— no las comprobaba ningún pipeline. Son 7 tests que ahora sí corren.
 
 ### Changed
 - Desktop: Memoria, Sesiones, Skills and Chat rebuilt on the shared design system
@@ -268,6 +290,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   endpoint/homepage pointed at a repo that is not this one. All fixed;
   `bundle.createUpdaterArtifacts` was also missing, so no updater manifest
   was ever produced.
+- `cargo fmt --check` fallaba en `main`, así que **CI estaba en rojo** y ningún
+  otro job se leía. La causa: un `println!` de `mnemos mcp clients` que se pasaba
+  de ancho hacía que rustfmt abandonara el brazo `Cmd::Mcp` entero (y con él,
+  bloques de `http_server.rs`, `mcp_clients.rs` y `http_api.rs`).
 
 ---
 

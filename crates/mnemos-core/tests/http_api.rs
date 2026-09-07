@@ -521,7 +521,9 @@ async fn mcp_tools_call_writes_and_reads_the_same_store_as_rest() {
     assert_eq!(res.status(), StatusCode::OK);
     let v = body_json(res.into_body()).await;
     let list = v.as_array().expect("array");
-    assert!(list.iter().any(|c| c["content"].as_str().unwrap_or("").contains("Rust")));
+    assert!(list
+        .iter()
+        .any(|c| c["content"].as_str().unwrap_or("").contains("Rust")));
 }
 
 #[tokio::test]
@@ -529,7 +531,9 @@ async fn mcp_notifications_get_202_and_no_body() {
     let dir = TempDir::new().unwrap();
     let app = build_router(build_state(fresh_store(&dir).await, None, None));
     let res = app
-        .oneshot(mcp(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"})))
+        .oneshot(mcp(
+            serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        ))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::ACCEPTED);
@@ -576,16 +580,28 @@ async fn mcp_parse_error_is_a_jsonrpc_error_with_400() {
 #[tokio::test]
 async fn mcp_requires_the_key_and_accepts_bearer() {
     let dir = TempDir::new().unwrap();
-    let app = build_router(build_state(fresh_store(&dir).await, Some("s3cret".into()), None));
+    let app = build_router(build_state(
+        fresh_store(&dir).await,
+        Some("s3cret".into()),
+        None,
+    ));
     let ping = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
 
     let res = app.clone().oneshot(mcp(ping.clone())).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
-    let res = app.clone().oneshot(mcp_bearer(ping.clone(), "wrong")).await.unwrap();
+    let res = app
+        .clone()
+        .oneshot(mcp_bearer(ping.clone(), "wrong"))
+        .await
+        .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
-    let res = app.clone().oneshot(mcp_bearer(ping, "s3cret")).await.unwrap();
+    let res = app
+        .clone()
+        .oneshot(mcp_bearer(ping, "s3cret"))
+        .await
+        .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 
     // Bearer también abre el REST, no solo /mcp.
