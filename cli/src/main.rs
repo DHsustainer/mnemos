@@ -124,6 +124,39 @@ enum Cmd {
     },
     /// VACUUM the SQLite database and checkpoint the WAL to reclaim disk space
     Compact,
+    /// Tu modelo de usuario: verlo, corregirlo, borrarlo y apagarlo
+    Model {
+        #[command(subcommand)]
+        op: Option<ModelOp>,
+    },
+}
+
+/// El modelo es del usuario, y eso solo es cierto si puede tocarlo sin escribir SQL.
+#[derive(Subcommand)]
+enum ModelOp {
+    /// Muestra el modelo con la evidencia que sostiene cada rasgo (por defecto)
+    Show {
+        /// preference | entity | pattern
+        #[arg(long)]
+        kind: Option<String>,
+    },
+    /// Enciende el aprendizaje. Viene apagado de fábrica.
+    On,
+    /// Apaga el aprendizaje. No borra lo aprendido: para eso, `mnemos model clear`.
+    Off,
+    /// Corrige un rasgo a mano. Tu corrección manda sobre lo observado.
+    Set {
+        /// preference | entity | pattern
+        kind: String,
+        key: String,
+        value: String,
+    },
+    /// Olvida un rasgo por su id
+    Forget { id: String },
+    /// Borra el modelo entero, sin dejar restos
+    Clear,
+    /// Deriva rasgos de los hechos ya destilados
+    Learn,
 }
 
 #[derive(Subcommand)]
@@ -936,6 +969,85 @@ async fn main() -> Result<()> {
                 settings.rate_limit_rpm,
             )
             .await?;
+        }
+        Cmd::Model { op } => {
+            use mnemos::user_model::TraitKind;
+            fn parse_kind(s: &str) -> Result<TraitKind> {
+                match s.to_lowercase().as_str() {
+                    "preference" | "preferencia" | "pref" => Ok(TraitKind::Preference),
+                    "entity" | "entidad" => Ok(TraitKind::Entity),
+                    "pattern" | "patron" | "patrón" => Ok(TraitKind::Pattern),
+                    other => {
+                        anyhow::bail!("tipo desconocido: {other} (preference | entity | pattern)")
+                    }
+                }
+            }
+            let app = App::boot(config).await?;
+            let um = app.store.user_model();
+            match op.unwrap_or(ModelOp::Show { kind: None }) {
+                ModelOp::Show { kind } => {
+                    let filtro = kind.as_deref().map(parse_kind).transpose()?;
+                    let on = um.learning_enabled().await?;
+                    println!(
+                        "aprendizaje: {}",
+                        if on {
+                            "encendido"
+                        } else {
+                            "apagado (mnemos model on para encenderlo)"
+                        }
+                    );
+                    let traits = um.list(filtro).await?;
+                    if traits.is_empty() {
+                        println!("\nel modelo está vacío.");
+                        return Ok(());
+                    }
+                    println!("\n{} rasgo(s):\n", traits.len());
+                    for t in traits {
+                        println!("  [{}] {}", t.kind.as_str(), t.explain());
+                        // La evidencia se enseña, no se resume: es lo que convierte el
+                        // rasgo en algo discutible en vez de en un veredicto.
+                        println!("      evidencia: {}", t.evidence.join(", "));
+                        println!("      id: {}  fuente: {}\n", t.id, t.source_agent);
+                    }
+                }
+                ModelOp::On => {
+                    um.set_learning_enabled(true).await?;
+                    println!("aprendizaje encendido.");
+                    println!("mnemos derivará rasgos de tus hechos ya destilados, citando");
+                    println!("siempre qué los sustenta. `mnemos model` para verlos.");
+                }
+                ModelOp::Off => {
+                    um.set_learning_enabled(false).await?;
+                    println!("aprendizaje apagado. Lo ya aprendido sigue ahí:");
+                    println!("`mnemos model` para verlo, `mnemos model clear` para borrarlo.");
+                }
+                ModelOp::Set { kind, key, value } => {
+                    let t = um.set_value(parse_kind(&kind)?, &key, &value).await?;
+                    println!("corregido: {}", t.explain());
+                }
+                ModelOp::Forget { id } => {
+                    um.forget(&id).await?;
+                    println!("olvidado.");
+                }
+                ModelOp::Clear => {
+                    let n = um.clear().await?;
+                    println!("borrados {n} rasgo(s). El modelo está vacío.");
+                }
+                ModelOp::Learn => {
+                    let facts = app.store.warm().all().await?;
+                    let r = um.extract_from_facts(&facts).await?;
+                    if r.learning_disabled {
+                        println!("el aprendizaje está apagado: no se ha escrito nada.");
+                        println!("`mnemos model on` para encenderlo.");
+                        return Ok(());
+                    }
+                    println!(
+                        "{} hecho(s) mirados → {} preferencia(s), {} entidad(es); \
+                         {} sin nada que aprender.",
+                        r.facts_scanned, r.preferences, r.entities, r.skipped
+                    );
+                }
+            }
         }
         Cmd::Dashboard { session } => {
             let embedder = mnemos_core::build_embedder(&config.embedder).await;

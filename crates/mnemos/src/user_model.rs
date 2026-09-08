@@ -277,11 +277,28 @@ impl UserModelStore {
         // La evidencia se acumula sin repetir: cita todo lo que sustenta el rasgo, tanto
         // lo que lo confirma como lo que lo contradijo. Un rasgo cuya historia solo
         // guarda lo que le da la razón no es inspeccionable, es propaganda.
+        let mut nueva_evidencia = false;
         for e in evidence {
             if !t.evidence.contains(e) {
                 t.evidence.push(e.clone());
+                nueva_evidencia = true;
             }
         }
+
+        // Idempotencia, y no es un detalle: el consolidador corre cada hora sobre los
+        // mismos hechos. Sin esto, repasar la misma prueba sube la confianza por el paso
+        // del tiempo en vez de por haberse observado más veces — y, peor, en la rama de
+        // contradicción la **baja** hasta voltear el rasgo. Una prueba ya conocida no
+        // vuelve a observar nada, coincida o no con lo que ya se creía.
+        if !nueva_evidencia {
+            return Ok(Some(t));
+        }
+
+        // Una corrección del usuario no la pisa un observador automático. La evidencia
+        // contraria se anota y se enseña —para eso está `contradictions`— pero cambiar en
+        // silencio lo que su dueño escribió a mano convertiría «el modelo es tuyo» en una
+        // frase de folleto. Si de verdad se equivocó, que lo vea y lo corrija él.
+        let fijado_por_el_usuario = t.source_agent == "user" && source_agent != "user";
 
         if t.value == value {
             t.observations += 1;
@@ -299,7 +316,7 @@ impl UserModelStore {
             // igual de barato que confirmar. Además le regalaba a un valor visto **una
             // vez** la misma confianza que a uno visto dos. Acabamos de descubrir que el
             // modelo estaba equivocado: ese es el peor momento para tenerse más fe.
-            if t.confidence <= INITIAL_CONFIDENCE {
+            if t.confidence <= INITIAL_CONFIDENCE && !fijado_por_el_usuario {
                 t.value = value.to_string();
                 t.observations = 1;
             }
@@ -323,15 +340,28 @@ impl UserModelStore {
         .bind(t.observations as i64)
         .bind(t.contradictions as i64)
         .bind(&ev)
-        .bind(source_agent)
-        .bind(trust_level as f64)
+        // La autoría tampoco se pisa: un rasgo que puso el usuario sigue siendo suyo
+        // aunque un observador automático lo contradiga. Si se sobrescribiera aquí, el
+        // rasgo dejaría de estar protegido en la siguiente pasada.
+        .bind(if fijado_por_el_usuario {
+            t.source_agent.clone()
+        } else {
+            source_agent.to_string()
+        })
+        .bind(if fijado_por_el_usuario {
+            t.trust_level as f64
+        } else {
+            trust_level as f64
+        })
         .bind(now)
         .bind(&t.id)
         .execute(&self.pool)
         .await?;
         t.updated_at = now;
-        t.source_agent = source_agent.into();
-        t.trust_level = trust_level;
+        if !fijado_por_el_usuario {
+            t.source_agent = source_agent.into();
+            t.trust_level = trust_level;
+        }
         Ok(Some(t))
     }
 
@@ -436,5 +466,215 @@ impl UserModelStore {
         Ok(sqlx::query_scalar("SELECT COUNT(*) FROM user_traits")
             .fetch_one(&self.pool)
             .await?)
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Extracción: de hechos a rasgos, sin inventar
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Cómo se nombra el usuario en los hechos. Solo se aprende **sobre el usuario**: un
+/// hecho sobre un tercero es información, no un rasgo suyo.
+const USER_ALIASES: &[&str] = &["user", "usuario", "yo", "i", "me"];
+
+/// Predicados genéricos: dicen que hay una preferencia pero no **sobre qué**.
+///
+/// Es la distinción que evita el peor error del extractor. Con `user prefers café` y
+/// `user prefers Rust`, si la clave fuera el predicado los dos rasgos se contradirían
+/// —«prefiere café» contra «prefiere Rust»— y el modelo se pelearía consigo mismo por
+/// dos frases que no se contradicen en nada. Así que un predicado genérico produce una
+/// clave por objeto (`prefers:rust`), donde repetir solo puede reforzar.
+///
+/// Un predicado que **sí** lleva tema (`prefiere_lenguaje`) va como clave entera: ahí un
+/// objeto distinto es una contradicción de verdad, y debe tratarse como tal.
+const GENERIC_PREDICATES: &[&str] = &[
+    "prefers", "prefiere", "likes", "gusta", "usa", "uses", "use", "quiere", "wants",
+];
+
+/// Predicados que expresan preferencia con tema propio. La lista es corta y explícita a
+/// propósito: en esta capa un falso positivo no es un resultado peor, es el sistema
+/// atribuyéndole a alguien algo que no ha dicho. Todo lo que no esté aquí se ignora.
+fn preference_predicate(predicate: &str) -> bool {
+    let p = predicate.to_lowercase();
+    if GENERIC_PREDICATES.contains(&p.as_str()) {
+        return true;
+    }
+    const PREFIXES: &[&str] = &[
+        "prefiere_",
+        "prefers_",
+        "prefer_",
+        "usa_",
+        "uses_",
+        "use_",
+        "gusta_",
+        "likes_",
+        "odia_",
+        "hates_",
+        "quiere_",
+        "wants_",
+        "escribe_",
+        "writes_",
+        "trabaja_",
+        "works_",
+        "habla_",
+        "speaks_",
+    ];
+    PREFIXES.iter().any(|pre| p.starts_with(pre))
+}
+
+fn is_user(subject: &str) -> bool {
+    let s = subject.trim().to_lowercase();
+    USER_ALIASES.contains(&s.as_str())
+}
+
+/// Slug estable para una clave: minúsculas, sin acentos y con separadores normalizados.
+fn slug(s: &str) -> String {
+    s.trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' | 'ü' => 'u',
+            'ñ' => 'n',
+            c if c.is_alphanumeric() => c,
+            _ => '_',
+        })
+        .collect::<String>()
+        .split('_')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+/// Cuántos hechos distintos tiene que mencionar algo para considerarlo una entidad
+/// recurrente. Con menos, cualquier nombre citado de pasada se convertiría en «uno de sus
+/// proyectos».
+pub const ENTITY_MIN_MENTIONS: usize = 3;
+
+/// Lo que produjo una pasada de extracción. Se devuelve entero para que sea auditable:
+/// quién aprendió qué y por qué, sin tener que leer la base después.
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct ExtractionReport {
+    pub facts_scanned: usize,
+    pub preferences: usize,
+    pub entities: usize,
+    /// Hechos mirados y descartados por no ser observables sobre el usuario. Se cuenta
+    /// para poder decir «de 400 hechos, 396 no dicen nada sobre ti» en vez de dar la
+    /// impresión de que el sistema no miró.
+    pub skipped: usize,
+    pub learning_disabled: bool,
+}
+
+impl UserModelStore {
+    /// Deriva rasgos de los hechos Warm ya destilados.
+    ///
+    /// Se aprende **de hechos, no de episodios en crudo**, y eso es deliberado: un hecho
+    /// ya pasó por el consolidador, ya tiene sus episodios citados y ya tiene confianza.
+    /// Extraer de la conversación en bruto significaría reimplementar la destilación aquí
+    /// y, peor, hacerlo sin las citas que exige la regla 1.
+    ///
+    /// Qué se aprende:
+    /// - **Preferencias**: hechos *sobre el usuario* con un predicado de preferencia.
+    /// - **Entidades recurrentes**: sujetos que aparecen en al menos
+    ///   [`ENTITY_MIN_MENTIONS`] hechos distintos y no son el usuario.
+    ///
+    /// Qué **no** se aprende, a propósito: patrones de trabajo. Deducir «cómo trabaja»
+    /// de los hechos que hay hoy sería suponer, no observar, y la regla es que un rasgo
+    /// se pueda sostener señalando lo que lo produjo.
+    ///
+    /// Es idempotente: volver a pasarla sobre los mismos hechos no infla nada, porque la
+    /// evidencia ya estaba y `observe` no cuenta una observación sin evidencia nueva.
+    pub async fn extract_from_facts(&self, facts: &[crate::Fact]) -> Result<ExtractionReport> {
+        let mut report = ExtractionReport {
+            facts_scanned: facts.len(),
+            ..Default::default()
+        };
+        if !self.learning_enabled().await? {
+            report.learning_disabled = true;
+            return Ok(report);
+        }
+
+        // clave → (forma canónica, ids de hechos distintos, evidencia completa)
+        let mut mentions: std::collections::HashMap<String, (String, Vec<String>, Vec<String>)> =
+            std::collections::HashMap::new();
+
+        for f in facts {
+            // Un hecho marcado para revisión ya no se sostiene solo; no puede sostener
+            // además un rasgo.
+            if f.needs_review {
+                report.skipped += 1;
+                continue;
+            }
+            // La evidencia de un rasgo son el hecho y los episodios que lo produjeron.
+            let mut evidence = vec![f.id.clone()];
+            evidence.extend(f.source_episodes.iter().cloned());
+
+            if is_user(&f.subject) && preference_predicate(&f.predicate) {
+                let p = f.predicate.to_lowercase();
+                let key = if GENERIC_PREDICATES.contains(&p.as_str()) {
+                    format!("{}:{}", slug(&p), slug(&f.object))
+                } else {
+                    slug(&p)
+                };
+                if self
+                    .observe(
+                        TraitKind::Preference,
+                        &key,
+                        f.object.trim(),
+                        &evidence,
+                        "extractor",
+                        f.trust_level,
+                    )
+                    .await?
+                    .is_some()
+                {
+                    report.preferences += 1;
+                }
+                continue;
+            }
+
+            if !is_user(&f.subject) && !f.subject.trim().is_empty() {
+                let key = slug(&f.subject);
+                if !key.is_empty() {
+                    let entry = mentions
+                        .entry(key)
+                        .or_insert_with(|| (f.subject.trim().to_string(), Vec::new(), Vec::new()));
+                    if !entry.1.contains(&f.id) {
+                        entry.1.push(f.id.clone());
+                    }
+                    entry.2.extend(evidence);
+                    continue;
+                }
+            }
+            report.skipped += 1;
+        }
+
+        for (key, (canonical, fact_ids, evidence)) in mentions {
+            // El umbral cuenta **hechos distintos**, no evidencias. Contar evidencias
+            // dejaría que un solo hecho con tres episodios citados se disfrazara de
+            // entidad recurrente: tres pruebas de lo mismo no son tres menciones.
+            if fact_ids.len() < ENTITY_MIN_MENTIONS {
+                report.skipped += 1;
+                continue;
+            }
+            if self
+                .observe(
+                    TraitKind::Entity,
+                    &key,
+                    &canonical,
+                    &evidence,
+                    "extractor",
+                    0.6,
+                )
+                .await?
+                .is_some()
+            {
+                report.entities += 1;
+            }
+        }
+        Ok(report)
     }
 }

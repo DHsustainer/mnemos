@@ -190,7 +190,10 @@ async fn la_evidencia_se_acumula_y_se_puede_explicar() {
     let s = learning(&dir).await;
     observe(&s, "lenguaje", "Rust", &["ep1"]).await;
     observe(&s, "lenguaje", "Rust", &["ep2", "ep3"]).await;
-    observe(&s, "lenguaje", "Rust", &["ep2"]).await; // repetida: no debe duplicarse
+    // Evidencia ya conocida: ni se duplica en la lista ni cuenta como observación nueva.
+    // Volver a ver la misma prueba no es volver a observar el rasgo — es lo que hace que
+    // el consolidador pueda repasar los mismos hechos cada hora sin inflar el modelo.
+    observe(&s, "lenguaje", "Rust", &["ep2"]).await;
 
     let t = s
         .user_model()
@@ -199,7 +202,10 @@ async fn la_evidencia_se_acumula_y_se_puede_explicar() {
         .unwrap()
         .unwrap();
     assert_eq!(t.evidence, vec!["ep1", "ep2", "ep3"]);
-    assert_eq!(t.observations, 3);
+    assert_eq!(
+        t.observations, 2,
+        "dos observaciones con pruebas nuevas, no tres llamadas"
+    );
 
     let explicacion = t.explain();
     assert!(explicacion.contains("lenguaje"), "{explicacion}");
@@ -517,4 +523,374 @@ async fn el_valor_del_rasgo_se_cifra_como_todo_lo_demas() {
         .await
         .unwrap();
     assert_ne!(raw, "VALOR_EN_CLARO", "el valor quedó en claro en la base");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Extracción: de hechos a rasgos, sin inventar
+// ─────────────────────────────────────────────────────────────────────────────
+
+use mnemos::user_model::ENTITY_MIN_MENTIONS;
+
+/// Siembra hechos y devuelve los que quedaron guardados (con sus ids reales).
+async fn seed(s: &Mnemos, facts: Vec<Fact>) -> Vec<Fact> {
+    let mut out = Vec::new();
+    for f in facts {
+        out.push(s.upsert_fact(f).await.unwrap());
+    }
+    out
+}
+
+fn fact_ep(subject: &str, predicate: &str, object: &str, ep: &str) -> Fact {
+    let mut f = Fact::new(subject, predicate, object);
+    f.source_episodes.push(ep.to_string());
+    f
+}
+
+/// Lo básico: un hecho sobre el usuario con predicado de preferencia se convierte en
+/// rasgo, citando el hecho **y** los episodios que lo produjeron.
+#[tokio::test]
+async fn extrae_preferencias_del_usuario_citando_su_origen() {
+    let dir = TempDir::new().unwrap();
+    let s = learning(&dir).await;
+    let facts = seed(
+        &s,
+        vec![fact_ep("user", "prefiere_lenguaje", "Rust", "ep-42")],
+    )
+    .await;
+
+    let r = s.user_model().extract_from_facts(&facts).await.unwrap();
+    assert_eq!(r.preferences, 1);
+
+    let t = s
+        .user_model()
+        .get(TraitKind::Preference, "prefiere_lenguaje")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(t.value, "Rust");
+    assert!(
+        t.evidence.contains(&facts[0].id),
+        "tiene que citar el hecho"
+    );
+    assert!(
+        t.evidence.contains(&"ep-42".to_string()),
+        "y el episodio que lo produjo: {:?}",
+        t.evidence
+    );
+}
+
+/// Solo se aprende **sobre el usuario**. Un hecho sobre un tercero es información, no un
+/// rasgo suyo, y confundirlos sería empezar a modelar a gente que no ha pedido nada.
+#[tokio::test]
+async fn no_aprende_preferencias_de_terceros() {
+    let dir = TempDir::new().unwrap();
+    let s = learning(&dir).await;
+    let facts = seed(
+        &s,
+        vec![
+            fact_ep("colega", "prefiere_lenguaje", "Go", "ep1"),
+            fact_ep("user", "prefiere_lenguaje", "Rust", "ep2"),
+        ],
+    )
+    .await;
+    s.user_model().extract_from_facts(&facts).await.unwrap();
+
+    let t = s
+        .user_model()
+        .get(TraitKind::Preference, "prefiere_lenguaje")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        t.value, "Rust",
+        "la preferencia del colega no puede ser la del usuario"
+    );
+    assert_eq!(t.observations, 1);
+}
+
+/// El error que el diseño evita: con un predicado genérico, dos preferencias distintas no
+/// pueden contradecirse entre sí. «Prefiere café» y «prefiere Rust» no se pelean.
+#[tokio::test]
+async fn dos_preferencias_genericas_distintas_no_se_contradicen() {
+    let dir = TempDir::new().unwrap();
+    let s = learning(&dir).await;
+    let facts = seed(
+        &s,
+        vec![
+            fact_ep("user", "prefers", "café por la mañana", "ep1"),
+            fact_ep("user", "prefers", "Rust sobre Python", "ep2"),
+        ],
+    )
+    .await;
+    s.user_model().extract_from_facts(&facts).await.unwrap();
+
+    let prefs = s
+        .user_model()
+        .list(Some(TraitKind::Preference))
+        .await
+        .unwrap();
+    assert_eq!(
+        prefs.len(),
+        2,
+        "cada preferencia genérica es su propio rasgo: {prefs:?}"
+    );
+    assert!(prefs.iter().all(|t| t.contradictions == 0), "{prefs:?}");
+}
+
+/// Pero un predicado **con tema** sí puede contradecirse: es el mismo hueco con dos
+/// respuestas, y ahí la contradicción es real.
+#[tokio::test]
+async fn un_predicado_con_tema_si_admite_contradiccion() {
+    let dir = TempDir::new().unwrap();
+    let s = learning(&dir).await;
+    let facts = seed(
+        &s,
+        vec![
+            fact_ep("user", "prefiere_editor", "Neovim", "ep1"),
+            fact_ep("user", "prefiere_editor", "VS Code", "ep2"),
+        ],
+    )
+    .await;
+    // El upsert de Warm deduplica por (subject, predicate), así que el segundo hecho
+    // sustituye al primero: se extrae de los dos por separado para ver el conflicto.
+    s.user_model()
+        .extract_from_facts(&facts[..1])
+        .await
+        .unwrap();
+    s.user_model()
+        .extract_from_facts(&facts[1..])
+        .await
+        .unwrap();
+
+    let t = s
+        .user_model()
+        .get(TraitKind::Preference, "prefiere_editor")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        t.contradictions, 1,
+        "mismo tema, respuesta distinta: eso sí es un conflicto"
+    );
+}
+
+/// Lo que no está en el vocabulario se ignora. Un falso positivo aquí no es un resultado
+/// peor: es el sistema atribuyéndole a alguien algo que no ha dicho.
+#[tokio::test]
+async fn los_predicados_fuera_del_vocabulario_se_ignoran() {
+    let dir = TempDir::new().unwrap();
+    let s = learning(&dir).await;
+    let facts = seed(
+        &s,
+        vec![
+            fact_ep("user", "estuvo_en", "una reunión larga", "ep1"),
+            fact_ep("user", "parece", "cansado", "ep2"),
+            fact_ep("user", "es", "impaciente", "ep3"),
+        ],
+    )
+    .await;
+    let r = s.user_model().extract_from_facts(&facts).await.unwrap();
+    assert_eq!(
+        r.preferences, 0,
+        "«parece cansado» no es una preferencia observable"
+    );
+    assert_eq!(s.user_model().count().await.unwrap(), 0);
+    assert_eq!(r.skipped, 3);
+}
+
+/// Una entidad recurrente necesita aparecer en varios hechos distintos. Con menos,
+/// cualquier nombre citado de pasada se convertiría en «uno de sus proyectos».
+#[tokio::test]
+async fn una_entidad_necesita_varias_menciones() {
+    let dir = TempDir::new().unwrap();
+    let s = learning(&dir).await;
+    let mut facts = Vec::new();
+    for i in 0..ENTITY_MIN_MENTIONS {
+        facts.push(fact_ep(
+            "mnemos",
+            &format!("tiene_{i}"),
+            "algo",
+            &format!("ep{i}"),
+        ));
+    }
+    facts.push(fact_ep("proyecto_fugaz", "se_menciono", "una vez", "epx"));
+    let facts = seed(&s, facts).await;
+
+    let r = s.user_model().extract_from_facts(&facts).await.unwrap();
+    assert_eq!(r.entities, 1, "solo la que se repite");
+
+    let ents = s.user_model().list(Some(TraitKind::Entity)).await.unwrap();
+    assert_eq!(ents.len(), 1);
+    assert_eq!(ents[0].value, "mnemos");
+    assert!(
+        s.user_model()
+            .get(TraitKind::Entity, "proyecto_fugaz")
+            .await
+            .unwrap()
+            .is_none(),
+        "una sola mención no hace una entidad recurrente"
+    );
+}
+
+/// Un hecho con muchos episodios citados no es lo mismo que muchas menciones. Tres
+/// pruebas de lo mismo son una mención con tres pruebas.
+#[tokio::test]
+async fn un_hecho_muy_citado_no_se_disfraza_de_entidad_recurrente() {
+    let dir = TempDir::new().unwrap();
+    let s = learning(&dir).await;
+    let mut f = Fact::new("hermes", "es", "un proyecto anterior");
+    for i in 0..6 {
+        f.source_episodes.push(format!("ep{i}"));
+    }
+    let facts = seed(&s, vec![f]).await;
+
+    let r = s.user_model().extract_from_facts(&facts).await.unwrap();
+    assert_eq!(
+        r.entities, 0,
+        "un solo hecho no es una entidad recurrente por muy citado que esté"
+    );
+}
+
+/// **Idempotencia**, que aquí no es elegancia sino corrección: el consolidador corre cada
+/// hora sobre los mismos hechos. Sin esto, un rasgo llegaría a confianza máxima por el
+/// paso del tiempo en vez de por haberse observado más veces.
+#[tokio::test]
+async fn repasar_los_mismos_hechos_no_infla_el_modelo() {
+    let dir = TempDir::new().unwrap();
+    let s = learning(&dir).await;
+    let facts = seed(&s, vec![fact_ep("user", "prefiere_so", "Linux", "ep1")]).await;
+
+    s.user_model().extract_from_facts(&facts).await.unwrap();
+    let primera = s
+        .user_model()
+        .get(TraitKind::Preference, "prefiere_so")
+        .await
+        .unwrap()
+        .unwrap();
+
+    for _ in 0..10 {
+        s.user_model().extract_from_facts(&facts).await.unwrap();
+    }
+    let despues = s
+        .user_model()
+        .get(TraitKind::Preference, "prefiere_so")
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        despues.observations, primera.observations,
+        "diez pasadas, una observación"
+    );
+    assert_eq!(despues.confidence, primera.confidence);
+    assert_eq!(despues.evidence.len(), primera.evidence.len());
+}
+
+/// Un hecho marcado para revisión ya no se sostiene solo; no puede sostener además un
+/// rasgo.
+#[tokio::test]
+async fn un_hecho_dudoso_no_sostiene_un_rasgo() {
+    let dir = TempDir::new().unwrap();
+    let s = learning(&dir).await;
+    let mut f = fact_ep("user", "prefiere_lenguaje", "Rust", "ep1");
+    f.needs_review = true;
+    let facts = vec![f];
+
+    let r = s.user_model().extract_from_facts(&facts).await.unwrap();
+    assert_eq!(r.preferences, 0);
+    assert_eq!(s.user_model().count().await.unwrap(), 0);
+}
+
+/// Y la regla 2 manda también aquí: con el aprendizaje apagado, la extracción mira y no
+/// escribe nada. Lo dice en el informe en vez de fingir que trabajó.
+#[tokio::test]
+async fn con_el_aprendizaje_apagado_la_extraccion_no_escribe() {
+    let dir = TempDir::new().unwrap();
+    let s = store(&dir).await; // sin encender
+    let facts = seed(
+        &s,
+        vec![fact_ep("user", "prefiere_lenguaje", "Rust", "ep1")],
+    )
+    .await;
+
+    let r = s.user_model().extract_from_facts(&facts).await.unwrap();
+    assert!(r.learning_disabled);
+    assert_eq!(r.preferences, 0);
+    assert_eq!(s.user_model().count().await.unwrap(), 0);
+}
+
+// Los dos fallos que solo aparecieron al usar el extractor de verdad desde el CLI, y que
+// ningún test cubría. El primero se comía la corrección del usuario; el segundo, la
+// idempotencia en cuanto la observación contradecía en vez de confirmar.
+
+/// **La corrección del usuario no la pisa un observador automático.** Corregir a mano y
+/// que el sistema te lo deshaga en la siguiente pasada convertiría «el modelo es tuyo» en
+/// una frase de folleto.
+#[tokio::test]
+async fn el_extractor_no_deshace_una_correccion_del_usuario() {
+    let dir = TempDir::new().unwrap();
+    let s = learning(&dir).await;
+    let facts = seed(
+        &s,
+        vec![fact_ep("user", "prefiere_editor", "Neovim", "ep1")],
+    )
+    .await;
+    s.user_model().extract_from_facts(&facts).await.unwrap();
+
+    s.user_model()
+        .set_value(TraitKind::Preference, "prefiere_editor", "Helix")
+        .await
+        .unwrap();
+
+    // Veinte pasadas del extractor sobre el hecho que dice lo contrario.
+    for _ in 0..20 {
+        s.user_model().extract_from_facts(&facts).await.unwrap();
+    }
+
+    let t = s
+        .user_model()
+        .get(TraitKind::Preference, "prefiere_editor")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        t.value, "Helix",
+        "el extractor deshizo la corrección del usuario"
+    );
+    assert_eq!(t.source_agent, "user", "y encima se apropió del rasgo");
+}
+
+/// **La idempotencia vale también cuando la observación contradice.** Sin esto, repasar
+/// el mismo hecho cada hora resta confianza hasta voltear el rasgo: el sistema cambiaría
+/// de opinión por el paso del tiempo, no por evidencia nueva.
+#[tokio::test]
+async fn repasar_una_contradiccion_conocida_no_la_cuenta_dos_veces() {
+    let dir = TempDir::new().unwrap();
+    let s = learning(&dir).await;
+    // Ocho observaciones: el rasgo llega arriba del todo. Con tres (confianza 0,7) una
+    // sola contradicción ya lo voltea legítimamente, y entonces el test no mediría el
+    // repaso sino el volteo — que es correcto y ya lo cubre otro test.
+    for i in 0..8 {
+        observe(&s, "so", "Linux", &[&format!("e{i}")]).await;
+    }
+    let t = observe(&s, "so", "Windows", &["contra-1"]).await.unwrap();
+    assert_eq!(t.contradictions, 1);
+    let conf = t.confidence;
+
+    // La misma contradicción, con la misma prueba, veinte veces.
+    for _ in 0..20 {
+        observe(&s, "so", "Windows", &["contra-1"]).await;
+    }
+    let t = s
+        .user_model()
+        .get(TraitKind::Preference, "so")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(t.contradictions, 1, "una prueba, una contradicción");
+    assert_eq!(
+        t.confidence, conf,
+        "y la confianza no se erosiona por repasar"
+    );
+    assert_eq!(t.value, "Linux");
 }
