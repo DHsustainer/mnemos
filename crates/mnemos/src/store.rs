@@ -247,9 +247,20 @@ impl Mnemos {
         sqlx::raw_sql(MIGRATION_SQL_7).execute(&pool).await?;
 
         // Build cipher: MNEMOS_KEY env var takes precedence over config field.
-        let cipher_key = std::env::var("MNEMOS_KEY")
+        //
+        // Una cadena vacía no es una clave: es la ausencia de una. `MNEMOS_KEY=` en un
+        // perfil de shell o en una unit de systemd —o un `encryption_key: ""` que quedó
+        // en el config— hacía que Mnemos ni siquiera arrancara, con un
+        // "encryption key must be 64 hex chars, got 0" que no dice de dónde sale el 0.
+        // Vacío se trata como no puesto, y si el env está vacío manda el config.
+        let from_env = std::env::var("MNEMOS_KEY")
             .ok()
-            .or_else(|| config.encryption_key.clone());
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
+        let cipher_key = from_env
+            .or_else(|| config.encryption_key.clone())
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
         let cipher = cipher_key.map(|k| Cipher::from_hex(&k)).transpose()?;
 
         // La clave se verifica aquí: después de migrar (el centinela necesita su tabla) y
