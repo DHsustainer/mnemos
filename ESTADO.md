@@ -19,30 +19,42 @@
 
 ## Veredicto en una línea
 
-El motor está hecho y probado (204 tests Rust + 26 de UI en verde) y CI por fin
-mira todo lo que hay que mirar. Lo que se creía hecho y no lo estaba es **el camino
-del usuario nuevo**: `curl | bash` no podía funcionar —las preguntas del asistente se
-comían el propio script, y `mnemos init` borraba la configuración recién escrita, clave
-de cifrado incluida—. Eso ya está arreglado y con tests que lo vigilan; falta que exista
-una release de verdad para probarlo contra ella. Después, **el pilar del modelo de
-usuario** de la capa Cold, que sigue sin tocar.
+El motor está hecho y probado (206 tests Rust + 26 de UI en verde), CI está verde en las
+tres plataformas por primera vez, y **`v0.2.0` existe de verdad**: 5 binarios de CLI con
+sus checksums, verificados descargándolos y usándolos, no solo compilándolos.
+
+Lo que se creía hecho y no lo estaba era **el camino del usuario nuevo**, roto en seis
+sitios (B7–B12) y ninguno visible desde los tests que había. Ya está arreglado y vigilado
+por tests. Queda **un solo paso**, y no es código: con el repo privado nadie puede
+descargar lo que se publica (§1). Después, **el pilar del modelo de usuario** de la capa
+Cold, que sigue sin tocar.
 
 ---
 
 ## 1. Lo que está roto ahora mismo
 
-**Una cosa: no existe ninguna release.** El tag `v0.2.0` está empujado pero el workflow
-falló y no publicó nada, así que `install.sh` no tiene qué descargar. Es B2, que sigue
-abierto (ver su fila). Todo lo demás de esta sección está cerrado y verificado.
+**Una cosa, y no se arregla con código: el repositorio es privado.**
 
-Los seis bloqueantes del 2026-09-07 quedan aquí con su cierre para que no se repitan.
-B7–B10 son de la sesión de la noche: los cuatro salieron de recorrer el camino del
-usuario nuevo a mano, y ninguno se veía desde los tests que había.
+`https://api.github.com/repos/DHsustainer/mnemos/releases/latest` devuelve **404** sin
+autenticar, así que `curl | bash` no puede funcionar para nadie — ni para el dueño en una
+máquina limpia, porque el instalador no manda token. El README, el worker de
+`mnemos.danielherrera.pro/install` y la licencia Apache-2.0 dan por hecho un repo
+público. Todo lo demás del camino de instalación está verificado contra los binarios
+publicados (ver H1); lo único que falta es que se puedan descargar.
+
+**Es una decisión del dueño, no una tarea:** o el repo se hace público, o los binarios se
+sirven desde otro sitio (R2 / el propio worker) y `install.sh` deja de depender de la API
+de GitHub. Hacer público un repo es irreversible en la práctica —queda en forks, cachés e
+índices—, así que no se toca sin decirlo.
+
+Los bloqueantes cerrados quedan aquí con su cierre para que no se repitan. B1–B6 son del
+día; B7–B12, de la sesión de la noche: salieron de recorrer el camino del usuario nuevo a
+mano y de escribir los tests que faltaban, y ninguno se veía desde los tests que había.
 
 | # | Qué era | Cómo se cerró |
 |---|---|---|
 | B1 | `cargo fmt --check` fallaba en `cli/src/main.rs:687` y **CI estaba en rojo**: un `println!` demasiado largo hacía que rustfmt abandonara el brazo `Cmd::Mcp` entero. | Línea partida a mano; `cargo fmt --all` reformateó de paso `http_server.rs`, `mcp_clients.rs` y `http_api.rs`, que arrastraban el mismo problema. `--check` verde. |
-| B2 | Cero tags y cero releases: `scripts/install.sh` abortaba en "Could not fetch latest release tag" y los 5 binarios del README no existían. | Versiones a **0.2.0** (workspace, `app-tauri`, `tauri.conf.json`, `package.json`), CHANGELOG cortado y tag `v0.2.0` publicado. ⚠️ **Pendiente de verificar:** que el workflow de release termine verde y que el `curl \| bash` funcione en una máquina limpia (ver H1). |
+| B2 | Cero tags y cero releases: `scripts/install.sh` abortaba en "Could not fetch latest release tag" y los 5 binarios del README no existían. | **Cerrado.** El tag se movió al commit verde y la release `v0.2.0` **existe**, con los 5 binarios de CLI, sus 5 `.sha256` y los 5 instaladores de escritorio (.deb, .rpm, .AppImage, .msi, -setup.exe). Verificado descargando el de Linux: checksum OK, `init`+`doctor` OK, embeddings ONNX **384d en 8 ms**, recuerdo y búsqueda cruzando idioma OK, `mcp install` y MCP por stdio (22 herramientas) OK. |
 | B3 | Faltaba `LICENSE` pese a declarar Apache-2.0 en `Cargo.toml` y enlazarlo desde el README. | `LICENSE` Apache-2.0 canónico (md5 `3b83ef96…`) con el copyright relleno. |
 | B4 | CI nunca corría `npm test`: los 26 tests de vitest existían y nadie los miraba. | Paso `Test` añadido al job `ui`, ahora `tauri UI test + build`. |
 | B5 | CI nunca corría los tests de `app-tauri` (crate excluido del workspace; bundle solo en `workflow_dispatch`). | Paso `Test (app-tauri)` en el job `workspace`, en Linux, que es donde ya están las deps de GTK/WebKit. |
@@ -51,6 +63,8 @@ usuario nuevo a mano, y ninguno se veía desde los tests que había.
 | B8 | El instalador **moría en silencio absoluto** (exit 1, ni una línea) sin release publicada: `grep '"tag_name"'` devolvía 1 y `set -euo pipefail` mataba el script justo antes del `fatal` escrito para ese caso. | `\|\| true` en la sustitución. Cubierto por el mismo test. |
 | B9 | **`mnemos init` borraba la configuración** que el instalador acababa de escribir: partía de `AppConfig::default()` y sobrescribía el fichero. Se perdían la clave de cifrado (que el usuario ya había guardado), el embedder y el LLM; y como también se descartaba `data_dir`, la base se creaba en `~/.mnemos/mnemos` dijera lo que dijera el config. | `init` parte de la config cargada y no toca un fichero existente; `--force` para regenerarla a sabiendas. 4 tests sobre el binario real. |
 | B10 | `MNEMOS_KEY=` **vacía impedía arrancar** ("must be 64 hex chars, got 0") en vez de significar "sin clave". Un perfil de shell o una unit de systemd bastaban. | Vacío = no puesto, y los espacios alrededor de una clave válida se recortan. 5 tests. |
+| B11 | **El config que `mnemos init` generaba en Windows no lo podía releer ni el propio binario.** El `data_dir` iba entre comillas dobles de YAML y `C:\Users\…` lleva un `\U` (escape unicode de 8 dígitos) y un `\.` inexistente: el comando siguiente moría en "load config". El test que existía usaba una ruta POSIX. | Comillas simples, donde YAML no interpreta escapes. 2 tests con la ruta escrita a mano, así que corren en las tres plataformas. |
+| B12 | La release publicó **228 assets**: `bundle/**/*` subía el AppDir entero del AppImage (`libwebkit2gtk-4.1.so.0` de 95 MB, `im-cedilla.so`, `debian-binary`…). Además de dejar la página inservible, la avalancha de subidas tumbó el job de Linux **después** de construir bien el bundle. | Se nombra lo que se publica. Los 213 assets basura, borrados de `v0.2.0`. |
 
 ## 2. Lo que hay (verificado)
 
@@ -65,11 +79,11 @@ usuario nuevo a mano, y ninguno se veía desde los tests que había.
 | `crates/mcp-client` — cliente MCP saliente | 1 018 | 1 | ⚠️ apenas probado |
 | `crates/skills` — loader + registry (formato Agent Skills) | 508 | 6 | ✅ |
 | `crates/second-brain` — indexer + watcher | 244 | 7 | ✅ |
-| `cli` — binario `mnemos` + dashboard TUI | 1 861 | 6 | ⚠️ el TUI y `serve` siguen sin probar |
+| `cli` — binario `mnemos` + dashboard TUI | 1 861 | 8 | ⚠️ el TUI y `serve` siguen sin probar |
 | `app-tauri` (Rust) | 1 350 | 9 | ✅ (fuera de CI, ver B5) |
 | `app-tauri/ui` (React 19 + TS) | 7 525 | 26 | ✅ (fuera de CI, ver B4) |
 
-**Totales verificados hoy:** 204 tests Rust del workspace (211 con `fastembed`,
+**Totales verificados hoy:** 206 tests Rust del workspace (213 con `fastembed`,
 que activa 7 evals del embedder real) + 9 de `app-tauri` + 26 de vitest + 3 del
 instalador, **todos en verde**. `cargo fmt --check` y
 `cargo clippy --workspace --all-targets -D warnings`, limpios.
@@ -126,14 +140,16 @@ H5 el cierre.
       `mnemos init` deshacía lo que el instalador configuraba (B9, B10).
 - [x] Probar el instalador como se usa —por un pipe, sin terminal— con `curl` y
       `mnemos` de mentira: `scripts/install-test.sh`, en CI (job `installer`).
-- [ ] **Verificar que el workflow de release termina verde** y publica los 5 binarios.
-      El tag está empujado; hasta que la release exista de verdad, B2 no está cerrado.
-      El fallo conocido (clave de updater malformada tumbando el job entero) ya no
-      bloquea: sin clave utilizable el bundle sale sin artefactos de updater.
-- [ ] Verificar el camino completo de un usuario nuevo **contra una release real**:
-      `curl | bash` en una máquina limpia → `mnemos doctor` verde →
-      `mnemos mcp install claude-code` → el agente recuerda. Lo que hoy está probado
-      es todo el camino menos la descarga. **Sin esto, H1 no está hecho.**
+- [x] **La release existe y publica los 5 binarios** (+ 5 `.sha256` + 5 instaladores de
+      escritorio). Los bundles de macOS siguen fallando por el certificado de Apple (H5);
+      no afectan al CLI, que es lo único que descarga `install.sh`.
+- [x] Verificar el camino del usuario nuevo **contra el binario publicado**, no contra un
+      build local: checksum, `init` → `doctor`, embeddings ONNX reales (384d/8 ms),
+      `memory remember` + búsqueda cruzando idioma, `mnemos mcp install claude-code`, y
+      MCP por stdio con sus 22 herramientas. Todo verde.
+- [ ] **Que la descarga sea posible.** Es el único paso del camino que falta y no depende
+      del código: con el repo privado, la API de releases devuelve 404 sin token (§1).
+      **Sin esto, H1 no está hecho.**
 - [x] Decidir qué pasa con `scripts/ingest/`: fuera del repo (§3).
 
 ### H2 — Que el sistema sea honesto sobre sí mismo
@@ -229,11 +245,11 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cargo fmt --all -- --check                              # ✅
 cargo clippy --workspace --all-targets -- -D warnings   # ✅ limpio
 cargo check --workspace --all-targets                   # ✅
-cargo test --workspace                                  # ✅ 204 passed, 0 failed
+cargo test --workspace                                  # ✅ 206 passed, 0 failed
 bash scripts/install-test.sh                            # ✅ 3/3 (instalador por pipe)
 MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed   # ✅ 125 passed (7 solo aquí)
 (cd app-tauri && cargo test)                            # ✅ 9 passed
 (cd app-tauri/ui && npm test)                           # ✅ 26 passed
-git tag                                                 # ✅ v0.2.0 (sin release publicada aún)
+gh release view v0.2.0 --json assets                     # ✅ 15 assets (5 CLI + 5 sha256 + 5 instaladores)
 ls LICENSE                                              # ✅ Apache-2.0
 ```
