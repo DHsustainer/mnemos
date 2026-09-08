@@ -128,7 +128,7 @@ mano y de escribir los tests que faltaban, y ninguno se veía desde los tests qu
 | `app-tauri` (Rust) | 1 350 | 9 | ✅ (fuera de CI, ver B5) |
 | `app-tauri/ui` (React 19 + TS) | 7 525 | 26 | ✅ (fuera de CI, ver B4) |
 
-**Totales verificados hoy:** 214 tests Rust del workspace (222 con `fastembed`,
+**Totales verificados hoy:** 227 tests Rust del workspace (235 con `fastembed`,
 que activa 7 evals del embedder real) + 9 de `app-tauri` + 26 de vitest + 3 del
 instalador, **todos en verde**. `cargo fmt --check` y
 `cargo clippy --workspace --all-targets -D warnings`, limpios.
@@ -222,7 +222,12 @@ H5 el cierre.
       medido por primera vez, y en la capa que el roadmap marca como PILAR.
       Verificado: `MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed` → 132/132.
 - [x] Tests para `second-brain` (0 → 7) y para el `cli` (2 → 6).
-- [ ] Tests para el dashboard TUI y para `serve`, que siguen sin ninguno.
+- [x] Tests para el dashboard TUI (9) y para `serve` (4). El mapa de teclas sale de
+      `run_loop` a `App::on_key`, y la precedencia de puerto/clave/límite a
+      `ServeSettings::resolve`; las dos vivían dentro de bucles de E/S y por eso no las
+      probaba nadie. Destaparon dos fallos: en un panel vacío la flecha arriba
+      seleccionaba una fila inexistente, y una `MNEMOS_HTTP_KEY` vacía habría dado un
+      servidor **abierto** anunciándose como autenticado. CLI: 2 → 21 tests.
 - [ ] **Benchmark Raspberry Pi vs servidor**: latencia y memoria con números.
 - [x] **Presupuesto de latencia <100 ms**, medido y fijado como gate
       (`crates/mnemos/tests/latency.rs`). Con 500 facts y 35 core, en release:
@@ -309,7 +314,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cargo fmt --all -- --check                              # ✅
 cargo clippy --workspace --all-targets -- -D warnings   # ✅ limpio
 cargo check --workspace --all-targets                   # ✅
-cargo test --workspace --release                        # ✅ 214 passed, 0 failed
+cargo test --workspace --release                        # ✅ 227 passed, 0 failed
 bash scripts/install-test.sh                            # ✅ 3/3 (instalador por pipe)
 MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed   # ✅ 135 passed (10 solo aquí)
 (cd app-tauri && cargo test)                            # ✅ 9 passed
