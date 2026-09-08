@@ -16,6 +16,8 @@ use mnemos::{Fact, Mnemos, MnemosConfig};
 use std::sync::Arc;
 use tempfile::TempDir;
 
+mod common;
+
 fn should_run() -> bool {
     std::env::var("MNEMOS_EVAL_REAL").as_deref() == Ok("1")
 }
@@ -144,6 +146,111 @@ async fn build_real_store(facts: &[(&str, &str, &str)], with_embedder: bool) -> 
     }
     (dir, store)
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Suite 0: la capa Cold con el modelo real
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Recall sobre **Cold/core** con el embedder ONNX de verdad.
+///
+/// Cold es la capa que el roadmap marca como PILAR —lo que el agente carga para saber
+/// con quién habla— y no la evaluaba nadie: los evals medían Warm y punto. Una regresión
+/// en `hybrid_search_core` pasaba verde.
+///
+/// El corpus y los casos son **los mismos** que mide `recall_eval.rs` con `HashEmbedder`
+/// (viven en `tests/common`), así que las dos cifras son comparables y la diferencia
+/// entre ellas es exactamente lo que aportan los embeddings reales. Las consultas son
+/// paráfrasis y cruces de idioma —«what language should I answer in» contra «prefiere que
+/// le hablen en español»—, es decir, casos donde el keyword no puede ganar.
+#[cfg(feature = "fastembed")]
+#[tokio::test]
+async fn eval_core_recall_real_embedder() {
+    if !should_run() {
+        eprintln!("SKIP eval_core_recall_real_embedder — set MNEMOS_EVAL_REAL=1 to run");
+        return;
+    }
+    use mnemos::embeddings::fastembed_local::LocalEmbedder;
+
+    async fn core_store(with_embedder: bool) -> (TempDir, Mnemos) {
+        use mnemos::embeddings::fastembed_local::LocalEmbedder;
+        let embedder: Option<Arc<dyn Embedder>> = if with_embedder {
+            match tokio::task::spawn_blocking(LocalEmbedder::new_default).await {
+                Ok(Ok(e)) => Some(Arc::new(e)),
+                Ok(Err(e)) => panic!("LocalEmbedder init failed: {e}"),
+                Err(e) => panic!("spawn_blocking failed: {e}"),
+            }
+        } else {
+            None
+        };
+        let dir = TempDir::new().unwrap();
+        let cfg = MnemosConfig {
+            data_dir: dir.path().to_path_buf(),
+            embedding_dim: LocalEmbedder::DEFAULT_DIM,
+            ..Default::default()
+        };
+        let store = Mnemos::open_with_embedder(cfg, embedder).await.unwrap();
+        for (category, content) in common::core_corpus() {
+            store.put_core(category, content, 0.9).await.unwrap();
+        }
+        (dir, store)
+    }
+
+    let cases = common::core_cases();
+    let (_d1, kw) = core_store(false).await;
+    let (_d2, hy) = core_store(true).await;
+
+    let mut kw_total = 0.0f32;
+    let mut hy_total = 0.0f32;
+    for case in &cases {
+        let k_hits = kw.hybrid_search_core(case.query, 5).await.unwrap();
+        let h_hits = hy.hybrid_search_core(case.query, 5).await.unwrap();
+        let k_texts: Vec<String> = k_hits.iter().map(|h| h.text.clone()).collect();
+        let h_texts: Vec<String> = h_hits.iter().map(|h| h.text.clone()).collect();
+        let k = common::recall_at_k(&k_texts, case.expected, 5);
+        let h = common::recall_at_k(&h_texts, case.expected, 5);
+        println!(
+            "  «{}»  keyword {:.0}%  híbrido {:.0}%",
+            case.query,
+            k * 100.0,
+            h * 100.0
+        );
+        kw_total += k;
+        hy_total += h;
+    }
+    let kw5 = kw_total / cases.len() as f32;
+    let hy5 = hy_total / cases.len() as f32;
+    println!(
+        "\n  Cold/core con {} (pool 20, {} memorias):",
+        LocalEmbedder::DEFAULT_MODEL_ID,
+        common::core_corpus().len()
+    );
+    println!("    keyword@5 = {:.0}%", kw5 * 100.0);
+    println!("    híbrido@5 = {:.0}%", hy5 * 100.0);
+
+    assert!(
+        hy5 >= CORE_REAL_HYBRID_FLOOR,
+        "recall de Cold con el embedder real bajó a {:.0}%, el suelo es {:.0}%",
+        hy5 * 100.0,
+        CORE_REAL_HYBRID_FLOOR * 100.0
+    );
+    assert!(
+        hy5 > kw5,
+        "en un corpus de paráfrasis y cruce de idiomas, el híbrido ({:.0}%) tiene que \
+         superar al keyword ({:.0}%); si no, los embeddings no están aportando nada",
+        hy5 * 100.0,
+        kw5 * 100.0
+    );
+}
+
+/// Suelo de recall de Cold con el modelo real.
+///
+/// **Medido: 100%** (keyword 42%). El suelo se deja en 83% —cinco de seis casos— a
+/// propósito: con seis casos, que uno cambie tras una actualización del modelo es una
+/// señal para investigar, no necesariamente una regresión de Mnemos. Lo que no puede
+/// pasar desapercibido es que los embeddings dejen de aportar, y de eso se encarga la
+/// segunda aserción: el híbrido tiene que superar al keyword, pase lo que pase.
+#[cfg(feature = "fastembed")]
+const CORE_REAL_HYBRID_FLOOR: f32 = 0.83;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Suite 1: monolingual EN baseline — same language as corpus

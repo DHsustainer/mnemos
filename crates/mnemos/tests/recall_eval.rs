@@ -30,11 +30,8 @@ use mnemos::{Fact, HashEmbedder, Mnemos, MnemosConfig, RecallOptions};
 use std::sync::Arc;
 use tempfile::TempDir;
 
-/// Un caso: la consulta y los textos que *deben* aparecer en el top-k.
-struct Case {
-    query: &'static str,
-    expected: &'static [&'static str],
-}
+mod common;
+use common::{core_cases, core_corpus, norm, recall_at_k, Case};
 
 /// Corpus de recall: 20 facts ES/EN con `(subject, predicate)` **único**, de forma que
 /// cada fact sembrado sigue existiendo tras el upsert y puede ser recuperado.
@@ -122,26 +119,158 @@ fn eval_cases() -> Vec<Case> {
     ]
 }
 
-/// Normaliza para comparar: minúsculas y espacios colapsados.
-fn norm(s: &str) -> String {
-    s.to_lowercase()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+/// **Distractores**: 45 facts que no son la respuesta a ningún caso, pero hablan de lo
+/// mismo. Están para una sola cosa: que el corpus supere el **pool** de candidatos.
+///
+/// `hybrid_search_facts` pide `pool = (k*4).max(20)`, y el corpus de recall tiene
+/// exactamente 20 facts, así que la lista semántica lo cubre entero y RRF acaba puntuando
+/// **todo** — la ventaja del híbrido en ese tamaño es cobertura, no criterio (lo fija
+/// `semantic_pool_covers_whole_corpus`). Sumando estos, el corpus pasa a 65 > 20 y la
+/// etapa semántica tiene que elegir de verdad a quién deja fuera.
+///
+/// Son adyacentes a propósito —Rust, SQLite, capas, idiomas, vectores—, porque un
+/// distractor sobre jardinería no compite con nada y no probaría nada. Todas las claves
+/// `(subject, predicate)` son únicas y ninguna repite un texto del ground truth: el
+/// corpus grande contiene al pequeño sin suplantarle una sola fila.
+fn distractors() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        // Rust y su ecosistema — compiten con "Rust programming language preference".
+        ("rust", "tiene_gestor", "cargo como gestor de paquetes"),
+        (
+            "rust",
+            "garantiza",
+            "memory safety without a garbage collector",
+        ),
+        (
+            "rust",
+            "usa_modelo",
+            "ownership and borrowing for memory management",
+        ),
+        (
+            "serde",
+            "es_libreria",
+            "la librería de serialización de Rust",
+        ),
+        ("clap", "parsea", "argumentos de línea de comandos en Rust"),
+        (
+            "python",
+            "es_lenguaje",
+            "un lenguaje interpretado de tipado dinámico",
+        ),
+        ("go", "compila", "binarios estáticos sin runtime externo"),
+        ("cargo", "ejecuta", "cargo test para la suite de pruebas"),
+        ("rustfmt", "formatea", "el código Rust de forma canónica"),
+        ("clippy", "avisa", "de patrones sospechosos en Rust"),
+        // Bases de datos — compiten con el caso de SQLite.
+        (
+            "postgres",
+            "es_base_de_datos",
+            "un servidor relacional cliente-servidor",
+        ),
+        ("duckdb", "es_base_de_datos", "una base analítica embebida"),
+        ("redis", "guarda", "estructuras de datos en memoria"),
+        ("sqlite", "no_necesita", "ningún proceso servidor separado"),
+        (
+            "sqlite",
+            "soporta_extension",
+            "FTS5 para búsqueda de texto completo",
+        ),
+        (
+            "mnemos",
+            "usa_migraciones",
+            "SQL migrations aplicadas al abrir",
+        ),
+        ("wal", "permite", "un escritor y muchos lectores a la vez"),
+        // Memoria y capas — compiten con "layers of the memory engine".
+        ("mnemos", "consolida", "episodios Hot en hechos Warm"),
+        (
+            "mnemos",
+            "aplica_decay",
+            "confidence decay sobre los hechos en desuso",
+        ),
+        (
+            "mnemos",
+            "promueve",
+            "hechos muy usados a la capa de identidad",
+        ),
+        (
+            "mnemos",
+            "guarda_lapidas",
+            "tombstones para que un borrado no vuelva",
+        ),
+        ("consolidator", "usa", "un sintetizador heurístico sin LLM"),
+        ("session", "agrupa", "episodios de una misma conversación"),
+        ("episode", "expira", "según hot_ttl_days"),
+        ("core", "almacena", "identity memories that rarely change"),
+        // Vectores y búsqueda — compiten con el caso de similitud.
+        ("mnemos", "calcula", "dot product over normalized vectors"),
+        (
+            "embeddings",
+            "tienen_dimension",
+            "384 dimensiones en MiniLM-L12",
+        ),
+        ("knn", "recorre", "todos los vectores sin índice aproximado"),
+        ("rrf", "combina", "dos rankings sin normalizar sus scores"),
+        ("fts5", "no_hace", "stemming en español por defecto"),
+        (
+            "bm25",
+            "pondera",
+            "la frecuencia de término contra la del documento",
+        ),
+        (
+            "hnsw",
+            "es_indice",
+            "un índice aproximado que Mnemos no usa",
+        ),
+        // Idiomas y personas — compiten con el caso cross-lingüe.
+        ("user", "estudia_idioma", "portugués desde hace un año"),
+        ("user", "vivio_en", "Bogotá durante la universidad"),
+        ("colega", "habla", "French and German"),
+        (
+            "equipo",
+            "documenta_en",
+            "español para el estado del proyecto",
+        ),
+        (
+            "readme",
+            "esta_escrito_en",
+            "español con ejemplos en inglés",
+        ),
+        // Protocolos y herramientas — compiten con el caso de MCP.
+        (
+            "mcp",
+            "define",
+            "un protocolo JSON-RPC para herramientas de agentes",
+        ),
+        (
+            "mnemos",
+            "expone_stdio",
+            "un servidor MCP por entrada estándar",
+        ),
+        (
+            "http",
+            "transporta",
+            "Streamable HTTP para clientes remotos",
+        ),
+        (
+            "claude_code",
+            "es_cliente",
+            "un cliente MCP de línea de comandos",
+        ),
+        ("webhook", "notifica", "tras cada ciclo de consolidación"),
+        // Ruido cotidiano — plausible en una memoria real, lejos de todo caso.
+        ("user", "corre", "cinco kilómetros los martes"),
+        ("user", "cocina", "arepas los domingos"),
+        ("gato", "se_llama", "Tokio, como el runtime"),
+    ]
 }
 
-/// recall@k = fracción de los textos esperados presentes en el top-k.
-///
-/// La comparación es igualdad exacta sobre el texto normalizado. La versión anterior
-/// aceptaba contención en **ambos** sentidos (`hit.contains(exp) || exp.contains(hit)`),
-/// que cuenta como acierto un hit corto contenido en el esperado y regala recall.
-fn recall_at_k(results: &[String], expected: &[&str], k: usize) -> f32 {
-    if expected.is_empty() {
-        return 1.0;
-    }
-    let top: Vec<String> = results.iter().take(k).map(|s| norm(s)).collect();
-    let found = expected.iter().filter(|e| top.contains(&norm(e))).count();
-    found as f32 / expected.len() as f32
+/// El corpus de recall **por encima del pool**: los 20 originales más 45 distractores.
+/// El ground truth es exactamente el mismo; lo único que cambia es el tamaño del pajar.
+fn recall_corpus_large() -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut all = recall_corpus();
+    all.extend(distractors());
+    all
 }
 
 async fn build_store(
@@ -333,6 +462,206 @@ async fn semantic_pool_covers_whole_corpus() {
         "el pool semántico ({pool}) cubre el corpus entero, así que RRF puntúa todos \
          los facts: la ventaja del híbrido en este corpus no es semántica"
     );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Recall por encima del pool: el híbrido tiene que discriminar, no cubrir
+// ─────────────────────────────────────────────────────────────────────────────
+
+async fn build_recall_store_large(embedder: Option<Arc<dyn Embedder>>) -> (TempDir, Mnemos) {
+    build_store(&recall_corpus_large(), embedder).await
+}
+
+/// La condición que hace significativos los números de abajo. Si alguien recorta los
+/// distractores y el corpus vuelve a caber en el pool, esto falla antes de que nadie
+/// interprete mal un recall inflado.
+#[tokio::test]
+async fn the_corpus_now_exceeds_the_pool() {
+    let pool = 20; // `(k*4).max(20)` con el k=5 del harness
+    assert!(
+        recall_corpus_large().len() > pool,
+        "el corpus grande ({}) tiene que superar el pool ({pool}) para que la etapa \
+         semántica elija a quién deja fuera",
+        recall_corpus_large().len()
+    );
+    let embedder: Arc<dyn Embedder> = Arc::new(HashEmbedder::new(64));
+    let (_d, store) = build_recall_store_large(Some(embedder)).await;
+    let semantic = store
+        .semantic_search_facts("layers of the memory engine", pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        semantic.len(),
+        pool,
+        "el pool se llena y deja fuera al resto del corpus: eso es lo que se quería"
+    );
+}
+
+/// El ground truth sigue siendo alcanzable con el corpus grande: los distractores añaden
+/// pajar, no suplantan agujas. Sin esto, un `(subject, predicate)` repetido por descuido
+/// borraría una fila esperada y el recall bajaría por una razón que no es la búsqueda.
+#[tokio::test]
+async fn large_corpus_ground_truth_is_reachable() {
+    let (_dir, store) = build_recall_store_large(None).await;
+    let stored: Vec<String> = store
+        .warm()
+        .all()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|f| norm(&format!("{} {} {}", f.subject, f.predicate, f.object)))
+        .collect();
+    for case in eval_cases() {
+        for exp in case.expected {
+            assert!(
+                stored.contains(&norm(exp)),
+                "el ground truth «{exp}» no existe en el corpus grande"
+            );
+        }
+    }
+    assert_eq!(
+        stored.len(),
+        recall_corpus_large().len(),
+        "ningún distractor puede suplantar a otro fact: todas las claves son únicas"
+    );
+}
+
+/// Recall con el pajar de verdad.
+///
+/// Estos son los números que valen. Los del corpus pequeño miden la mecánica de RRF; los
+/// de aquí miden lo que pasa cuando el pool no da para todos y hay que elegir.
+///
+/// **Medido: keyword 47%, híbrido 39%.** Es decir, con `HashEmbedder` el híbrido es
+/// *peor* que el keyword solo — y así debe ser: un embedder que no entiende nada mete
+/// ruido en el ranking, y ese ruido desplaza aciertos del top-5. Comparado con el 75% /
+/// 89% del corpus pequeño, la lectura es incómoda y correcta: **aquella ventaja del
+/// híbrido era cobertura del pool, no criterio**.
+///
+/// La ganancia semántica de verdad se mide con el modelo ONNX en
+/// `eval_real_embedder.rs`, sobre este mismo tipo de casos: ahí Cold pasa de 42% a 100%.
+const LARGE_KEYWORD_FLOOR_AT_5: f32 = 0.45; // medido: 47%
+const LARGE_HYBRID_FLOOR_AT_5: f32 = 0.37; // medido: 39% — por DEBAJO del keyword
+
+#[tokio::test]
+async fn recall_above_the_pool() {
+    let cases = eval_cases();
+    let (_d1, kw_store) = build_recall_store_large(None).await;
+    let embedder: Arc<dyn Embedder> = Arc::new(HashEmbedder::new(64));
+    let (_d2, hy_store) = build_recall_store_large(Some(embedder)).await;
+
+    let kw5 = mean_recall(&kw_store, &cases, 5).await;
+    let hy5 = mean_recall(&hy_store, &cases, 5).await;
+    println!(
+        "  corpus grande ({} facts, pool 20):",
+        recall_corpus_large().len()
+    );
+    println!("    keyword@5 = {:.0}%", kw5 * 100.0);
+    println!(
+        "    híbrido@5 = {:.0}%  (HashEmbedder: sin semántica real)",
+        hy5 * 100.0
+    );
+    assert_floor("keyword@5 (grande)", kw5, LARGE_KEYWORD_FLOOR_AT_5);
+    assert_floor("híbrido@5 (grande)", hy5, LARGE_HYBRID_FLOOR_AT_5);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Recall sobre Cold / core: la capa que nadie estaba evaluando
+// ─────────────────────────────────────────────────────────────────────────────
+
+async fn build_core_store(embedder: Option<Arc<dyn Embedder>>) -> (TempDir, Mnemos) {
+    let dir = TempDir::new().unwrap();
+    let cfg = MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 64,
+        ..Default::default()
+    };
+    let store = Mnemos::open_with_embedder(cfg, embedder).await.unwrap();
+    for (category, content) in core_corpus() {
+        store.put_core(category, content, 0.9).await.unwrap();
+    }
+    (dir, store)
+}
+
+async fn mean_core_recall(store: &Mnemos, cases: &[Case], k: usize) -> f32 {
+    let mut total = 0.0f32;
+    for case in cases {
+        let hits = store.hybrid_search_core(case.query, k).await.unwrap();
+        let texts: Vec<String> = hits.iter().map(|h| h.text.clone()).collect();
+        total += recall_at_k(&texts, case.expected, k);
+    }
+    total / cases.len() as f32
+}
+
+/// La misma guardia que en Warm: si un caso espera un texto que no está sembrado, el
+/// número que salga no dice nada.
+#[tokio::test]
+async fn core_ground_truth_is_reachable() {
+    let (_d, store) = build_core_store(None).await;
+    let stored: Vec<String> = store
+        .cold()
+        .list_core(None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| norm(&format!("[{}] {}", c.category, c.content)))
+        .collect();
+    for case in core_cases() {
+        for exp in case.expected {
+            assert!(
+                stored.contains(&norm(exp)),
+                "el ground truth de core «{exp}» no existe en el store"
+            );
+        }
+    }
+    assert!(
+        stored.len() > 20,
+        "el corpus de core ({}) tiene que superar el pool (20)",
+        stored.len()
+    );
+}
+
+const CORE_KEYWORD_FLOOR_AT_5: f32 = 0.40; // medido: 42%
+const CORE_HYBRID_FLOOR_AT_5: f32 = 0.40; // medido: 42% — el hash no aporta nada aquí
+
+#[tokio::test]
+async fn core_recall_keyword_vs_hybrid() {
+    let cases = core_cases();
+    let (_d1, kw_store) = build_core_store(None).await;
+    let embedder: Arc<dyn Embedder> = Arc::new(HashEmbedder::new(64));
+    let (_d2, hy_store) = build_core_store(Some(embedder)).await;
+
+    let kw5 = mean_core_recall(&kw_store, &cases, 5).await;
+    let hy5 = mean_core_recall(&hy_store, &cases, 5).await;
+    println!("  core ({} memorias, pool 20):", core_corpus().len());
+    println!("    keyword@5 = {:.0}%", kw5 * 100.0);
+    println!(
+        "    híbrido@5 = {:.0}%  (HashEmbedder: sin semántica real)",
+        hy5 * 100.0
+    );
+    assert_floor("core keyword@5", kw5, CORE_KEYWORD_FLOOR_AT_5);
+    assert_floor("core híbrido@5", hy5, CORE_HYBRID_FLOOR_AT_5);
+}
+
+/// `recall_core` es lo que llama el MCP `memory_recall_core`, y pasa por `RecallOptions`
+/// en vez de por `hybrid_search_core` a pelo. Se mide aparte porque es la ruta real.
+#[tokio::test]
+async fn core_recall_through_the_public_api() {
+    let embedder: Arc<dyn Embedder> = Arc::new(HashEmbedder::new(64));
+    let (_d, store) = build_core_store(Some(embedder)).await;
+    let opts = RecallOptions {
+        k: 5,
+        touch: false,
+        ..Default::default()
+    };
+    let mut total = 0.0f32;
+    for case in core_cases() {
+        let hits = store.recall_core(case.query, &opts).await.unwrap().hits;
+        let texts: Vec<String> = hits.iter().map(|h| h.text.clone()).collect();
+        total += recall_at_k(&texts, case.expected, 5);
+    }
+    let recall = total / core_cases().len() as f32;
+    println!("    recall_core@5 = {:.0}%", recall * 100.0);
+    assert_floor("recall_core@5", recall, CORE_HYBRID_FLOOR_AT_5);
 }
 
 /// Sin embedder la búsqueda híbrida **es** la keyword: misma consulta, mismo resultado.
