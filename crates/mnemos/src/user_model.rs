@@ -678,3 +678,95 @@ impl UserModelStore {
         Ok(report)
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// El pago: el modelo ordena lo que se recupera (regla 4)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Cuánto puede mover un rasgo a una memoria, en proporción al mejor resultado de la
+/// consulta.
+///
+/// Relativo al top y no absoluto porque los scores de RRF dependen del tamaño del pool:
+/// un empujón fijo sería enorme en una consulta y despreciable en otra. Con 0,5 un rasgo
+/// plenamente confiable puede desempatar entre resultados parecidos, pero **no puede
+/// derribar a un ganador claro**: si el primero saca más del doble que el segundo, sigue
+/// primero. Es justo lo que se quiere — la preferencia inclina, no decide.
+const PERSONALIZE_WEIGHT: f32 = 0.5;
+
+/// Por debajo de esta confianza un rasgo no toca el ranking. Un indicio no debería estar
+/// cambiándole a nadie los resultados.
+const PERSONALIZE_MIN_CONFIDENCE: f32 = 0.5;
+
+/// Normaliza para comparar: minúsculas, sin acentos. Un rasgo que dice «café» tiene que
+/// casar con una memoria que diga «cafe».
+fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' | 'ü' => 'u',
+            'ñ' => 'n',
+            c => c,
+        })
+        .collect()
+}
+
+/// Reordena un ranking ya calculado según lo que se sabe del usuario.
+///
+/// **Solo reordena.** No añade, no quita y no inventa: el conjunto de ids que entra es
+/// exactamente el que sale. Es la regla 4 hecha función, y lo comprueba un test.
+///
+/// Un rasgo empuja a una memoria cuando su valor aparece en el texto. La idea no es
+/// adivinar qué quiere el usuario, sino romper empates con lo que ya se sabe que le
+/// importa: entre dos memorias igual de relevantes para «el proyecto», la que habla del
+/// proyecto que aparece en su modelo va primero.
+pub fn personalize(hits: &[crate::SemHit], traits: &[UserTrait]) -> Vec<crate::SemHit> {
+    let usables: Vec<&UserTrait> = traits
+        .iter()
+        .filter(|t| t.confidence >= PERSONALIZE_MIN_CONFIDENCE)
+        .collect();
+    if usables.is_empty() || hits.is_empty() {
+        return hits.to_vec();
+    }
+    let top = hits
+        .iter()
+        .map(|h| h.score)
+        .fold(f32::MIN, f32::max)
+        .max(f32::EPSILON);
+
+    let mut scored: Vec<(usize, crate::SemHit, f32)> = hits
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, h)| {
+            let text = fold(&h.text);
+            // Un solo empujón por memoria, el del rasgo más confiable que casa. Sumar
+            // todos premiaría a la memoria que menciona muchas cosas por mencionarlas,
+            // no por venir más al caso.
+            let best = usables
+                .iter()
+                .filter(|t| {
+                    let v = fold(&t.value);
+                    !v.is_empty() && text.contains(&v)
+                })
+                .map(|t| t.confidence)
+                .fold(0.0f32, f32::max);
+            let boost = PERSONALIZE_WEIGHT * best * top;
+            (i, h, boost)
+        })
+        .collect();
+
+    // Orden estable: a igual score gana el que ya iba delante. Sin esto, personalizar
+    // barajaría los empates y el ranking dejaría de ser reproducible.
+    scored.sort_by(|a, b| {
+        let sa = a.1.score + a.2;
+        let sb = b.1.score + b.2;
+        sb.partial_cmp(&sa)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.0.cmp(&b.0))
+    });
+    scored.into_iter().map(|(_, h, _)| h).collect()
+}

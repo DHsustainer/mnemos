@@ -51,6 +51,10 @@ pub struct RecallOptions {
     pub m: usize,
     /// Sumar calor a lo devuelto. Se apaga para medir sin contaminar la medición.
     pub touch: bool,
+    /// Deja que el modelo de usuario **reordene** lo recuperado (regla 4: solo ordena,
+    /// nunca añade ni quita). Apagado por defecto, como todo en esta capa: personalizar
+    /// es algo que se pide.
+    pub personalize: bool,
 }
 
 impl Default for RecallOptions {
@@ -63,6 +67,7 @@ impl Default for RecallOptions {
             j: 2,
             m: 12,
             touch: true,
+            personalize: false,
         }
     }
 }
@@ -283,6 +288,7 @@ mod tests {
             j: 2,
             m: 12,
             touch: false,
+            personalize: false,
         };
         let chosen = max_rank_fill(&r, &opts, &hot(&["r7", "r9"]));
 
@@ -305,6 +311,7 @@ mod tests {
             j: 2,
             m: 12,
             touch: false,
+            personalize: false,
         };
         // Todo el mundo caliente menos los dos primeros.
         let all_hot = hot(&["r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11"]);
@@ -324,6 +331,7 @@ mod tests {
             j: 1,
             m: 5,
             touch: false,
+            personalize: false,
         };
         let chosen = max_rank_fill(&r, &opts, &hot(&["r10", "r11"]));
         let ids: Vec<&str> = chosen.iter().map(|h| h.id.as_str()).collect();
@@ -340,6 +348,7 @@ mod tests {
             j: 2,
             m: 12,
             touch: false,
+            personalize: false,
         };
         let chosen = max_rank_fill(&r, &opts, &HashSet::new());
         let ids: Vec<&str> = chosen.iter().map(|h| h.id.as_str()).collect();
@@ -356,6 +365,7 @@ mod tests {
             j: 2,
             m: 12,
             touch: false,
+            personalize: false,
         };
         let chosen = max_rank_fill(&r, &opts, &hot(&["b"]));
         assert_eq!(chosen.len(), 2);
@@ -407,6 +417,7 @@ mod tests {
             j: 2,
             m: 12,
             touch: false,
+            personalize: false,
         };
         let h = hot(&["r7", "r9"]);
         let chosen = max_rank_fill(&r, &opts, &h);

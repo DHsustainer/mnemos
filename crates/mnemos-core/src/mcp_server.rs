@@ -625,7 +625,9 @@ mod memory {
                     "required": ["query"],
                     "properties": {
                         "query": { "type": "string" },
-                        "limit": { "type": "integer", "default": 10 }
+                        "limit": { "type": "integer", "default": 10 },
+                        "personalize": { "type": "boolean", "default": false,
+                            "description": "Reordena con el modelo de usuario. Solo ordena: nunca añade ni quita resultados." }
                     }
                 }
             }),
@@ -637,11 +639,22 @@ mod memory {
                     "required": ["query"],
                     "properties": {
                         "query": { "type": "string" },
-                        "limit": { "type": "integer", "default": 10 }
+                        "limit": { "type": "integer", "default": 10 },
+                        "personalize": { "type": "boolean", "default": false,
+                            "description": "Reordena con el modelo de usuario. Solo ordena: nunca añade ni quita resultados." }
                     }
                 }
             }),
         ]
+    }
+
+    /// `personalize` es **opt-in por llamada**, no un ajuste global: un agente puede
+    /// querer el ranking crudo para una búsqueda y el personalizado para otra, y esta
+    /// capa no debería decidir por él. Ausente = apagado, como todo lo demás del modelo.
+    fn personalize_arg(args: &Value) -> bool {
+        args.get("personalize")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
     }
 
     pub async fn call(store: &Mnemos, name: &str, args: Value) -> anyhow::Result<String> {
@@ -893,6 +906,7 @@ mod memory {
                 let opts = mnemos::RecallOptions {
                     k: limit,
                     touch: true,
+                    personalize: personalize_arg(&args),
                     ..Default::default()
                 };
                 let hits = store.recall_facts(query, &opts).await?.hits;
@@ -904,6 +918,7 @@ mod memory {
                 let opts = mnemos::RecallOptions {
                     k: limit,
                     touch: true,
+                    personalize: personalize_arg(&args),
                     ..Default::default()
                 };
                 let hits = store.recall_core(query, &opts).await?.hits;

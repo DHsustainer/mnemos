@@ -190,6 +190,36 @@ async fn recall_stays_within_the_latency_budget() {
     .await;
     core.print("recall_core (Cold)");
 
+    // Personalizar añade una consulta al modelo de usuario por recall. Se mide porque
+    // una función que "solo reordena" puede salir cara igual si la lectura de rasgos se
+    // hace mal, y esa es la clase de coste que aparece en producción y no en un test.
+    store.user_model().set_learning_enabled(true).await.unwrap();
+    for i in 0..20 {
+        store
+            .user_model()
+            .observe(
+                mnemos::user_model::TraitKind::Entity,
+                &format!("entidad_{i}"),
+                &format!("memoria de relleno número {i}"),
+                &[format!("e{i}")],
+                "extractor",
+                0.8,
+            )
+            .await
+            .unwrap();
+    }
+    let personal = RecallOptions {
+        k: 5,
+        touch: false,
+        personalize: true,
+        ..Default::default()
+    };
+    let con_modelo = measure(20, |q| async {
+        store.recall_facts(q, &personal).await.unwrap();
+    })
+    .await;
+    con_modelo.print("recall personalizado (20 rasgos)");
+
     println!("    presupuesto: p95 ≤ {BUDGET:?}\n");
 
     assert_budget("keyword", &keyword);
@@ -197,6 +227,7 @@ async fn recall_stays_within_the_latency_budget() {
     assert_budget("híbrido", &hybrid);
     assert_budget("recall_facts", &recall);
     assert_budget("recall_core", &core);
+    assert_budget("recall personalizado", &con_modelo);
 }
 
 /// El KNN recorre **todos** los vectores, así que el coste crece con el corpus. Este test

@@ -894,3 +894,198 @@ async fn repasar_una_contradiccion_conocida_no_la_cuenta_dos_veces() {
     );
     assert_eq!(t.value, "Linux");
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// El pago: el modelo ordena, y hay que demostrar que eso mejora algo
+// ─────────────────────────────────────────────────────────────────────────────
+
+use mnemos::user_model::personalize;
+use mnemos::SemHit;
+
+fn hit(id: &str, text: &str, score: f32) -> SemHit {
+    SemHit {
+        id: id.into(),
+        text: text.into(),
+        payload: None,
+        score,
+        source_agent: String::new(),
+        source_session: None,
+        trust_level: 0.0,
+    }
+}
+
+fn trait_of(kind: TraitKind, key: &str, value: &str, confidence: f32) -> UserTrait {
+    // Sin depender de `chrono` en los tests: la fecha da igual, solo tiene que existir.
+    let now = Fact::new("t", "t", "t").created_at;
+    UserTrait {
+        id: format!("t-{key}"),
+        kind,
+        key: key.into(),
+        value: value.into(),
+        confidence,
+        observations: 1,
+        contradictions: 0,
+        evidence: vec!["e1".into()],
+        source_agent: "extractor".into(),
+        trust_level: 0.8,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+/// **La regla 4, como invariante mecánico.** Personalizar reordena y nada más: los mismos
+/// ids entran y salen. Si algún día alguien hace que el modelo aporte candidatos, esto
+/// falla antes de que llegue a un usuario.
+#[tokio::test]
+async fn personalizar_reordena_pero_nunca_anade_ni_quita() {
+    let hits = vec![
+        hit("a", "algo sobre mnemos", 0.02),
+        hit("b", "algo sobre otra cosa", 0.019),
+        hit("c", "algo sobre Rust", 0.018),
+    ];
+    let traits = vec![
+        trait_of(TraitKind::Entity, "mnemos", "mnemos", 1.0),
+        trait_of(TraitKind::Preference, "lenguaje", "Rust", 1.0),
+        // Un rasgo que no casa con ninguna memoria: no puede materializar nada.
+        trait_of(TraitKind::Entity, "fantasma", "fantasma", 1.0),
+    ];
+    let out = personalize(&hits, &traits);
+
+    let mut antes: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+    let mut despues: Vec<&str> = out.iter().map(|h| h.id.as_str()).collect();
+    antes.sort();
+    despues.sort();
+    assert_eq!(
+        antes, despues,
+        "personalizar no puede cambiar el conjunto de resultados"
+    );
+    assert_eq!(out.len(), hits.len());
+}
+
+/// El pago concreto: entre resultados parecidos, gana el que habla de algo que está en el
+/// modelo del usuario. Es el caso de la consulta ambigua — «el proyecto» —, que es donde
+/// saber con quién hablas cambia la respuesta.
+#[tokio::test]
+async fn el_modelo_desempata_entre_resultados_parecidos() {
+    let hits = vec![
+        hit("otro", "el proyecto de la empresa vecina", 0.0165),
+        hit("suyo", "el proyecto mnemos, motor de memoria", 0.0160),
+    ];
+    assert_eq!(
+        personalize(&hits, &[])[0].id,
+        "otro",
+        "sin modelo, gana el score"
+    );
+
+    let traits = vec![trait_of(TraitKind::Entity, "mnemos", "mnemos", 0.9)];
+    let out = personalize(&hits, &traits);
+    assert_eq!(
+        out[0].id, "suyo",
+        "con el modelo, entre dos resultados casi iguales gana el que le importa"
+    );
+}
+
+/// Y el límite, que es igual de importante: **la preferencia inclina, no decide**. Un
+/// resultado claramente mejor no lo derriba un rasgo, por confiable que sea. Sin este
+/// tope, personalizar dejaría de mejorar el recall para empezar a sustituirlo.
+#[tokio::test]
+async fn un_rasgo_no_derriba_a_un_ganador_claro() {
+    let hits = vec![
+        hit("clarisimo", "respuesta exacta a la consulta", 0.030),
+        hit("flojo", "menciona mnemos de pasada", 0.012),
+    ];
+    let traits = vec![trait_of(TraitKind::Entity, "mnemos", "mnemos", 1.0)];
+    let out = personalize(&hits, &traits);
+    assert_eq!(
+        out[0].id, "clarisimo",
+        "un rasgo no puede tumbar a un resultado que gana por el doble"
+    );
+}
+
+/// Un indicio no le cambia los resultados a nadie: por debajo del umbral de confianza el
+/// rasgo no toca el ranking.
+#[tokio::test]
+async fn un_rasgo_poco_confiable_no_toca_el_ranking() {
+    let hits = vec![
+        hit("a", "el proyecto de la empresa vecina", 0.0165),
+        hit("b", "el proyecto mnemos", 0.0160),
+    ];
+    let flojo = vec![trait_of(TraitKind::Entity, "mnemos", "mnemos", 0.3)];
+    assert_eq!(personalize(&hits, &flojo)[0].id, "a");
+}
+
+/// Sin rasgos, personalizar es la identidad. Es lo que garantiza que activar la opción en
+/// una instalación sin modelo no cambie absolutamente nada.
+#[tokio::test]
+async fn sin_modelo_el_ranking_no_se_toca() {
+    let hits = vec![
+        hit("a", "uno", 0.03),
+        hit("b", "dos", 0.02),
+        hit("c", "tres", 0.01),
+    ];
+    let out = personalize(&hits, &[]);
+    let ids: Vec<&str> = out.iter().map(|h| h.id.as_str()).collect();
+    assert_eq!(ids, vec!["a", "b", "c"]);
+}
+
+/// De punta a punta contra la base: con `personalize` apagado el recall es idéntico, y
+/// encendido cambia el orden — sin cambiar el conjunto.
+#[tokio::test]
+async fn el_recall_personalizado_reordena_de_verdad() {
+    let dir = TempDir::new().unwrap();
+    let s = learning(&dir).await;
+    s.upsert_fact(Fact::new(
+        "proyecto_vecino",
+        "es",
+        "el proyecto de la empresa vecina",
+    ))
+    .await
+    .unwrap();
+    s.upsert_fact(Fact::new(
+        "mnemos",
+        "es",
+        "el proyecto mnemos, un motor de memoria",
+    ))
+    .await
+    .unwrap();
+    s.user_model()
+        .observe(
+            TraitKind::Entity,
+            "mnemos",
+            "mnemos",
+            &ev(&["e1"]),
+            "extractor",
+            0.9,
+        )
+        .await
+        .unwrap();
+
+    let plano = RecallOptions {
+        k: 5,
+        touch: false,
+        ..Default::default()
+    };
+    let personal = RecallOptions {
+        k: 5,
+        touch: false,
+        personalize: true,
+        ..Default::default()
+    };
+
+    let a = s.recall_facts("el proyecto", &plano).await.unwrap().hits;
+    let b = s.recall_facts("el proyecto", &personal).await.unwrap().hits;
+
+    let mut ids_a: Vec<String> = a.iter().map(|h| h.id.clone()).collect();
+    let mut ids_b: Vec<String> = b.iter().map(|h| h.id.clone()).collect();
+    ids_a.sort();
+    ids_b.sort();
+    assert_eq!(
+        ids_a, ids_b,
+        "el conjunto recuperado tiene que ser el mismo"
+    );
+    assert!(
+        b[0].text.contains("mnemos"),
+        "con el modelo encendido, lo suyo va primero: {:?}",
+        b.iter().map(|h| &h.text).collect::<Vec<_>>()
+    );
+}

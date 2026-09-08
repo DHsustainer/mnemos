@@ -868,6 +868,16 @@ impl Mnemos {
             .map(|(id, _)| id)
             .collect();
 
+        // El modelo de usuario entra aquí y solo aquí: reordenando un ranking ya
+        // calculado, antes del relleno max-rank. Nunca aporta candidatos — los rasgos
+        // ordenan lo que se recupera, jamás son ellos lo recuperado (regla 4).
+        let ranked = if opts.personalize {
+            let traits = self.user_model.list(None).await?;
+            crate::user_model::personalize(&ranked, &traits)
+        } else {
+            ranked
+        };
+
         let hits = crate::recall::max_rank_fill(&ranked, opts, &hot);
         let stats = crate::recall::stats(&ranked, &hits, &hot);
 
