@@ -172,12 +172,34 @@ jobs:
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
 
+      # Mismo guardián que en `release.yml`, por la misma razón: con
+      # `createUpdaterArtifacts: true` y una clave de updater ausente o malformada,
+      # `cargo tauri build` aborta con "failed to decode secret key". Aquí solo se dispara
+      # a mano (`workflow_dispatch`), así que el fallo llevaba tiempo esperando a que
+      # alguien pulsara el botón.
       - name: Build bundle
         working-directory: app-tauri
+        shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: cargo tauri build
+        run: |
+          usable=no
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            if printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | grep -qi 'untrusted comment'; then
+              usable=yes
+            elif printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | base64 -d 2>/dev/null \
+                 | grep -qi 'untrusted comment'; then
+              usable=yes
+            fi
+          fi
+          if [ "$usable" = yes ]; then
+            cargo tauri build
+          else
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY ausente o malformada: bundle sin artefactos de updater."
+            echo '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/no-updater.json"
+            cargo tauri build --config "$RUNNER_TEMP/no-updater.json"
+          fi
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

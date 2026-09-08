@@ -115,3 +115,29 @@ macOS lee `APPLE_SIGNING_IDENTITY`/`APPLE_CERTIFICATE` del entorno
 automáticamente; en Windows, pasa el thumbprint vía
 `cargo tauri build --config '{"bundle":{"windows":{"certificateThumbprint":"..."}}}'`
 cuando existan los secrets.
+
+## Nota (2026-09-08): un secret vacío no es un secret ausente
+
+`v0.2.0` salió sin `.dmg` ni `.app`. El diagnóstico fácil —"faltan los certificados de
+Apple"— era falso. El binario compilaba entero (8 minutos), empezaba a empaquetar el
+`.app` y moría aquí:
+
+```
+Bundling Mnemos.app …
+security: SecKeychainItemImport: One or more parameters passed to a function were not valid.
+Error failed to bundle project: failed codesign application: failed to import keychain certificate
+```
+
+La causa: un secret que no existe llega igualmente como **variable de entorno vacía**, y
+tauri solo comprueba si está definida. Con `APPLE_CERTIFICATE=""` intentaba importar un
+certificado inexistente en vez de saltarse la firma. Es el mismo patrón que ya había
+tumbado la release entera con `TAURI_SIGNING_PRIVATE_KEY`.
+
+Los workflows ahora hacen `unset` de las variables de firma que llegan vacías antes de
+llamar a `cargo tauri build`, así que los bundles salen **sin firmar** en las tres
+plataformas —como ya salían en Linux y Windows— en lugar de no salir. Cuando existan los
+certificados de verdad, basta con rellenar los secrets: el mismo paso vuelve a firmar
+solo.
+
+**Regla para este repo:** ninguna variable de firma se pasa vacía a una herramienta que
+solo mira si está definida. Vaciar un secret no es lo mismo que no ponerlo.

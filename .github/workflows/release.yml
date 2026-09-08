@@ -197,6 +197,25 @@ jobs:
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
           UPDATER_OVERRIDE: ${{ steps.updater.outputs.override }}
         run: |
+          # Un secret que no existe llega igualmente como variable de entorno **vacía**, y
+          # tauri solo mira si está definida. Con `APPLE_CERTIFICATE: ""` intentaba
+          # importar un certificado inexistente y el bundle de macOS moría en
+          # "security: SecKeychainItemImport: One or more parameters passed to a function
+          # were not valid" — después de haber compilado el binario entero. Por eso
+          # `v0.2.0` salió sin .dmg ni .app: no era que hiciera falta un certificado de
+          # Apple, era que había una variable vacía donde tauri esperaba un certificado o
+          # nada. Vaciar no es lo mismo que no poner: aquí se quitan de en medio, y los
+          # bundles salen sin firmar como ya salían en Linux y Windows.
+          for v in APPLE_ID APPLE_ID_PASSWORD APPLE_TEAM_ID APPLE_SIGNING_IDENTITY \
+                   APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD \
+                   WINDOWS_CERTIFICATE WINDOWS_CERTIFICATE_PASSWORD; do
+            if [ -z "${!v}" ]; then unset "$v"; fi
+          done
+          if [ -n "${APPLE_CERTIFICATE:-}" ]; then
+            echo "firmando para macOS con el certificado de los secrets"
+          else
+            echo "::warning::Sin certificados: los bundles salen sin firmar (ver app-tauri/SIGNING.md)."
+          fi
           if [ -n "$UPDATER_OVERRIDE" ]; then
             cargo tauri build --target ${{ matrix.target }} --config "$UPDATER_OVERRIDE"
           else
