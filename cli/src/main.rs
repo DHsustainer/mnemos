@@ -1492,6 +1492,7 @@ mod tests {
         let tpl = mnemos_core::config::annotated_template("mnemos", "/tmp/mnemos-test");
         let cfg: AppConfig = serde_yaml::from_str(&tpl).expect("template must parse");
         assert_eq!(cfg.identity, "mnemos");
+        assert_eq!(cfg.mnemos.data_dir, PathBuf::from("/tmp/mnemos-test"));
 
         let uncommented = tpl.replace(
             "# embedder:\n#   kind: fastembed",
@@ -1503,5 +1504,29 @@ mod tests {
             cfg.embedder,
             mnemos_core::config::EmbedderConfig::Fastembed
         ));
+    }
+
+    /// Un `data_dir` de Windows entre comillas dobles convierte el config en una cadena
+    /// de escapes rota (`\U` pide ocho dígitos hex, `\.` no existe), y el propio binario
+    /// no podía releer lo que acababa de escribir: `mnemos init` seguido de cualquier
+    /// otro comando moría en "load config". Este test corre en las tres plataformas
+    /// porque la ruta va escrita a mano, no tomada del sistema.
+    #[test]
+    fn init_template_survives_a_windows_path() {
+        let win = r"C:\Users\ana\.mnemos\mnemos";
+        let tpl = mnemos_core::config::annotated_template("mnemos", win);
+        let cfg: AppConfig =
+            serde_yaml::from_str(&tpl).expect("un path de Windows debe poder releerse");
+        assert_eq!(cfg.mnemos.data_dir, PathBuf::from(win));
+    }
+
+    /// Y un apóstrofo en el nombre tampoco puede romperlo: entre comillas simples se
+    /// escapa duplicándolo.
+    #[test]
+    fn init_template_survives_an_apostrophe() {
+        let tpl = mnemos_core::config::annotated_template("l'agent", "/tmp/o'brien");
+        let cfg: AppConfig = serde_yaml::from_str(&tpl).expect("debe parsear");
+        assert_eq!(cfg.identity, "l'agent");
+        assert_eq!(cfg.mnemos.data_dir, PathBuf::from("/tmp/o'brien"));
     }
 }

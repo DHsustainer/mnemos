@@ -15,9 +15,11 @@ use tempfile::TempDir;
 const BIN: &str = env!("CARGO_BIN_EXE_mnemos");
 const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+/// El `data_dir` va entre comillas **simples** a propósito: en Windows lleva barras
+/// invertidas, y entre comillas dobles YAML las leería como secuencias de escape.
 fn config_with_key(dir: &Path) -> String {
     format!(
-        "identity: \"prueba\"\nmnemos:\n  data_dir: \"{}\"\n  encryption_key: \"{}\"\n",
+        "identity: \"prueba\"\nmnemos:\n  data_dir: '{}'\n  encryption_key: \"{}\"\n",
         dir.join("data").display(),
         KEY
     )
@@ -104,7 +106,7 @@ fn init_crea_la_config_si_no_hay_ninguna() {
     assert!(out.contains("wrote config"), "{out}");
 
     let written = std::fs::read_to_string(&cfg).unwrap();
-    assert!(written.contains("identity: \"ana\""), "config: {written}");
+    assert!(written.contains("identity: 'ana'"), "config: {written}");
 }
 
 /// `--force` es la vía explícita para regenerar la plantilla. El `data_dir` que ya
