@@ -117,7 +117,7 @@ mano y de escribir los tests que faltaban, y ninguno se veía desde los tests qu
 
 | Pieza | Líneas | Tests | Estado |
 |---|---:|---:|---|
-| `crates/mnemos` — motor 3 capas, vectores, cifrado, consolidación, modelo de usuario | 9 640 | 143 | ✅ |
+| `crates/mnemos` — motor 3 capas, vectores, cifrado, consolidación, modelo de usuario | 9 830 | 155 | ✅ |
 | `crates/mnemos-core` — MCP (stdio + HTTP), HTTP REST, config, sync, health | 5 301 | 45 | ✅ |
 | `crates/llm-router` — 6 proveedores + motor local | 1 980 | 13 | ✅ |
 | `crates/agent-core` — contexto, tooling, sintetizador | 1 407 | 8 | ✅ |
@@ -128,7 +128,7 @@ mano y de escribir los tests que faltaban, y ninguno se veía desde los tests qu
 | `app-tauri` (Rust) | 1 350 | 9 | ✅ (fuera de CI, ver B5) |
 | `app-tauri/ui` (React 19 + TS) | 7 525 | 26 | ✅ (fuera de CI, ver B4) |
 
-**Totales verificados hoy:** 244 tests Rust del workspace (252 con `fastembed`,
+**Totales verificados hoy:** 256 tests Rust del workspace (264 con `fastembed`,
 que activa 7 evals del embedder real) + 9 de `app-tauri` + 26 de vitest + 3 del
 instalador, **todos en verde**. `cargo fmt --check` y
 `cargo clippy --workspace --all-targets -D warnings`, limpios.
@@ -246,14 +246,20 @@ H5 el cierre.
 > real), los cimientos estaban puestos y esto arrancó.
 
 > **Empezado el 2026-09-08.** `crates/mnemos/src/user_model.rs` + migración 008.
-> El almacén de rasgos y las cuatro reglas están hechos y probados (17 tests).
-> Falta que **aprenda solo** (extracción desde episodios) y que el modelo **pague**
-> (ranking, síntesis, recall proactivo).
+> El almacén, las cuatro reglas, la extracción automática y el CLI están hechos y
+> probados (29 tests). Falta que el modelo **pague**: ranking según contexto, síntesis
+> personalizada y recall proactivo. Y el razonamiento temporal.
 
 - [x] Las tres clases de rasgo existen y son **observables**: `Preference`, `Entity`,
       `Pattern`. No hay una cuarta para "cómo es" porque eso no se observa, se supone.
-- [ ] **Aprenderlos solo**, extrayéndolos de episodios y hechos. Hoy los rasgos se
-      registran llamando a `observe()`; nadie los deriva todavía.
+- [x] **Aprenderlos solo.** `extract_from_facts()` deriva preferencias y entidades de los
+      hechos Warm ya destilados (no de episodios en crudo: un hecho ya trae sus citas).
+      Vocabulario de predicados corto y explícito; los genéricos generan una clave por
+      objeto para que dos preferencias distintas no se contradigan entre sí. Entidades:
+      3 hechos distintos como mínimo. **Patrones no se extraen**, a propósito: deducir
+      «cómo trabaja» sería suponer, no observar.
+- [x] **`mnemos model`**: ver, corregir, borrar, apagar y aprender desde el CLI. La regla 2
+      solo es cierta si el usuario puede tocarlo sin escribir SQL.
 - [x] Regla 1 · **Fiel con evidencia**: `observe()` rechaza un rasgo sin citas, la
       evidencia se acumula sin repetir **incluida la contraria**, y `explain()` lo dice
       en una frase.
@@ -326,7 +332,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cargo fmt --all -- --check                              # ✅
 cargo clippy --workspace --all-targets -- -D warnings   # ✅ limpio
 cargo check --workspace --all-targets                   # ✅
-cargo test --workspace --release                        # ✅ 244 passed, 0 failed
+cargo test --workspace --release                        # ✅ 256 passed, 0 failed
 bash scripts/install-test.sh                            # ✅ 3/3 (instalador por pipe)
 MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed   # ✅ 135 passed (10 solo aquí)
 (cd app-tauri && cargo test)                            # ✅ 9 passed
