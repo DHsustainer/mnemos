@@ -13,39 +13,84 @@
 > `sin verificar`. Si al abrirlo la fecha de la última verificación es vieja, lo
 > primero es re-correr el bloque [Verificación](#verificación) y actualizar.
 
-**Última verificación completa:** 2026-09-07 (noche) · `v0.2.0` · rama `main`
+**Última verificación completa:** 2026-09-08 · `v0.2.0` · rama `main`
+> ⚠️ CI parado por falta de minutos desde el 2026-09-08 01:57 (§1.2): lo posterior a
+> `87fe179` está verificado en local, no en las tres plataformas.
 
 ---
 
 ## Veredicto en una línea
 
-El motor está hecho y probado (206 tests Rust + 26 de UI en verde), CI está verde en las
-tres plataformas por primera vez, y **`v0.2.0` existe de verdad**: 5 binarios de CLI con
-sus checksums, verificados descargándolos y usándolos, no solo compilándolos.
+El motor está hecho y probado (206 tests Rust + 26 de UI en verde), CI llegó a verde en
+las tres plataformas por primera vez, y **`v0.2.0` existe de verdad**: 5 binarios de CLI
+con sus checksums, verificados descargándolos y usándolos, no solo compilándolos.
 
 Lo que se creía hecho y no lo estaba era **el camino del usuario nuevo**, roto en seis
 sitios (B7–B12) y ninguno visible desde los tests que había. Ya está arreglado y vigilado
-por tests. Queda **un solo paso**, y no es código: con el repo privado nadie puede
-descargar lo que se publica (§1). Después, **el pilar del modelo de usuario** de la capa
-Cold, que sigue sin tocar.
+por tests.
+
+Ahora el cuello de botella no es el motor, es **cómo llega a la gente**. Con el repo
+privado por decisión, la cadena de distribución está rota entera —el dominio de
+instalación devuelve 502 (§1.1)— y CI está parado por falta de minutos (§1.2). Hasta que
+eso se resuelva, Mnemos funciona muy bien para quien tenga el token. Después, **el pilar
+del modelo de usuario** de la capa Cold, que sigue sin tocar.
 
 ---
 
 ## 1. Lo que está roto ahora mismo
 
-**Una cosa, y no se arregla con código: el repositorio es privado.**
+### 1.1 La distribución entera, porque el repo es privado *(decidido: sigue privado)*
 
-`https://api.github.com/repos/DHsustainer/mnemos/releases/latest` devuelve **404** sin
-autenticar, así que `curl | bash` no puede funcionar para nadie — ni para el dueño en una
-máquina limpia, porque el instalador no manda token. El README, el worker de
-`mnemos.danielherrera.pro/install` y la licencia Apache-2.0 dan por hecho un repo
-público. Todo lo demás del camino de instalación está verificado contra los binarios
-publicados (ver H1); lo único que falta es que se puedan descargar.
+**Decisión del 2026-09-08: el repositorio se mantiene privado.** Eso no es un problema en
+sí, pero toda la cadena de instalación estaba escrita dando por hecho lo contrario, y hoy
+**está rota en los tres eslabones**. Comprobado, no supuesto:
 
-**Es una decisión del dueño, no una tarea:** o el repo se hace público, o los binarios se
-sirven desde otro sitio (R2 / el propio worker) y `install.sh` deja de depender de la API
-de GitHub. Hacer público un repo es irreversible en la práctica —queda en forks, cachés e
-índices—, así que no se toca sin decirlo.
+```
+curl -I https://mnemos.danielherrera.pro/install                → HTTP 502
+curl -I https://raw.githubusercontent.com/.../scripts/install.sh → HTTP 404
+curl -I https://api.github.com/repos/DHsustainer/mnemos/releases/latest → HTTP 404
+```
+
+1. **El worker no sirve ni el script.** `cloudflare/worker.js` hace proxy de
+   `raw.githubusercontent.com/DHsustainer/mnemos/main/scripts/install.sh`, que en un repo
+   privado es 404. El worker devuelve 502 y su mensaje de error remite al mismo enlace
+   que acaba de fallar.
+2. **El instalador no puede preguntar por la última versión:** la API de releases es 404
+   sin token.
+3. **Y no podría descargar el binario:** las URLs de assets también exigen token.
+
+Nada de esto se arregla haciendo más tests: hay que servir script y binarios desde un
+sitio que no pida credenciales. El worker ya es dueño del dominio, así que es el sitio
+natural. **Pendiente de decidir el cómo** (ver H1).
+
+Lo que **sí** está verificado es todo lo demás del camino: los binarios publicados
+funcionan, descargados y usados de verdad (ver H1). Lo que falta es que se puedan
+descargar sin ser el dueño del repo.
+
+### 1.2 CI está parado: sin minutos de Actions
+
+Desde las **01:57 del 2026-09-08**, todos los jobs fallan en 3 segundos sin ejecutar un
+solo paso y sin logs (`BlobNotFound`), incluidos los que tardan 5 segundos y no se han
+tocado. El corte es inmediatamente posterior al workflow de release, que gastó cuatro
+jobs de macOS —que en repo privado facturan ×10, y Windows ×2—.
+
+```
+01:03  jobs con pasos = 9/9   ← ejecutaba
+00:40  jobs con pasos = 6/7   ← último CI verde (87fe179)
+01:57  jobs con pasos = 0/7   ← aquí se corta
+12:55  jobs con pasos = 0/7
+```
+
+Todo apunta a los minutos incluidos agotados o al límite de gasto. **No está confirmado
+con datos**: el token no tiene permiso de facturación (`user/settings/billing/actions` →
+403). Mirarlo en Settings → Billing.
+
+Consecuencia práctica: **nada se puede verificar en CI hasta que haya minutos**. Los
+commits posteriores a `87fe179` no han pasado por CI; ninguno toca código Rust (solo
+`.github/workflows/`, `ESTADO.md` y `SIGNING.md`), y los dos workflows se validan en
+local con `actionlint` —limpio, y pasa shellcheck a los `run:`—. Opciones: esperar al
+reinicio mensual, subir el límite de gasto, o un runner self-hosted (gratis en repos
+privados).
 
 Los bloqueantes cerrados quedan aquí con su cierre para que no se repitan. B1–B6 son del
 día; B7–B12, de la sesión de la noche: salieron de recorrer el camino del usuario nuevo a
@@ -147,9 +192,14 @@ H5 el cierre.
       build local: checksum, `init` → `doctor`, embeddings ONNX reales (384d/8 ms),
       `memory remember` + búsqueda cruzando idioma, `mnemos mcp install claude-code`, y
       MCP por stdio con sus 22 herramientas. Todo verde.
-- [ ] **Que la descarga sea posible.** Es el único paso del camino que falta y no depende
-      del código: con el repo privado, la API de releases devuelve 404 sin token (§1).
+- [ ] **Que la descarga sea posible con el repo privado** (§1.1). Decidido que el repo
+      sigue privado, así que hay que servir script y binarios sin credenciales. Falta
+      elegir el cómo; el worker de Cloudflare ya es dueño del dominio.
       **Sin esto, H1 no está hecho.**
+- [ ] Arreglar `cloudflare/worker.js`, que hoy devuelve **502**: hace proxy de
+      `raw.githubusercontent.com`, que es 404 en un repo privado. Hasta que esto no
+      funcione, `curl … /install | bash` ni siquiera baja el script.
+- [ ] Recuperar CI (§1.2). Sin minutos no se verifica nada.
 - [x] Decidir qué pasa con `scripts/ingest/`: fuera del repo (§3).
 
 ### H2 — Que el sistema sea honesto sobre sí mismo
