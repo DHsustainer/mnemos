@@ -117,7 +117,7 @@ mano y de escribir los tests que faltaban, y ninguno se veía desde los tests qu
 
 | Pieza | Líneas | Tests | Estado |
 |---|---:|---:|---|
-| `crates/mnemos` — motor 3 capas, vectores, cifrado, consolidación | 9 253 | 124 | ✅ |
+| `crates/mnemos` — motor 3 capas, vectores, cifrado, consolidación | 9 253 | 126 | ✅ |
 | `crates/mnemos-core` — MCP (stdio + HTTP), HTTP REST, config, sync, health | 5 301 | 45 | ✅ |
 | `crates/llm-router` — 6 proveedores + motor local | 1 980 | 13 | ✅ |
 | `crates/agent-core` — contexto, tooling, sintetizador | 1 407 | 8 | ✅ |
@@ -128,7 +128,7 @@ mano y de escribir los tests que faltaban, y ninguno se veía desde los tests qu
 | `app-tauri` (Rust) | 1 350 | 9 | ✅ (fuera de CI, ver B5) |
 | `app-tauri/ui` (React 19 + TS) | 7 525 | 26 | ✅ (fuera de CI, ver B4) |
 
-**Totales verificados hoy:** 212 tests Rust del workspace (219 con `fastembed`,
+**Totales verificados hoy:** 214 tests Rust del workspace (222 con `fastembed`,
 que activa 7 evals del embedder real) + 9 de `app-tauri` + 26 de vitest + 3 del
 instalador, **todos en verde**. `cargo fmt --check` y
 `cargo clippy --workspace --all-targets -D warnings`, limpios.
@@ -224,7 +224,15 @@ H5 el cierre.
 - [x] Tests para `second-brain` (0 → 7) y para el `cli` (2 → 6).
 - [ ] Tests para el dashboard TUI y para `serve`, que siguen sin ninguno.
 - [ ] **Benchmark Raspberry Pi vs servidor**: latencia y memoria con números.
-- [ ] **Presupuesto de latencia <100 ms** en el recall, medido y fijado como gate.
+- [x] **Presupuesto de latencia <100 ms**, medido y fijado como gate
+      (`crates/mnemos/tests/latency.rs`). Con 500 facts y 35 core, en release:
+      `recall_facts` **p95 5,47 ms**, `recall_core` p95 331 µs, keyword 4,67 ms,
+      semántica 868 µs. Con el modelo ONNX real —la cifra de producción, que incluye
+      embeber la consulta— **p50 5,16 ms / p95 9,04 ms**: once veces por debajo.
+      El gate absoluto va sobre el motor con `HashEmbedder`; con el modelo real solo se
+      informa, porque ahí se mediría la CPU del runner. Un segundo test vigila la
+      **pendiente**: ×8 de corpus da ×7,6 (release) y ×7,5 (debug), o sea KNN lineal.
+      Dato curioso: a esta escala FTS5 (3,3 ms) es más lento que el KNN coseno (0,7 ms).
 
 ### H3 — El foso: la capa Cold como modelo de usuario
 
@@ -301,9 +309,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cargo fmt --all -- --check                              # ✅
 cargo clippy --workspace --all-targets -- -D warnings   # ✅ limpio
 cargo check --workspace --all-targets                   # ✅
-cargo test --workspace                                  # ✅ 212 passed, 0 failed
+cargo test --workspace --release                        # ✅ 214 passed, 0 failed
 bash scripts/install-test.sh                            # ✅ 3/3 (instalador por pipe)
-MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed   # ✅ 132 passed (8 solo aquí)
+MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed   # ✅ 135 passed (10 solo aquí)
 (cd app-tauri && cargo test)                            # ✅ 9 passed
 (cd app-tauri/ui && npm test)                           # ✅ 26 passed
 gh release view v0.2.0 --json assets                     # ✅ 15 assets (5 CLI + 5 sha256 + 5 instaladores)
