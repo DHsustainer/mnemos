@@ -390,6 +390,51 @@ enum SyncOp {
     },
 }
 
+/// Los tres ajustes de `mnemos serve`, resueltos en un sitio y probables sin levantar
+/// un servidor.
+///
+/// Cada uno tiene su propia cadena de precedencia y las tres viven de que nadie se
+/// equivoque al escribirlas: la del puerto y la de la clave ni siquiera son iguales. Un
+/// `or` puesto al revés no da error, arranca en el puerto que no es o —peor— sin la clave
+/// que el usuario creía haber configurado, que es exactamente el fallo que nadie ve hasta
+/// que alguien entra sin credenciales.
+#[derive(Debug, PartialEq, Eq)]
+struct ServeSettings {
+    port: u16,
+    api_key: Option<String>,
+    rate_limit_rpm: Option<u32>,
+}
+
+impl ServeSettings {
+    /// Puerto por defecto cuando no lo dicen ni el flag ni el config.
+    const DEFAULT_PORT: u16 = 3001;
+
+    /// Precedencia, de más fuerte a más débil:
+    /// - **puerto**: `--port` → `http_port` del config → 3001.
+    /// - **clave**: `MNEMOS_HTTP_KEY` del entorno → `http_api_key` del config → ninguna.
+    ///   El entorno manda sobre el config a propósito: es lo que permite arrancar con una
+    ///   clave distinta sin editar (ni versionar) el fichero.
+    /// - **límite**: `--rate-limit` → `http_rate_limit_rpm` del config → sin límite.
+    fn resolve(
+        flag_port: Option<u16>,
+        flag_rate_limit: Option<u32>,
+        env_key: Option<String>,
+        config: &AppConfig,
+    ) -> Self {
+        Self {
+            port: flag_port.or(config.http_port).unwrap_or(Self::DEFAULT_PORT),
+            // Una variable de entorno vacía no es una clave: es la ausencia de una. Ya
+            // mordió con `MNEMOS_KEY=`, que impedía arrancar el motor entero; aquí el
+            // daño sería más silencioso —un servidor abierto creyéndose autenticado—.
+            api_key: env_key
+                .filter(|k| !k.trim().is_empty())
+                .or_else(|| config.http_api_key.clone())
+                .filter(|k| !k.trim().is_empty()),
+            rate_limit_rpm: flag_rate_limit.or(config.http_rate_limit_rpm),
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let _log_guard = init_logging();
@@ -866,22 +911,31 @@ async fn main() -> Result<()> {
             port,
             rate_limit,
         } => {
+            let settings = ServeSettings::resolve(
+                port,
+                rate_limit,
+                std::env::var("MNEMOS_HTTP_KEY").ok(),
+                &config,
+            );
             let app = App::boot(config.clone()).await?;
             let _consol = app.spawn_consolidator();
-            let api_key = std::env::var("MNEMOS_HTTP_KEY")
-                .ok()
-                .or_else(|| config.http_api_key.clone());
-            if api_key.is_some() {
+            if settings.api_key.is_some() {
                 eprintln!("mnemos serve: authentication enabled (X-Api-Key)");
             } else {
                 eprintln!("mnemos serve: no API key set — all requests are unauthenticated");
             }
-            let rpm = rate_limit.or(config.http_rate_limit_rpm);
-            let port = port.or(config.http_port).unwrap_or(3001);
             // La foto de salud se toma antes de ceder el store: el servidor necesita
             // saber qué falta para poder contarlo en /health.
             let health = mnemos_core::health::HealthInputs::from_app(&app);
-            mnemos_core::http_server::serve(app.store, health, &host, port, api_key, rpm).await?;
+            mnemos_core::http_server::serve(
+                app.store,
+                health,
+                &host,
+                settings.port,
+                settings.api_key,
+                settings.rate_limit_rpm,
+            )
+            .await?;
         }
         Cmd::Dashboard { session } => {
             let embedder = mnemos_core::build_embedder(&config.embedder).await;
@@ -1518,6 +1572,102 @@ mod tests {
         let cfg: AppConfig =
             serde_yaml::from_str(&tpl).expect("un path de Windows debe poder releerse");
         assert_eq!(cfg.mnemos.data_dir, PathBuf::from(win));
+    }
+
+    // ── mnemos serve: precedencia de puerto, clave y límite ──────────────────
+    //
+    // `mnemos serve` no tenía un solo test. Es el comando que abre un puerto a la red
+    // local con la memoria entera del usuario detrás, y las tres cadenas de precedencia
+    // que decide son distintas entre sí.
+
+    fn cfg_with(port: Option<u16>, key: Option<&str>, rpm: Option<u32>) -> AppConfig {
+        AppConfig {
+            http_port: port,
+            http_api_key: key.map(|k| k.to_string()),
+            http_rate_limit_rpm: rpm,
+            ..AppConfig::default()
+        }
+    }
+
+    #[test]
+    fn el_puerto_sale_del_flag_del_config_o_del_defecto() {
+        // Flag gana a todo.
+        let s = ServeSettings::resolve(Some(9000), None, None, &cfg_with(Some(8080), None, None));
+        assert_eq!(s.port, 9000);
+        // Sin flag manda el config — que sí es un campo real, aunque el instalador
+        // llegara a decir lo contrario.
+        let s = ServeSettings::resolve(None, None, None, &cfg_with(Some(8080), None, None));
+        assert_eq!(s.port, 8080);
+        // Sin ninguno de los dos, el defecto documentado.
+        let s = ServeSettings::resolve(None, None, None, &cfg_with(None, None, None));
+        assert_eq!(s.port, 3001);
+    }
+
+    #[test]
+    fn el_entorno_manda_sobre_el_config_para_la_clave() {
+        let cfg = cfg_with(None, Some("del-config"), None);
+        let s = ServeSettings::resolve(None, None, Some("del-entorno".into()), &cfg);
+        assert_eq!(s.api_key.as_deref(), Some("del-entorno"));
+
+        let s = ServeSettings::resolve(None, None, None, &cfg);
+        assert_eq!(s.api_key.as_deref(), Some("del-config"));
+
+        let s = ServeSettings::resolve(None, None, None, &cfg_with(None, None, None));
+        assert_eq!(
+            s.api_key, None,
+            "sin clave en ningún sitio, el servidor queda abierto"
+        );
+    }
+
+    /// El caso peligroso. `MNEMOS_HTTP_KEY=` en un perfil de shell o en una unit de
+    /// systemd no puede convertirse en una clave vacía: eso sería un servidor **abierto**
+    /// que además se anuncia como autenticado. Vacío significa "no puesta", así que manda
+    /// el config; y si el config también está vacío, no hay clave y se dice.
+    #[test]
+    fn una_clave_vacia_no_es_una_clave() {
+        let cfg = cfg_with(None, Some("del-config"), None);
+        for vacia in ["", "   ", "\n"] {
+            let s = ServeSettings::resolve(None, None, Some(vacia.into()), &cfg);
+            assert_eq!(
+                s.api_key.as_deref(),
+                Some("del-config"),
+                "una MNEMOS_HTTP_KEY vacía ({vacia:?}) debe dejar mandar al config"
+            );
+        }
+        let s = ServeSettings::resolve(
+            None,
+            None,
+            Some("".into()),
+            &cfg_with(None, Some("  "), None),
+        );
+        assert_eq!(
+            s.api_key, None,
+            "una clave de solo espacios en el config tampoco vale"
+        );
+    }
+
+    #[test]
+    fn el_limite_de_peticiones_sigue_la_misma_regla() {
+        let cfg = cfg_with(None, None, Some(60));
+        assert_eq!(
+            ServeSettings::resolve(None, Some(10), None, &cfg).rate_limit_rpm,
+            Some(10)
+        );
+        assert_eq!(
+            ServeSettings::resolve(None, None, None, &cfg).rate_limit_rpm,
+            Some(60)
+        );
+        assert_eq!(
+            ServeSettings::resolve(None, None, None, &cfg_with(None, None, None)).rate_limit_rpm,
+            None,
+            "sin configurar no hay límite"
+        );
+        // 0 es un valor con significado propio —sin límite— y no puede confundirse con
+        // "no configurado", que es lo que pasaría si alguien lo tratara como falsy.
+        assert_eq!(
+            ServeSettings::resolve(None, Some(0), None, &cfg).rate_limit_rpm,
+            Some(0)
+        );
     }
 
     /// Y un apóstrofo en el nombre tampoco puede romperlo: entre comillas simples se

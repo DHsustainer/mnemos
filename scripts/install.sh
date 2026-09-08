@@ -370,9 +370,9 @@ NOLLM
 fi)
 
 $(if [ "${HTTP_ANSWER:-n}" = "y" ] || [ "${HTTP_ANSWER:-n}" = "Y" ] && [ -n "$HTTP_KEY" ]; then
-printf 'http_api_key: "%s"\n' "$HTTP_KEY"
+printf 'http_port: %s\nhttp_api_key: "%s"\n' "$HTTP_PORT" "$HTTP_KEY"
 else
-printf '# http_api_key: ""  # only relevant once you run: mnemos serve --port %s\n' "$HTTP_PORT"
+printf '# http_port: %s\n# http_api_key: ""   # los dos los lee `mnemos serve`\n' "$HTTP_PORT"
 fi)
 
 # Webhooks — notify external services after consolidation.

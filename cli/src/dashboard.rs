@@ -23,6 +23,10 @@ const POLL_MS: u64 = 100;
 
 // ── data ─────────────────────────────────────────────────────────────────────
 
+/// Paneles del dashboard: facts, core, episodios. La constante evita que el `% 3` del
+/// ciclado y el tamaño del array de estados se separen el día que se añada un panel.
+const PANELS: usize = 3;
+
 struct DashData {
     stats: MnemosStats,
     facts: Vec<Fact>,
@@ -77,10 +81,54 @@ impl App {
     }
 
     fn scroll_up(&mut self) {
+        // La misma guarda que `scroll_down`. Sin ella, en un panel vacío la flecha arriba
+        // seleccionaba el índice 0 —una fila que no existe— y la flecha abajo no hacía
+        // nada: dos teclas simétricas comportándose distinto sobre la misma lista vacía.
+        if self.focused_len() == 0 {
+            return;
+        }
         let st = &mut self.states[self.focus];
         let prev = st.selected().map(|i| i.saturating_sub(1)).unwrap_or(0);
         st.select(Some(prev));
     }
+
+    /// Traduce una tecla a lo que hay que hacer. Vivía dentro de `run_loop`, mezclada con
+    /// el terminal y las consultas a la base, así que el mapa de teclas del dashboard no
+    /// lo probaba nadie: para comprobar que Tab cicla había que abrir un terminal a mano.
+    /// Separado, el bucle se queda con la E/S y esto se puede probar entero.
+    fn on_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Action {
+        match code {
+            KeyCode::Char('q') | KeyCode::Esc => Action::Quit,
+            KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => Action::Quit,
+            KeyCode::Char('r') => Action::Reload,
+            KeyCode::Tab => {
+                self.focus = (self.focus + 1) % PANELS;
+                Action::Continue
+            }
+            KeyCode::BackTab => {
+                self.focus = (self.focus + PANELS - 1) % PANELS;
+                Action::Continue
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.scroll_down();
+                Action::Continue
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.scroll_up();
+                Action::Continue
+            }
+            _ => Action::Continue,
+        }
+    }
+}
+
+/// Qué hacer tras una tecla. `Reload` no recarga aquí: recargar necesita el store y el
+/// runtime, que son cosa del bucle.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Action {
+    Continue,
+    Quit,
+    Reload,
 }
 
 // ── entry point ───────────────────────────────────────────────────────────────
@@ -175,10 +223,9 @@ fn run_loop(
             continue;
         }
 
-        match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => break,
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
-            KeyCode::Char('r') => {
+        match app.on_key(key.code, key.modifiers) {
+            Action::Quit => break,
+            Action::Reload => {
                 match load(&store, &session, rt) {
                     Ok(d) => {
                         app.data = Some(d);
@@ -188,11 +235,7 @@ fn run_loop(
                 }
                 app.last_refresh = Instant::now();
             }
-            KeyCode::Tab => app.focus = (app.focus + 1) % 3,
-            KeyCode::BackTab => app.focus = (app.focus + 2) % 3,
-            KeyCode::Down | KeyCode::Char('j') => app.scroll_down(),
-            KeyCode::Up | KeyCode::Char('k') => app.scroll_up(),
-            _ => {}
+            Action::Continue => {}
         }
     }
     Ok(())
@@ -378,4 +421,172 @@ fn render_footer(f: &mut Frame, area: Rect) {
     let footer = Paragraph::new(" tab/shift-tab:focus  ↑↓ or j/k:scroll  r:refresh  q:quit")
         .style(Style::default().fg(Color::DarkGray));
     f.render_widget(footer, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un `App` con paneles de longitudes distintas, que es lo que hace interesante la
+    /// navegación: 3 facts, 2 core, 0 episodios.
+    fn app_with(facts: usize, core: usize, episodes: usize) -> App {
+        let mut app = App::new("s1".into());
+        app.data = Some(DashData {
+            stats: MnemosStats {
+                facts: facts as i64,
+                core_memories: core as i64,
+                episodes: episodes as i64,
+                brain_notes: 0,
+                vector_items: 0,
+            },
+            facts: (0..facts)
+                .map(|i| Fact::new(format!("s{i}"), "p", "o"))
+                .collect(),
+            core: (0..core).map(core_memory).collect(),
+            episodes: (0..episodes)
+                .map(|i| Episode::new("s1", mnemos::Role::User, format!("ep {i}")))
+                .collect(),
+        });
+        app
+    }
+
+    /// `CoreMemory` no tiene constructor público: se arma a mano, que para un fixture de
+    /// navegación da igual — solo se cuentan.
+    fn core_memory(i: usize) -> CoreMemory {
+        // Sin depender de `chrono` en el CLI: se toma la fecha de un episodio recién
+        // creado, que es exactamente `Utc::now()` por dentro.
+        let now = Episode::new("s1", mnemos::Role::User, "t").created_at;
+        CoreMemory {
+            id: format!("c{i}"),
+            category: "cat".into(),
+            content: format!("core {i}"),
+            importance: 0.9,
+            created_at: now,
+            updated_at: now,
+            source_session: None,
+            source_agent: "test".into(),
+            trust_level: 1.0,
+        }
+    }
+
+    fn press(app: &mut App, code: KeyCode) -> Action {
+        app.on_key(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn tab_cicla_los_tres_paneles_y_vuelve() {
+        let mut app = app_with(3, 2, 1);
+        assert_eq!(app.focus, 0);
+        for expected in [1, 2, 0] {
+            assert_eq!(press(&mut app, KeyCode::Tab), Action::Continue);
+            assert_eq!(app.focus, expected);
+        }
+    }
+
+    /// Shift-Tab tiene que ir hacia atrás, incluido el salto del primero al último.
+    /// Escrito como `(focus + 2) % 3`, un panel más lo habría roto en silencio.
+    #[test]
+    fn shift_tab_cicla_al_reves() {
+        let mut app = app_with(3, 2, 1);
+        for expected in [2, 1, 0] {
+            press(&mut app, KeyCode::BackTab);
+            assert_eq!(app.focus, expected);
+        }
+    }
+
+    #[test]
+    fn bajar_se_detiene_en_el_ultimo_y_subir_en_el_primero() {
+        let mut app = app_with(3, 2, 1);
+        for _ in 0..10 {
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(
+            app.states[0].selected(),
+            Some(2),
+            "3 facts: el último es el índice 2"
+        );
+        for _ in 0..10 {
+            press(&mut app, KeyCode::Up);
+        }
+        assert_eq!(app.states[0].selected(), Some(0));
+    }
+
+    /// Cada panel recuerda su propia posición: moverse en uno no arrastra a los otros.
+    #[test]
+    fn cada_panel_guarda_su_seleccion() {
+        let mut app = app_with(3, 2, 1);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.states[0].selected(), Some(1));
+
+        press(&mut app, KeyCode::Tab); // → core
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.states[1].selected(), Some(0));
+        assert_eq!(app.states[0].selected(), Some(1), "facts no se movió");
+    }
+
+    /// El caso que estaba asimétrico: en un panel vacío, abajo no hacía nada y arriba
+    /// seleccionaba una fila inexistente.
+    #[test]
+    fn un_panel_vacio_no_selecciona_nada_con_ninguna_tecla() {
+        let mut app = app_with(3, 2, 0);
+        app.focus = 2; // episodios: vacío
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.states[2].selected(), None);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(
+            app.states[2].selected(),
+            None,
+            "arriba tampoco puede inventar una fila"
+        );
+    }
+
+    /// Sin datos cargados todavía (el primer fotograma, antes de la primera consulta)
+    /// ninguna tecla de navegación puede seleccionar nada ni entrar en pánico.
+    #[test]
+    fn sin_datos_la_navegacion_no_revienta() {
+        let mut app = App::new("s1".into());
+        assert!(app.data.is_none());
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.states[app.focus].selected(), None);
+    }
+
+    #[test]
+    fn q_esc_y_ctrl_c_salen() {
+        let mut app = app_with(1, 1, 1);
+        assert_eq!(press(&mut app, KeyCode::Char('q')), Action::Quit);
+        assert_eq!(press(&mut app, KeyCode::Esc), Action::Quit);
+        assert_eq!(
+            app.on_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            Action::Quit
+        );
+        assert_eq!(
+            press(&mut app, KeyCode::Char('c')),
+            Action::Continue,
+            "una `c` sin Control no cierra el dashboard"
+        );
+    }
+
+    #[test]
+    fn r_pide_recarga_y_las_teclas_desconocidas_no_hacen_nada() {
+        let mut app = app_with(1, 1, 1);
+        assert_eq!(press(&mut app, KeyCode::Char('r')), Action::Reload);
+        assert_eq!(press(&mut app, KeyCode::Char('z')), Action::Continue);
+        assert_eq!(app.focus, 0, "una tecla desconocida no mueve el foco");
+    }
+
+    /// vim y flechas tienen que hacer lo mismo, que es lo que promete el pie de página.
+    #[test]
+    fn jk_navegan_igual_que_las_flechas() {
+        let mut a = app_with(3, 2, 1);
+        let mut b = app_with(3, 2, 1);
+        press(&mut a, KeyCode::Down);
+        press(&mut b, KeyCode::Char('j'));
+        assert_eq!(a.states[0].selected(), b.states[0].selected());
+        press(&mut a, KeyCode::Up);
+        press(&mut b, KeyCode::Char('k'));
+        assert_eq!(a.states[0].selected(), b.states[0].selected());
+    }
 }
