@@ -36,3 +36,4 @@ crossterm.workspace = true
 
 [dev-dependencies]
 serde_yaml.workspace = true
+tempfile = "3"

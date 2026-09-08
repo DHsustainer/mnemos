@@ -65,6 +65,9 @@ enum Cmd {
         /// Override identity name (default: mnemos)
         #[arg(long)]
         identity: Option<String>,
+        /// Sobrescribe el fichero de configuración si ya existe (se pierde lo que tenga)
+        #[arg(long)]
+        force: bool,
     },
     /// Run a single consolidation pass (Hot → Warm)
     Consolidate,
@@ -392,33 +395,66 @@ async fn main() -> Result<()> {
     let _log_guard = init_logging();
 
     let cli = Cli::parse();
-    let config = AppConfig::load_or_default(cli.config.as_deref()).context("load config")?;
+    // `init` es el único comando que puede correr sin configuración: es el que la crea.
+    // Para el resto, un `--config` que apunta a un fichero inexistente es un error a
+    // propósito (mejor eso que escribir en la base de datos equivocada) — pero ese mismo
+    // error dejaba a `init` sin poder crear nada en una ruta nueva, que es justo su
+    // trabajo. Un fichero que existe pero no parsea sigue siendo un error también aquí:
+    // sobrescribirlo con los valores por defecto sería peor que fallar.
+    let creating = matches!(cli.cmd, Some(Cmd::Init { .. }))
+        && cli.config.as_deref().is_some_and(|p| !p.exists());
+    let config = if creating {
+        AppConfig::default()
+    } else {
+        AppConfig::load_or_default(cli.config.as_deref()).context("load config")?
+    };
 
     match cli.cmd.unwrap_or(Cmd::Chat {
         session: "default".into(),
         no_stream: false,
     }) {
-        Cmd::Init { identity } => {
-            let mut cfg = AppConfig::default();
-            if let Some(id) = identity {
+        // `init` NO pisa una configuración que ya existe.
+        //
+        // Antes partía de `AppConfig::default()` —ignorando por completo la config
+        // cargada— y escribía la plantilla encima sin preguntar. Dos daños:
+        //
+        // 1. Se perdía lo que hubiera dentro. `scripts/install.sh` escribe el config con
+        //    la clave de cifrado que le acaba de enseñar al usuario, el embedder y el
+        //    proveedor de LLM, y justo después llama a `mnemos --config <ese fichero>
+        //    init`: el asistente entero se borraba a sí mismo. El usuario guardaba una
+        //    clave de cifrado que no estaba en ninguna parte y creía tener sus recuerdos
+        //    cifrados.
+        // 2. Como también se descartaba `data_dir`, la base de datos se inicializaba en
+        //    `~/.mnemos/mnemos` aunque el config dijera otra cosa.
+        //
+        // Ahora se parte de la configuración cargada y solo se escribe la plantilla si no
+        // hay fichero. `--force` para regenerarlo a sabiendas.
+        Cmd::Init { identity, force } => {
+            let mut cfg = config;
+            if let Some(id) = &identity {
                 cfg.identity = id.clone();
             }
-            // Write a full annotated config instead of bare defaults
-            let path = cli
-                .config
-                .as_deref()
-                .map(PathBuf::from)
-                .unwrap_or_else(AppConfig::default_path);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+            let path = cli.config.clone().unwrap_or_else(AppConfig::default_path);
+            if path.exists() && !force {
+                println!("config already at {} (left untouched)", path.display());
+                if identity.is_some() && cfg.identity != AppConfig::default().identity {
+                    println!(
+                        "note: --identity applies to this memory only; edit `identity:` \
+                         in the config file to make it permanent"
+                    );
+                }
+            } else {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let identity_name = cfg.identity.clone();
+                let data_dir = cfg.mnemos.data_dir.display().to_string();
+                std::fs::write(
+                    &path,
+                    mnemos_core::config::annotated_template(&identity_name, &data_dir),
+                )?;
+                println!("wrote config to {}", path.display());
             }
-            let identity_name = cfg.identity.clone();
-            let data_dir = cfg.mnemos.data_dir.display().to_string();
-            std::fs::write(
-                &path,
-                mnemos_core::config::annotated_template(&identity_name, &data_dir),
-            )?;
-            println!("wrote config to {}", path.display());
 
             // Seed identity from local SOUL.md / USER.md if present.
             let app = App::boot(cfg).await?;
