@@ -17,6 +17,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > binario que descargar.
 
 ### Added
+- `scripts/install-test.sh` + job `installer` en CI: el instalador se prueba como
+  se usa, por un pipe y sin terminal, sin tocar la red.
+- Tests para `crates/second-brain`, que no tenía ninguno pese a leer ficheros del
+  disco del usuario y escribirlos en la memoria (7), y para `mnemos init` sobre el
+  binario real (4) y la resolución de la clave de cifrado (5).
 - **MCP over HTTP.** `mnemos serve` now speaks the MCP Streamable HTTP transport on
   `POST /mcp` (stateless: one JSON-RPC message or batch per request, notifications
   get `202`, `GET` is `405`, `DELETE` is `204`). Same `dispatch` as stdio, so there
@@ -237,6 +242,43 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   no consumer in CI or in any documented build since.
 
 ### Fixed
+- **`curl | bash` no podía instalar Mnemos.** Es la única instalación que documenta
+  el README y nunca la había probado nadie: ejecutado por un pipe, la entrada
+  estándar de bash *es el propio script*, así que cada `read` del asistente se comía
+  la línea siguiente del instalador en vez de esperar al usuario. Con 19 preguntas,
+  el config que salía era literalmente `identity: "IDENTITY="${IDENTITY:-mnemos}""`
+  y sin la clave de cifrado que el instalador acababa de enseñar en pantalla. Ahora
+  se pregunta por `/dev/tty`, y sin terminal (CI, Docker sin `-t`) cada respuesta
+  cae a su valor por defecto, que es lo que hacía falta para una instalación
+  desatendida. `scripts/install-test.sh` lo ejecuta como lo ejecuta un usuario —por
+  un pipe, sin terminal, con `curl` y `mnemos` de mentira— y corre en CI.
+- El instalador **moría en silencio absoluto** cuando no había release: `grep
+  '"tag_name"'` devolvía 1, `set -euo pipefail` mataba el script, y el `fatal
+  "Could not fetch latest release tag…"` de la línea siguiente —escrito exactamente
+  para ese caso— no llegaba a ejecutarse. Exit 1 sin una sola línea de explicación.
+- **`mnemos init` borraba la configuración recién escrita.** Partía de
+  `AppConfig::default()`, ignorando la config cargada, y sobrescribía el fichero:
+  el instalador escribía la clave de cifrado, el embedder y el proveedor de LLM, y
+  el paso siguiente los borraba. El usuario guardaba una clave que no estaba en
+  ninguna parte creyendo tener sus recuerdos cifrados. Como también se descartaba
+  `data_dir`, la base se creaba en `~/.mnemos/mnemos` dijera lo que dijera el
+  config. `init` ya no toca un fichero existente (`--force` para regenerarlo), y
+  `--config` a una ruta nueva ya no aborta antes de poder crearla.
+- `MNEMOS_KEY=` vacía impedía arrancar ("encryption key must be 64 hex chars, got
+  0") en vez de significar "sin clave". Bastaba un perfil de shell o una unit de
+  systemd. Vacío se trata como no puesto; los espacios alrededor de una clave válida
+  se recortan.
+- `second-brain` respetaba `max_file_bytes` solo en el escaneo inicial, no en
+  `index_file` — que es por donde entra todo lo que llega por el watcher. Un fichero
+  enorme guardado en una carpeta vigilada se leía entero a memoria. Y `allows()`
+  distinguía mayúsculas, así que `NOTAS.MD` no se indexaba y `notas.md` sí.
+- Release: una clave de updater ausente o malformada tumbaba el job entero y no se
+  publicaba ningún bundle de escritorio. Sin clave utilizable se compila sin
+  artefactos de updater y se avisa, en vez de no publicar nada.
+- El servidor de mentira de los tests de `llm-router` contestaba sin leer la
+  petición; en Windows eso manda un RST y el cliente ve un error de conexión en vez
+  de la respuesta, con lo que `attaches_to_a_running_engine_without_spawning`
+  fallaba solo allí.
 - Desktop app built with plain `cargo build --release -p mnemos-tauri` shipped a binary
   pointing at `devUrl` (:5173) instead of the embedded `ui/dist`, so the window showed
   "Could not connect to localhost: Connection refused" unless a Vite dev server happened
