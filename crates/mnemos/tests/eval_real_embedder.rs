@@ -252,6 +252,62 @@ async fn eval_core_recall_real_embedder() {
 #[cfg(feature = "fastembed")]
 const CORE_REAL_HYBRID_FLOOR: f32 = 0.83;
 
+/// Latencia de un recall **como corre en producción**: con el modelo ONNX de verdad.
+///
+/// `tests/latency.rs` mide el motor —SQLite, KNN, RRF— con `HashEmbedder`, porque es lo
+/// que Mnemos controla y lo que puede regresionar. Pero el número que vive un agente
+/// incluye calcular el embedding de la consulta con el modelo real, que en esta máquina
+/// son unos 8 ms y no depende de Mnemos sino de la CPU. Aquí se mide el total, que es la
+/// cifra honesta para la promesa "por debajo de 100 ms".
+///
+/// No lleva `assert` de presupuesto a propósito: en el runner de CI el modelo tarda lo
+/// que tarda, y convertir eso en un gate sería medir la máquina, no el producto.
+#[cfg(feature = "fastembed")]
+#[tokio::test]
+async fn eval_recall_latency_with_the_real_model() {
+    if !should_run() {
+        eprintln!("SKIP eval_recall_latency_with_the_real_model — set MNEMOS_EVAL_REAL=1 to run");
+        return;
+    }
+    use mnemos::RecallOptions;
+    use std::time::Instant;
+
+    let (_d, store) = build_real_store(&common::recall_corpus_large(), true).await;
+    let opts = RecallOptions {
+        k: 5,
+        touch: false,
+        ..Default::default()
+    };
+    let queries = [
+        "layers of the memory engine",
+        "what language should I answer in",
+        "base de datos embebida SQLite",
+        "vector similarity nearest neighbor cosine",
+    ];
+
+    for q in &queries {
+        store.recall_facts(q, &opts).await.unwrap(); // calentamiento
+    }
+    let mut samples = Vec::new();
+    for _ in 0..10 {
+        for q in &queries {
+            let t = Instant::now();
+            store.recall_facts(q, &opts).await.unwrap();
+            samples.push(t.elapsed());
+        }
+    }
+    samples.sort();
+    let p50 = samples[samples.len() / 2];
+    let p95 = samples[(samples.len() as f64 * 0.95) as usize];
+    println!(
+        "\n  recall_facts con {} ({} facts):\n    p50 {:.2?}   p95 {:.2?}   presupuesto de producto 100 ms\n",
+        mnemos::embeddings::fastembed_local::LocalEmbedder::DEFAULT_MODEL_ID,
+        common::recall_corpus_large().len(),
+        p50,
+        p95
+    );
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Suite 1: monolingual EN baseline — same language as corpus
 // ─────────────────────────────────────────────────────────────────────────────
