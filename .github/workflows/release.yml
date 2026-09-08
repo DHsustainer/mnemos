@@ -203,9 +203,32 @@ jobs:
             cargo tauri build --target ${{ matrix.target }}
           fi
 
+      # Solo los instaladores, no el árbol entero de `bundle/`.
+      #
+      # `bundle/**/*` parecía razonable y no lo era: dentro de `bundle/appimage/` vive el
+      # AppDir con el que se construye el AppImage —todas las bibliotecas del sistema que
+      # lleva dentro— así que la release se llenó de 213 ficheros como `libgtk-3.so.0`,
+      # `im-cedilla.so`, `libicudata.so.74` o `debian-binary`. Además de dejar la página
+      # de descargas inservible, esa avalancha tumbó el propio job: una de las subidas se
+      # cruzó consigo misma y devolvió "Not Found" al actualizar los metadatos del asset.
+      #
+      # Se nombra lo que se publica. `action-gh-release` no falla por un patrón que no
+      # case, así que la misma lista vale para las tres plataformas.
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: |
-            app-tauri/target/${{ matrix.target }}/release/bundle/**/*
+            app-tauri/target/${{ matrix.target }}/release/bundle/deb/*.deb
+            app-tauri/target/${{ matrix.target }}/release/bundle/rpm/*.rpm
+            app-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
+            app-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage.sig
+            app-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            app-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz
+            app-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz.sig
+            app-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi
+            app-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi.zip
+            app-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi.zip.sig
+            app-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
+            app-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.nsis.zip
+            app-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.nsis.zip.sig
