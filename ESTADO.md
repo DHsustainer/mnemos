@@ -13,23 +13,31 @@
 > `sin verificar`. Si al abrirlo la fecha de la última verificación es vieja, lo
 > primero es re-correr el bloque [Verificación](#verificación) y actualizar.
 
-**Última verificación completa:** 2026-09-07 · `v0.2.0` · rama `main`
+**Última verificación completa:** 2026-09-07 (noche) · `v0.2.0` · rama `main`
 
 ---
 
 ## Veredicto en una línea
 
-El motor está hecho y probado (195 tests Rust + 26 de UI en verde) y CI por fin
-mira todo lo que hay que mirar. Con `v0.2.0` publicado, lo que falta ya no es
-plomería: es **verificar el camino del usuario nuevo de punta a punta** y
-**empezar el pilar del modelo de usuario** de la capa Cold, que sigue sin tocar.
+El motor está hecho y probado (204 tests Rust + 26 de UI en verde) y CI por fin
+mira todo lo que hay que mirar. Lo que se creía hecho y no lo estaba es **el camino
+del usuario nuevo**: `curl | bash` no podía funcionar —las preguntas del asistente se
+comían el propio script, y `mnemos init` borraba la configuración recién escrita, clave
+de cifrado incluida—. Eso ya está arreglado y con tests que lo vigilan; falta que exista
+una release de verdad para probarlo contra ella. Después, **el pilar del modelo de
+usuario** de la capa Cold, que sigue sin tocar.
 
 ---
 
 ## 1. Lo que está roto ahora mismo
 
-**Nada bloqueante.** Los seis bloqueantes del 2026-09-07 están cerrados y
-verificados; quedan aquí con su cierre para que no se repitan.
+**Una cosa: no existe ninguna release.** El tag `v0.2.0` está empujado pero el workflow
+falló y no publicó nada, así que `install.sh` no tiene qué descargar. Es B2, que sigue
+abierto (ver su fila). Todo lo demás de esta sección está cerrado y verificado.
+
+Los seis bloqueantes del 2026-09-07 quedan aquí con su cierre para que no se repitan.
+B7–B10 son de la sesión de la noche: los cuatro salieron de recorrer el camino del
+usuario nuevo a mano, y ninguno se veía desde los tests que había.
 
 | # | Qué era | Cómo se cerró |
 |---|---|---|
@@ -39,6 +47,10 @@ verificados; quedan aquí con su cierre para que no se repitan.
 | B4 | CI nunca corría `npm test`: los 26 tests de vitest existían y nadie los miraba. | Paso `Test` añadido al job `ui`, ahora `tauri UI test + build`. |
 | B5 | CI nunca corría los tests de `app-tauri` (crate excluido del workspace; bundle solo en `workflow_dispatch`). | Paso `Test (app-tauri)` en el job `workspace`, en Linux, que es donde ya están las deps de GTK/WebKit. |
 | B6 | La calidad semántica no se medía: los 3 tests tras `#![cfg(feature = "fastembed")]` compilaban a **cero tests** y CI solo hacía `check`. | Job nuevo `embeddings` con `--features fastembed` + `MNEMOS_EVAL_REAL=1` y el modelo cacheado. **7 tests que antes eran invisibles** ahora corren: alineación cross-lingüe ES↔EN, vectores por IPC bit a bit, y los 5 evals reales. |
+| B7 | **`curl \| bash` no podía instalar nada.** Por un pipe, la entrada estándar de bash es el propio script: los 19 `read` del asistente se comían la línea siguiente del instalador. El config que salía era literalmente `identity: "IDENTITY="${IDENTITY:-mnemos}""`, sin clave de cifrado. | Se pregunta por `/dev/tty`; sin terminal, cada respuesta cae a su valor por defecto. Test de regresión `scripts/install-test.sh` + job `installer` en CI. |
+| B8 | El instalador **moría en silencio absoluto** (exit 1, ni una línea) sin release publicada: `grep '"tag_name"'` devolvía 1 y `set -euo pipefail` mataba el script justo antes del `fatal` escrito para ese caso. | `\|\| true` en la sustitución. Cubierto por el mismo test. |
+| B9 | **`mnemos init` borraba la configuración** que el instalador acababa de escribir: partía de `AppConfig::default()` y sobrescribía el fichero. Se perdían la clave de cifrado (que el usuario ya había guardado), el embedder y el LLM; y como también se descartaba `data_dir`, la base se creaba en `~/.mnemos/mnemos` dijera lo que dijera el config. | `init` parte de la config cargada y no toca un fichero existente; `--force` para regenerarla a sabiendas. 4 tests sobre el binario real. |
+| B10 | `MNEMOS_KEY=` **vacía impedía arrancar** ("must be 64 hex chars, got 0") en vez de significar "sin clave". Un perfil de shell o una unit de systemd bastaban. | Vacío = no puesto, y los espacios alrededor de una clave válida se recortan. 5 tests. |
 
 ## 2. Lo que hay (verificado)
 
@@ -46,20 +58,21 @@ verificados; quedan aquí con su cierre para que no se repitan.
 
 | Pieza | Líneas | Tests | Estado |
 |---|---:|---:|---|
-| `crates/mnemos` — motor 3 capas, vectores, cifrado, consolidación | 9 242 | 113 | ✅ |
+| `crates/mnemos` — motor 3 capas, vectores, cifrado, consolidación | 9 253 | 118 | ✅ |
 | `crates/mnemos-core` — MCP (stdio + HTTP), HTTP REST, config, sync, health | 5 301 | 45 | ✅ |
 | `crates/llm-router` — 6 proveedores + motor local | 1 980 | 13 | ✅ |
 | `crates/agent-core` — contexto, tooling, sintetizador | 1 407 | 8 | ✅ |
 | `crates/mcp-client` — cliente MCP saliente | 1 018 | 1 | ⚠️ apenas probado |
 | `crates/skills` — loader + registry (formato Agent Skills) | 508 | 6 | ✅ |
-| `crates/second-brain` — indexer + watcher | 226 | 0 | ⚠️ **sin ningún test** |
-| `cli` — binario `mnemos` + dashboard TUI | 1 839 | 2 | ⚠️ apenas probado |
+| `crates/second-brain` — indexer + watcher | 244 | 7 | ✅ |
+| `cli` — binario `mnemos` + dashboard TUI | 1 861 | 6 | ⚠️ el TUI y `serve` siguen sin probar |
 | `app-tauri` (Rust) | 1 350 | 9 | ✅ (fuera de CI, ver B5) |
 | `app-tauri/ui` (React 19 + TS) | 7 525 | 26 | ✅ (fuera de CI, ver B4) |
 
-**Totales verificados hoy:** 188 tests Rust del workspace (195 con `fastembed`,
-que activa 7 evals del embedder real) + 9 de `app-tauri` + 26 de vitest, **todos
-en verde**. `cargo fmt --check` y `cargo clippy --workspace --all-targets -D warnings`, limpios.
+**Totales verificados hoy:** 204 tests Rust del workspace (211 con `fastembed`,
+que activa 7 evals del embedder real) + 9 de `app-tauri` + 26 de vitest + 3 del
+instalador, **todos en verde**. `cargo fmt --check` y
+`cargo clippy --workspace --all-targets -D warnings`, limpios.
 
 ### Capacidades cerradas
 
@@ -83,11 +96,15 @@ para el dominio de instalación.
 
 ## 3. En curso / sin commitear
 
-- `scripts/ingest/` (sin trackear) — 3 scripts Python de arranque en frío:
-  `load_claude_memories.py`, `load_opencode_hermes.py`, `load_orca.py`.
-  **Decisión pendiente:** o se commitean con su README (son exactamente el
-  "arranque en frío" que pide el roadmap) o se sacan del repo. Hoy están en
-  tierra de nadie.
+**Nada.** El árbol de trabajo está limpio (`git status` sin cambios).
+
+`scripts/ingest/` se sacó del repo el 2026-09-07: los 3 scripts cargaban memorias
+desde fuentes de una máquina concreta (rutas absolutas `/home/dhsustainer/…`, la
+`opencode.db` del usuario, su `orca-data.json`, sus memorias de Claude Code). No
+eran una herramienta del producto, así que viven en
+`~/.local/share/mnemos/ingest/` con su README. El "arranque en frío" que pide el
+roadmap sigue por escribir, y cuando se escriba será sin rutas hardcodeadas, con
+`--dry-run` y detectando las fuentes en vez de suponerlas.
 
 ---
 
@@ -105,12 +122,19 @@ H5 el cierre.
 - [x] Meter `app-tauri` en los tests de CI (B5).
 - [x] Correr `cargo test --features fastembed` en CI (B6) — job `embeddings`.
 - [x] Fijar versión **0.2.0**, cerrar `[Unreleased]` del CHANGELOG y taguear `v0.2.0`.
+- [x] Arreglar el instalador: `curl | bash` no podía funcionar (B7, B8) y
+      `mnemos init` deshacía lo que el instalador configuraba (B9, B10).
+- [x] Probar el instalador como se usa —por un pipe, sin terminal— con `curl` y
+      `mnemos` de mentira: `scripts/install-test.sh`, en CI (job `installer`).
 - [ ] **Verificar que el workflow de release termina verde** y publica los 5 binarios.
       El tag está empujado; hasta que la release exista de verdad, B2 no está cerrado.
-- [ ] Verificar el camino completo de un usuario nuevo: `curl | bash` en una
-      máquina limpia → `mnemos doctor` verde → `mnemos mcp install claude-code`
-      → el agente recuerda. **Sin esto, H1 no está hecho.**
-- [ ] Decidir qué pasa con `scripts/ingest/` (§3).
+      El fallo conocido (clave de updater malformada tumbando el job entero) ya no
+      bloquea: sin clave utilizable el bundle sale sin artefactos de updater.
+- [ ] Verificar el camino completo de un usuario nuevo **contra una release real**:
+      `curl | bash` en una máquina limpia → `mnemos doctor` verde →
+      `mnemos mcp install claude-code` → el agente recuerda. Lo que hoy está probado
+      es todo el camino menos la descarga. **Sin esto, H1 no está hecho.**
+- [x] Decidir qué pasa con `scripts/ingest/`: fuera del repo (§3).
 
 ### H2 — Que el sistema sea honesto sobre sí mismo
 
@@ -119,7 +143,8 @@ H5 el cierre.
 - [ ] Ampliar el corpus de recall **por encima del pool** de candidatos, para que
       el híbrido tenga que discriminar de verdad y no gane por cobertura.
 - [ ] Evals de recall sobre **Cold / core**, no solo Warm.
-- [ ] Tests para `second-brain` (hoy 0) y para el `cli` más allá de los 2 actuales.
+- [x] Tests para `second-brain` (0 → 7) y para el `cli` (2 → 6).
+- [ ] Tests para el dashboard TUI y para `serve`, que siguen sin ninguno.
 - [ ] **Benchmark Raspberry Pi vs servidor**: latencia y memoria con números.
 - [ ] **Presupuesto de latencia <100 ms** en el recall, medido y fijado como gate.
 
@@ -198,10 +223,11 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cargo fmt --all -- --check                              # ✅
 cargo clippy --workspace --all-targets -- -D warnings   # ✅ limpio
 cargo check --workspace --all-targets                   # ✅
-cargo test --workspace                                  # ✅ 188 passed, 0 failed
-MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed   # ✅ 120 passed (7 solo aquí)
+cargo test --workspace                                  # ✅ 204 passed, 0 failed
+bash scripts/install-test.sh                            # ✅ 3/3 (instalador por pipe)
+MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed   # ✅ 125 passed (7 solo aquí)
 (cd app-tauri && cargo test)                            # ✅ 9 passed
 (cd app-tauri/ui && npm test)                           # ✅ 26 passed
-git tag                                                 # ✅ v0.2.0
+git tag                                                 # ✅ v0.2.0 (sin release publicada aún)
 ls LICENSE                                              # ✅ Apache-2.0
 ```
