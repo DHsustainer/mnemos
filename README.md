@@ -70,6 +70,21 @@ curl -L https://github.com/DHsustainer/mnemos/releases/latest/download/mnemos-x8
   -o ~/.local/bin/mnemos && chmod +x ~/.local/bin/mnemos
 ```
 
+En Windows (PowerShell) — el `curl | bash` de arriba es solo para Linux y macOS:
+
+```powershell
+$url = "https://github.com/DHsustainer/mnemos/releases/latest/download/mnemos-x86_64-pc-windows-msvc.exe"
+Invoke-WebRequest $url -OutFile "$env:LOCALAPPDATA\Programs\mnemos.exe"
+```
+
+Cada binario se publica con su `.sha256` al lado. Comprobarlo antes de ejecutarlo es
+la diferencia entre confiar en GitHub y confiar en tu red — el instalador lo hace solo:
+
+```bash
+curl -LO https://github.com/DHsustainer/mnemos/releases/latest/download/mnemos-x86_64-unknown-linux-gnu.sha256
+sha256sum -c mnemos-x86_64-unknown-linux-gnu.sha256
+```
+
 Verifica la instalación:
 
 ```bash
@@ -88,7 +103,10 @@ El instalador `curl | bash` incluye una configuración guiada interactiva. Si in
 mnemos init
 ```
 
-Esto genera un archivo de configuración anotado en `~/.mnemos/config.yaml`.
+Esto genera un archivo de configuración anotado en `~/.mnemos/config.yaml`. **No pisa
+uno que ya exista**: si lo hay, lo dice y no lo toca. Para regenerar la plantilla a
+sabiendas —perdiendo lo que hubiera dentro, clave de cifrado incluida— `mnemos init
+--force`.
 
 ### Configuración manual
 
