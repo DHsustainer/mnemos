@@ -27,6 +27,11 @@ fn run(home: &Path, args: &[&str]) -> (bool, String) {
     let out = Command::new(BIN)
         .args(args)
         .env("HOME", home)
+        // En Windows `dirs::home_dir()` mira `USERPROFILE`, no `HOME`: sin esto, el caso
+        // que crea una config nueva inicializaría la base en el perfil real de quien
+        // corra los tests, y la comprobación de "no en el directorio por defecto" sería
+        // cierta por accidente.
+        .env("USERPROFILE", home)
         .env_remove("MNEMOS_KEY")
         .output()
         .expect("lanzar mnemos");
