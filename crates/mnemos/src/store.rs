@@ -12,6 +12,7 @@ use crate::recall::{Recall, RecallOptions};
 use crate::sessions::SessionStore;
 use crate::tier::HeatStore;
 use crate::types::{CoreMemory, Fact};
+use crate::user_model::UserModelStore;
 use crate::vec::{SearchHit, VecStore};
 use crate::warm::WarmStore;
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,7 @@ const MIGRATION_SQL_6: &str = include_str!("../migrations/006_tombstones.sql");
 // Migration 7 adds a column, so the ALTER lives in Rust (apply_distillation_migration);
 // the file only carries the index.
 const MIGRATION_SQL_7: &str = include_str!("../migrations/007_consolidation_attempts.sql");
+const MIGRATION_SQL_8: &str = include_str!("../migrations/008_user_model.sql");
 
 /// Nombre de la colección de vectores (y de calor) de los Warm facts.
 pub const FACTS_COLLECTION: &str = "facts";
@@ -164,6 +166,7 @@ pub struct Mnemos {
     vectors: VecStore,
     brain: BrainStore,
     heat: HeatStore,
+    user_model: UserModelStore,
     cipher: Option<Cipher>,
 }
 
@@ -245,6 +248,10 @@ impl Mnemos {
         // Migration 7: distillation bookkeeping — column in Rust, then its index.
         apply_distillation_migration(&pool).await?;
         sqlx::raw_sql(MIGRATION_SQL_7).execute(&pool).await?;
+        // Migración 8: el modelo de usuario. Crea las tablas vacías y con el aprendizaje
+        // apagado, así que abrir una base existente con esta versión no aprende nada de
+        // nadie: hay que pedirlo.
+        sqlx::raw_sql(MIGRATION_SQL_8).execute(&pool).await?;
 
         // Build cipher: MNEMOS_KEY env var takes precedence over config field.
         //
@@ -277,6 +284,7 @@ impl Mnemos {
         let cold = ColdStore::new(pool.clone(), cipher.clone());
         let sessions = SessionStore::new(pool.clone());
         let brain = BrainStore::new(pool.clone(), cipher.clone());
+        let user_model = UserModelStore::new(pool.clone(), cipher.clone());
         let heat = HeatStore::new(pool.clone());
 
         // Brute-force vector store sharing the same SQLite pool. Always available;
@@ -293,6 +301,7 @@ impl Mnemos {
             embedder,
             vectors,
             brain,
+            user_model,
             heat,
             cipher,
         })
@@ -329,6 +338,13 @@ impl Mnemos {
         &self.brain
     }
     /// Calor de uso por memoria (LFRU). Ver `crate::tier`.
+    /// El modelo de usuario. Se expone como los demás almacenes, pero **ninguna** ruta de
+    /// recuperación lo consulta: los rasgos ordenan lo que se recupera, nunca son ellos lo
+    /// recuperado (regla 4). Lo garantiza `user_model_never_leaks_into_recall`.
+    pub fn user_model(&self) -> &UserModelStore {
+        &self.user_model
+    }
+
     pub fn heat(&self) -> &HeatStore {
         &self.heat
     }

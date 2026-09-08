@@ -22,6 +22,7 @@ pub mod store;
 pub mod tier;
 pub mod tombstone;
 pub mod types;
+pub mod user_model;
 pub mod warm;
 
 pub mod vec;
