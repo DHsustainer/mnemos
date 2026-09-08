@@ -117,7 +117,7 @@ mano y de escribir los tests que faltaban, y ninguno se veía desde los tests qu
 
 | Pieza | Líneas | Tests | Estado |
 |---|---:|---:|---|
-| `crates/mnemos` — motor 3 capas, vectores, cifrado, consolidación | 9 253 | 126 | ✅ |
+| `crates/mnemos` — motor 3 capas, vectores, cifrado, consolidación, modelo de usuario | 9 640 | 143 | ✅ |
 | `crates/mnemos-core` — MCP (stdio + HTTP), HTTP REST, config, sync, health | 5 301 | 45 | ✅ |
 | `crates/llm-router` — 6 proveedores + motor local | 1 980 | 13 | ✅ |
 | `crates/agent-core` — contexto, tooling, sintetizador | 1 407 | 8 | ✅ |
@@ -128,7 +128,7 @@ mano y de escribir los tests que faltaban, y ninguno se veía desde los tests qu
 | `app-tauri` (Rust) | 1 350 | 9 | ✅ (fuera de CI, ver B5) |
 | `app-tauri/ui` (React 19 + TS) | 7 525 | 26 | ✅ (fuera de CI, ver B4) |
 
-**Totales verificados hoy:** 227 tests Rust del workspace (235 con `fastembed`,
+**Totales verificados hoy:** 244 tests Rust del workspace (252 con `fastembed`,
 que activa 7 evals del embedder real) + 9 de `app-tauri` + 26 de vitest + 3 del
 instalador, **todos en verde**. `cargo fmt --check` y
 `cargo clippy --workspace --all-targets -D warnings`, limpios.
@@ -239,20 +239,32 @@ H5 el cierre.
       **pendiente**: ×8 de corpus da ×7,6 (release) y ×7,5 (debug), o sea KNN lineal.
       Dato curioso: a esta escala FTS5 (3,3 ms) es más lento que el KNN coseno (0,7 ms).
 
-### H3 — El foso: la capa Cold como modelo de usuario
+### H3 — El foso: la capa Cold como modelo de usuario *(en marcha)*
 
-> El roadmap lo marca como **PILAR** y exige cimientos primero: evals (✅) y
-> procedencia+citas (✅). Los cimientos ya están: **esto ya se puede empezar.**
+> El roadmap lo marca como **PILAR** y exigía cimientos primero: evals (✅) y
+> procedencia+citas (✅). Con Cold medido el 2026-09-08 (42% → 100% con el embedder
+> real), los cimientos estaban puestos y esto arrancó.
 
-- [ ] Aprender **preferencias**, **entidades recurrentes** y **patrones** —
-      observable, nunca inferencia psicológica.
-- [ ] Regla 1 · **Fiel con evidencia**: cada rasgo cita los episodios que lo
-      sustentan, con confianza, inspeccionable.
-- [ ] Regla 2 · **Transparente y editable**: ver, editar, borrar y **apagar** el
-      aprendizaje. El modelo es del usuario.
-- [ ] Regla 3 · **Corregible**: evidencia contraria actualiza el rasgo
-      (conflict-on-write + decay), no se fosiliza.
-- [ ] Regla 4 · **Neutral**: solo mejora el recall. Nunca targeting.
+> **Empezado el 2026-09-08.** `crates/mnemos/src/user_model.rs` + migración 008.
+> El almacén de rasgos y las cuatro reglas están hechos y probados (17 tests).
+> Falta que **aprenda solo** (extracción desde episodios) y que el modelo **pague**
+> (ranking, síntesis, recall proactivo).
+
+- [x] Las tres clases de rasgo existen y son **observables**: `Preference`, `Entity`,
+      `Pattern`. No hay una cuarta para "cómo es" porque eso no se observa, se supone.
+- [ ] **Aprenderlos solo**, extrayéndolos de episodios y hechos. Hoy los rasgos se
+      registran llamando a `observe()`; nadie los deriva todavía.
+- [x] Regla 1 · **Fiel con evidencia**: `observe()` rechaza un rasgo sin citas, la
+      evidencia se acumula sin repetir **incluida la contraria**, y `explain()` lo dice
+      en una frase.
+- [x] Regla 2 · **Transparente y editable**: ver, corregir, borrar uno, borrar todo y
+      apagar. **Apagado de fábrica.** Apagar no borra: son dos decisiones distintas.
+- [x] Regla 3 · **Corregible**: contradecir baja la confianza más rápido de lo que
+      confirmar la sube; una observación suelta no derriba lo visto ocho veces, la
+      insistencia sí; y bajo un umbral el rasgo se abandona.
+- [x] Regla 4 · **Neutral**: los rasgos viven en otra tabla y ninguna ruta de recall los
+      lee. El test los busca por `recall_facts`, `recall_core`, los dos híbridos, la
+      búsqueda keyword y el export.
 - [ ] El pago: ranking según contexto, síntesis personalizada, recall proactivo
       **opt-in**.
 - [ ] **Razonamiento temporal/episódico** expuesto como herramientas:
@@ -314,7 +326,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cargo fmt --all -- --check                              # ✅
 cargo clippy --workspace --all-targets -- -D warnings   # ✅ limpio
 cargo check --workspace --all-targets                   # ✅
-cargo test --workspace --release                        # ✅ 227 passed, 0 failed
+cargo test --workspace --release                        # ✅ 244 passed, 0 failed
 bash scripts/install-test.sh                            # ✅ 3/3 (instalador por pipe)
 MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed   # ✅ 135 passed (10 solo aquí)
 (cd app-tauri && cargo test)                            # ✅ 9 passed
