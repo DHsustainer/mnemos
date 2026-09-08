@@ -108,7 +108,7 @@ jobs:
       - name: Sintaxis
         run: bash -n scripts/install.sh
       - name: Shellcheck
-        run: shellcheck -S warning scripts/install.sh scripts/install-test.sh
+        run: shellcheck -S warning scripts/install.sh scripts/install-test.sh scripts/update-desktop.sh
       - name: Test de regresión
         run: bash scripts/install-test.sh
 
