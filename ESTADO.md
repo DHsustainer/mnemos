@@ -128,7 +128,8 @@ mano y de escribir los tests que faltaban, y ninguno se veía desde los tests qu
 | `app-tauri` (Rust) | 1 350 | 9 | ✅ (fuera de CI, ver B5) |
 | `app-tauri/ui` (React 19 + TS) | 7 525 | 26 | ✅ (fuera de CI, ver B4) |
 
-**Totales verificados hoy:** 256 tests Rust del workspace (264 con `fastembed`,
+**Totales verificados hoy:** 262 tests Rust del workspace (170 en `mnemos` con
+`fastembed`,
 que activa 7 evals del embedder real) + 9 de `app-tauri` + 26 de vitest + 3 del
 instalador, **todos en verde**. `cargo fmt --check` y
 `cargo clippy --workspace --all-targets -D warnings`, limpios.
@@ -246,9 +247,9 @@ H5 el cierre.
 > real), los cimientos estaban puestos y esto arrancó.
 
 > **Empezado el 2026-09-08.** `crates/mnemos/src/user_model.rs` + migración 008.
-> El almacén, las cuatro reglas, la extracción automática y el CLI están hechos y
-> probados (29 tests). Falta que el modelo **pague**: ranking según contexto, síntesis
-> personalizada y recall proactivo. Y el razonamiento temporal.
+> El almacén, las cuatro reglas, la extracción automática, el CLI y el **ranking
+> personalizado** están hechos y probados (35 tests). Falta la síntesis personalizada,
+> el recall proactivo y el razonamiento temporal.
 
 - [x] Las tres clases de rasgo existen y son **observables**: `Preference`, `Entity`,
       `Pattern`. No hay una cuarta para "cómo es" porque eso no se observa, se supone.
@@ -271,8 +272,13 @@ H5 el cierre.
 - [x] Regla 4 · **Neutral**: los rasgos viven en otra tabla y ninguna ruta de recall los
       lee. El test los busca por `recall_facts`, `recall_core`, los dos híbridos, la
       búsqueda keyword y el export.
-- [ ] El pago: ranking según contexto, síntesis personalizada, recall proactivo
-      **opt-in**.
+- [x] El pago · **ranking según contexto**. `RecallOptions.personalize` (apagado por
+      defecto, opt-in por llamada, también en MCP) deja que los rasgos reordenen lo
+      recuperado. El empujón es relativo al mejor resultado —los scores de RRF dependen
+      del pool— y con peso 0,5 desempata entre parecidos sin derribar a un ganador claro.
+      Coste: 5,87 → 6,65 ms de p95, medido en el gate de latencia.
+- [ ] El pago · **síntesis personalizada** (daily notes / insights) y **recall proactivo**
+      opt-in. Sin empezar.
 - [ ] **Razonamiento temporal/episódico** expuesto como herramientas:
       *"¿qué sabía en la fecha X?"*, *"¿cómo evolucionó mi entendimiento de Y?"*.
 
@@ -332,9 +338,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cargo fmt --all -- --check                              # ✅
 cargo clippy --workspace --all-targets -- -D warnings   # ✅ limpio
 cargo check --workspace --all-targets                   # ✅
-cargo test --workspace --release                        # ✅ 256 passed, 0 failed
+cargo test --workspace --release                        # ✅ 262 passed, 0 failed
 bash scripts/install-test.sh                            # ✅ 3/3 (instalador por pipe)
-MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed   # ✅ 135 passed (10 solo aquí)
+MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed   # ✅ 170 passed
 (cd app-tauri && cargo test)                            # ✅ 9 passed
 (cd app-tauri/ui && npm test)                           # ✅ 26 passed
 gh release view v0.2.0 --json assets                     # ✅ 15 assets (5 CLI + 5 sha256 + 5 instaladores)
