@@ -138,8 +138,14 @@ H5 el cierre.
 
 ### H2 — Que el sistema sea honesto sobre sí mismo
 
-- [ ] **Tests de no-pérdida de datos**: probar que consolidación, decay y forget
-      nunca pierden lo que debían conservar. *(Roadmap §Calidad)*
+- [x] **Tests de no-pérdida de datos** *(la casilla estaba sin marcar, pero los tests
+      llevaban tiempo escritos)*: `crates/mnemos/tests/invariants.rs`, 11 tests —
+      el olvido no vuelve por ningún camino de lectura ni tras reabrir, `export→import`
+      conserva ids y fechas, importar dos veces no duplica, las lápidas sobreviven a un
+      ciclo de sync completo y no borran de más, lo confiable aguanta 25 ciclos de
+      consolidación + decay, y la consolidación no purga episodios vivos. El episodio
+      expirado que **no** se destila tampoco se pierde: se queda en backlog
+      (`integration.rs`). Verificado: `cargo test -p mnemos --test invariants` → 11/11.
 - [ ] Ampliar el corpus de recall **por encima del pool** de candidatos, para que
       el híbrido tenga que discriminar de verdad y no gane por cobertura.
 - [ ] Evals de recall sobre **Cold / core**, no solo Warm.
