@@ -117,7 +117,7 @@ mano y de escribir los tests que faltaban, y ninguno se veía desde los tests qu
 
 | Pieza | Líneas | Tests | Estado |
 |---|---:|---:|---|
-| `crates/mnemos` — motor 3 capas, vectores, cifrado, consolidación | 9 253 | 118 | ✅ |
+| `crates/mnemos` — motor 3 capas, vectores, cifrado, consolidación | 9 253 | 124 | ✅ |
 | `crates/mnemos-core` — MCP (stdio + HTTP), HTTP REST, config, sync, health | 5 301 | 45 | ✅ |
 | `crates/llm-router` — 6 proveedores + motor local | 1 980 | 13 | ✅ |
 | `crates/agent-core` — contexto, tooling, sintetizador | 1 407 | 8 | ✅ |
@@ -128,7 +128,7 @@ mano y de escribir los tests que faltaban, y ninguno se veía desde los tests qu
 | `app-tauri` (Rust) | 1 350 | 9 | ✅ (fuera de CI, ver B5) |
 | `app-tauri/ui` (React 19 + TS) | 7 525 | 26 | ✅ (fuera de CI, ver B4) |
 
-**Totales verificados hoy:** 206 tests Rust del workspace (213 con `fastembed`,
+**Totales verificados hoy:** 212 tests Rust del workspace (219 con `fastembed`,
 que activa 7 evals del embedder real) + 9 de `app-tauri` + 26 de vitest + 3 del
 instalador, **todos en verde**. `cargo fmt --check` y
 `cargo clippy --workspace --all-targets -D warnings`, limpios.
@@ -212,9 +212,15 @@ H5 el cierre.
       consolidación + decay, y la consolidación no purga episodios vivos. El episodio
       expirado que **no** se destila tampoco se pierde: se queda en backlog
       (`integration.rs`). Verificado: `cargo test -p mnemos --test invariants` → 11/11.
-- [ ] Ampliar el corpus de recall **por encima del pool** de candidatos, para que
-      el híbrido tenga que discriminar de verdad y no gane por cobertura.
-- [ ] Evals de recall sobre **Cold / core**, no solo Warm.
+- [x] **Corpus de recall por encima del pool.** 45 distractores suben el corpus de 20 a
+      65 facts, contra un pool de 20. Medido ahí: **keyword 47%, híbrido 39%** — el
+      híbrido queda *por debajo*, porque `HashEmbedder` mete ruido. El "89% vs 75%" del
+      corpus pequeño era cobertura del pool, no criterio.
+- [x] **Evals de recall sobre Cold / core.** 35 memorias de identidad (también por encima
+      del pool) y 6 casos de paráfrasis y cruce de idioma. Con hash: 42%.
+      **Con el embedder ONNX real: keyword 42% → híbrido 100%.** Es el foso del proyecto
+      medido por primera vez, y en la capa que el roadmap marca como PILAR.
+      Verificado: `MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed` → 132/132.
 - [x] Tests para `second-brain` (0 → 7) y para el `cli` (2 → 6).
 - [ ] Tests para el dashboard TUI y para `serve`, que siguen sin ninguno.
 - [ ] **Benchmark Raspberry Pi vs servidor**: latencia y memoria con números.
@@ -295,9 +301,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cargo fmt --all -- --check                              # ✅
 cargo clippy --workspace --all-targets -- -D warnings   # ✅ limpio
 cargo check --workspace --all-targets                   # ✅
-cargo test --workspace                                  # ✅ 206 passed, 0 failed
+cargo test --workspace                                  # ✅ 212 passed, 0 failed
 bash scripts/install-test.sh                            # ✅ 3/3 (instalador por pipe)
-MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed   # ✅ 125 passed (7 solo aquí)
+MNEMOS_EVAL_REAL=1 cargo test -p mnemos --features fastembed   # ✅ 132 passed (8 solo aquí)
 (cd app-tauri && cargo test)                            # ✅ 9 passed
 (cd app-tauri/ui && npm test)                           # ✅ 26 passed
 gh release view v0.2.0 --json assets                     # ✅ 15 assets (5 CLI + 5 sha256 + 5 instaladores)
