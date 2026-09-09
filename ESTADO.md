@@ -4,6 +4,8 @@
 > dar el proyecto por terminado. Es el único sitio donde se responde "¿por dónde
 > vamos?". Todo lo demás es contexto:
 >
+> - [`PROYECTO.md`](PROYECTO.md) → **qué hay exactamente**: inventario completo, deuda
+>   técnica, piezas huérfanas y lo que está roto, con la auditoría que lo respalda.
 > - [`README.md`](README.md) → cómo se usa (documentación de cara al usuario).
 > - [`MNEMOS_ROADMAP.md`](MNEMOS_ROADMAP.md) → por qué se diseñó así (guía de diseño e historia).
 > - [`CHANGELOG.md`](CHANGELOG.md) → qué cambió en cada versión.
