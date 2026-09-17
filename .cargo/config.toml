@@ -1,0 +1,19 @@
+# Atajos del proyecto.
+#
+# `prod` existe por un fallo que se repite: el binario de producción
+# (`~/.local/bin/mnemos` → `target/release/mnemos`) tiene que llevar la feature
+# `fastembed`, y **cualquier** build o test de release del workspace entero lo
+# sobrescribe sin ella:
+#
+#     cargo build --workspace --release     ← lo pisa
+#     cargo test  --workspace --release     ← lo pisa también
+#
+# No falla nada, no avisa nadie en el momento: simplemente la búsqueda pasa a ser
+# solo-por-palabras y sigue así hasta que alguien mira `mnemos doctor`. Ha pasado
+# al menos tres veces. Se distingue por el tamaño: ~38 MB con embeddings, ~14 MB sin.
+#
+# Después de tocar el workspace en release, termina siempre con:
+#
+#     cargo prod
+[alias]
+prod = "build --release -p mnemos-cli --features fastembed"
