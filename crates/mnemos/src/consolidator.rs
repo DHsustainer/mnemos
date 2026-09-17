@@ -84,23 +84,46 @@ impl<S: Synthesizer> Consolidator<S> {
         let mut kept: Vec<String> = Vec::new();
         for (session_id, episodes) in &by_session {
             let mut facts = self.synthesizer.extract_facts(episodes).await?;
-            let produced = !facts.is_empty();
+
+            // Qué episodios acabaron dentro de un hecho. Se recoge **por episodio**, no
+            // por sesión, y eso arregla dos cosas que estaban mal a la vez:
+            //
+            // 1. La procedencia se sobrescribía. El sintetizador heurístico cita el
+            //    episodio exacto que produjo cada hecho, y aquí se reemplazaba por «todos
+            //    los de la sesión». Cada hecho acababa citando la conversación entera, lo
+            //    que vacía de sentido la promesa de citas: «creo esto por [estos 40
+            //    mensajes]» no es una cita, es un encogimiento de hombros.
+            // 2. **Se borraban episodios que nadie había destilado.** El purgado usaba esa
+            //    misma lista aplanada, así que en cuanto UN episodio de la sesión producía
+            //    un hecho, se borraban todos los demás del lote. Con una sola sesión
+            //    —`default`, que es la configuración por defecto y la de producción— eso
+            //    significa que un «I prefer X» se llevaba por delante todo lo demás que se
+            //    hubiera dicho. En un motor de memoria, perder lo que no supo resumir es
+            //    el peor fallo posible.
+            let mut cited: std::collections::HashSet<String> = std::collections::HashSet::new();
             for f in &mut facts {
                 f.source_agent = "consolidator".into();
                 if f.source_session.is_none() {
                     f.source_session = Some(session_id.clone());
                 }
-                f.source_episodes = episodes.iter().map(|e| e.id.clone()).collect();
+                if f.source_episodes.is_empty() {
+                    // Un sintetizador que no cita —el de LLM ve la conversación entera y
+                    // no dice de qué mensaje salió cada hecho— consume el lote completo.
+                    // Ahí sí es correcto: los leyó todos para producir lo que produjo.
+                    f.source_episodes = episodes.iter().map(|e| e.id.clone()).collect();
+                }
+                cited.extend(f.source_episodes.iter().cloned());
             }
             for f in facts {
                 self.store.upsert_fact(f).await?;
                 facts_created += 1;
             }
-            let ids = episodes.iter().map(|e| e.id.clone());
-            if produced {
-                distilled.extend(ids);
-            } else {
-                kept.extend(ids);
+            for ep in episodes.iter() {
+                if cited.contains(&ep.id) {
+                    distilled.push(ep.id.clone());
+                } else {
+                    kept.push(ep.id.clone());
+                }
             }
         }
 

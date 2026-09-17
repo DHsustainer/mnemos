@@ -491,3 +491,96 @@ async fn random_operation_sequences_keep_the_store_consistent() {
         reopened.stats().await.expect("la base quedó ilegible");
     }
 }
+
+/// **Un episodio que nadie destiló no se borra porque otro de su sesión sí.**
+///
+/// El invariante que faltaba, y el que más caro salía. El purgado agrupaba por sesión:
+/// si UN episodio producía un hecho, se borraban todos los del lote. Con una sola sesión
+/// —`default`, la de por defecto y la de producción— un «I prefer X» se llevaba por
+/// delante todo lo demás que se hubiera dicho en la conversación.
+///
+/// `consolidation_never_purges_live_episodes` no lo veía porque prueba el otro eje (lo
+/// no expirado), y el test del backlog en `integration.rs` tampoco: usa un sintetizador
+/// que no destila **nada**, así que la lista de borrado sale vacía y el fallo no aparece.
+/// Hace falta el caso mixto — algo se destila y algo no — que es justo el caso real.
+#[tokio::test]
+async fn consolidation_keeps_what_it_could_not_distill_even_when_it_distilled_something() {
+    let dir = TempDir::new().unwrap();
+    let store = open(&dir).await;
+
+    // Mismo `session_id` a propósito: es donde estaba el fallo.
+    let mut distillable = Episode::new("default", Role::User, "my name is Daniel");
+    distillable.created_at = chrono::Utc::now() - chrono::Duration::days(30);
+    distillable.expires_at = Some(chrono::Utc::now() - chrono::Duration::days(23));
+    store.hot().append(distillable).await.unwrap();
+
+    for texto in [
+        "decidimos usar SQLite embebido en vez de Postgres por el coste",
+        "la PWA se trabaja solo en develop, no tocar main",
+    ] {
+        let mut ep = Episode::new("default", Role::User, texto);
+        ep.created_at = chrono::Utc::now() - chrono::Duration::days(30);
+        ep.expires_at = Some(chrono::Utc::now() - chrono::Duration::days(23));
+        store.hot().append(ep).await.unwrap();
+    }
+
+    let report = Consolidator::new(store.clone(), HeuristicSynthesizer)
+        .run_once()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report.facts_created, 1,
+        "el heurístico solo entiende uno de los tres"
+    );
+    assert_eq!(
+        report.episodes_purged, 1,
+        "solo puede borrarse el episodio que acabó dentro de un hecho"
+    );
+
+    let quedan = store.hot().recent("default", 50).await.unwrap();
+    assert_eq!(
+        quedan.len(),
+        2,
+        "los dos que el sintetizador no supo resumir tienen que seguir ahí: {:?}",
+        quedan.iter().map(|e| &e.content).collect::<Vec<_>>()
+    );
+    assert!(quedan.iter().any(|e| e.content.contains("SQLite")));
+    assert!(quedan.iter().any(|e| e.content.contains("develop")));
+}
+
+/// Y la otra mitad del mismo arreglo: un hecho cita **el episodio que lo produjo**, no la
+/// conversación entera. «Creo esto por [estos 40 mensajes]» no es una cita.
+#[tokio::test]
+async fn a_distilled_fact_cites_only_the_episode_it_came_from() {
+    let dir = TempDir::new().unwrap();
+    let store = open(&dir).await;
+
+    for texto in [
+        "my name is Daniel",
+        "algo que el heurístico no entiende",
+        "i prefer Rust",
+    ] {
+        let mut ep = Episode::new("default", Role::User, texto);
+        ep.created_at = chrono::Utc::now() - chrono::Duration::days(30);
+        ep.expires_at = Some(chrono::Utc::now() - chrono::Duration::days(23));
+        store.hot().append(ep).await.unwrap();
+    }
+
+    Consolidator::new(store.clone(), HeuristicSynthesizer)
+        .run_once()
+        .await
+        .unwrap();
+
+    for f in store.warm().all().await.unwrap() {
+        assert_eq!(
+            f.source_episodes.len(),
+            1,
+            "«{} {} {}» cita {} episodios; el heurístico sabe exactamente cuál fue",
+            f.subject,
+            f.predicate,
+            f.object,
+            f.source_episodes.len()
+        );
+    }
+}
