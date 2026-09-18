@@ -43,6 +43,9 @@ impl HotStore {
     }
 
     pub async fn append(&self, mut ep: Episode) -> Result<Episode> {
+        // Nada de secretos en la memoria: se redactan antes de tocar el disco (ver
+        // `crate::redact`). Aquí y no en quien llama, para que ningún camino lo esquive.
+        ep.content = crate::redact::redact_owned(&ep.content);
         ep.expires_at = Some(ep.created_at + Duration::days(self.ttl_days));
         let metadata = ep
             .metadata

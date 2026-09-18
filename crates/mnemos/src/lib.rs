@@ -17,6 +17,7 @@ pub mod error;
 pub mod hot;
 pub mod keyguard;
 pub mod recall;
+pub mod redact;
 pub mod sessions;
 pub mod store;
 pub mod tier;
@@ -35,8 +36,8 @@ pub use error::{Error, Result};
 pub use recall::{Recall, RecallOptions, RecallStats};
 pub use sessions::SessionStore;
 pub use store::{
-    ImportReport, Mnemos, MnemosExport, MnemosStats, ReindexReport, SemHit, CORE_COLLECTION,
-    FACTS_COLLECTION,
+    ImportReport, Mnemos, MnemosExport, MnemosStats, RedactReport, ReindexReport, SemHit,
+    CORE_COLLECTION, FACTS_COLLECTION,
 };
 pub use tier::{Heat, HeatDecayReport, HeatStore};
 pub use tombstone::Tombstone;

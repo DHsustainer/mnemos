@@ -84,6 +84,10 @@ impl BrainStore {
     }
 
     pub async fn create_note(&self, title: &str, content: &str, tags: Vec<String>) -> Result<Note> {
+        // Nada de secretos en la memoria: se redactan antes de tocar el disco (ver
+        // `crate::redact`). Aquí y no en quien llama, para que ningún camino lo esquive.
+        let title = &crate::redact::redact_owned(title);
+        let content = &crate::redact::redact_owned(content);
         let id = Uuid::new_v4().to_string();
         let tags_json = serde_json::to_string(&tags)?;
         let now = Utc::now();
@@ -115,6 +119,12 @@ impl BrainStore {
         content: Option<&str>,
         tags: Option<Vec<String>>,
     ) -> Result<Option<Note>> {
+        // Nada de secretos en la memoria: se redactan antes de tocar el disco (ver
+        // `crate::redact`). Aquí y no en quien llama, para que ningún camino lo esquive.
+        let title = title.map(crate::redact::redact_owned);
+        let title = title.as_deref();
+        let content = content.map(crate::redact::redact_owned);
+        let content = content.as_deref();
         let existing = self.get_note(id).await?; // decrypted
         let Some(mut note) = existing else {
             return Ok(None);
@@ -316,7 +326,11 @@ impl BrainStore {
     }
 
     /// Insert a note using its existing id (for import/sync). Skips silently if the id exists.
-    pub async fn import_note(&self, note: Note) -> Result<()> {
+    pub async fn import_note(&self, mut note: Note) -> Result<()> {
+        // Nada de secretos en la memoria: se redactan antes de tocar el disco (ver
+        // `crate::redact`). Aquí y no en quien llama, para que ningún camino lo esquive.
+        note.title = crate::redact::redact_owned(&note.title);
+        note.content = crate::redact::redact_owned(&note.content);
         let tags_json = serde_json::to_string(&note.tags)?;
         let stored_content = self.enc(&note.content);
         sqlx::query(

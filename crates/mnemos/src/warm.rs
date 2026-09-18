@@ -42,7 +42,12 @@ impl WarmStore {
 
     /// Upsert a fact. Dedup key is (subject, predicate): if a fact with the same semantic slot
     /// already exists, its object/confidence/provenance/updated_at are overwritten, not duplicated.
-    pub async fn upsert(&self, f: Fact) -> Result<Fact> {
+    pub async fn upsert(&self, mut f: Fact) -> Result<Fact> {
+        // Nada de secretos en la memoria: se redactan antes de tocar el disco (ver
+        // `crate::redact`). Aquí y no en quien llama, para que ningún camino lo esquive.
+        f.subject = crate::redact::redact_owned(&f.subject);
+        f.predicate = crate::redact::redact_owned(&f.predicate);
+        f.object = crate::redact::redact_owned(&f.object);
         let sources = serde_json::to_string(&f.source_episodes)?;
         let stored_object = self.enc(&f.object);
         sqlx::query(

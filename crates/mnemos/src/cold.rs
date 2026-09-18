@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 /// Deterministic UUID from content string for dedup (UUID v5, OID namespace).
 /// Always computed from plaintext — independent of encryption state.
-fn content_hash(content: &str) -> String {
+pub(crate) fn content_hash(content: &str) -> String {
     Uuid::new_v5(&Uuid::NAMESPACE_OID, content.as_bytes()).to_string()
 }
 
@@ -67,6 +67,13 @@ impl ColdStore {
     /// El dedup por contenido se mantiene: si ese contenido ya está, gana la fila local y
     /// solo se sube la importancia. Sin eso, importar el mismo export dos veces duplicaría.
     pub async fn import_core(&self, c: &CoreMemory) -> Result<()> {
+        // Nada de secretos en la memoria: se redactan antes de tocar el disco (ver
+        // `crate::redact`). Aquí y no en quien llama, para que ningún camino lo esquive.
+        let redacted = CoreMemory {
+            content: crate::redact::redact_owned(&c.content),
+            ..c.clone()
+        };
+        let c = &redacted;
         let hash = content_hash(&c.content);
         if let Some(existing_id) = self.find_by_content_hash(&hash).await? {
             sqlx::query(
@@ -110,6 +117,11 @@ impl ColdStore {
         source_agent: &str,
         trust_level: f32,
     ) -> Result<CoreMemory> {
+        // Nada de secretos en la memoria: se redactan antes de tocar el disco (ver
+        // `crate::redact`). Aquí y no en quien llama, para que ningún camino lo esquive.
+        // El hash se calcula ya sobre lo redactado, para que la deduplicación y lo que se
+        // guarda hablen del mismo texto.
+        let content = &crate::redact::redact_owned(content);
         let now = Utc::now();
         // Hash is computed from PLAINTEXT so dedup is key-independent.
         let hash = content_hash(content);

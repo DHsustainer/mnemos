@@ -17,6 +17,7 @@ sqlx.workspace = true
 tempfile = "3"
 
 [dependencies]
+regex = "1"
 tokio.workspace = true
 async-trait.workspace = true
 serde.workspace = true

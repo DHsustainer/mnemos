@@ -147,6 +147,15 @@ enum Cmd {
         #[arg(long, default_value_t = 2000)]
         max_chars: usize,
     },
+    /// Busca y redacta claves, contraseñas y tokens ya guardados. En seco por defecto.
+    ///
+    /// Mnemos no guarda secretos: cuando hacen falta, se piden. Lo nuevo ya se redacta al
+    /// escribir; esto limpia lo que entró antes.
+    Redact {
+        /// Escribir de verdad (sin esto solo se cuenta)
+        #[arg(long)]
+        apply: bool,
+    },
     /// Tu modelo de usuario: verlo, corregirlo, borrarlo y apagarlo
     Model {
         #[command(subcommand)]
@@ -1180,6 +1189,31 @@ async fn main() -> Result<()> {
         }
         Cmd::Record { .. } | Cmd::Context { .. } => {
             unreachable!("atendidos antes de cargar el config")
+        }
+        Cmd::Redact { apply } => {
+            let store = mnemos::Mnemos::open(config.mnemos.clone()).await?;
+            let r = store.redact_stored(apply).await?;
+            if r.total == 0 {
+                println!("ningún secreto guardado.");
+                return Ok(());
+            }
+            println!(
+                "{} fila(s) con claves, contraseñas o tokens{}:",
+                r.total,
+                if r.applied { " — redactadas" } else { "" }
+            );
+            for (col, n) in &r.by_table {
+                println!("  {n:5}  {col}");
+            }
+            if r.applied {
+                println!("\nlos vectores se calcularon sobre el texto original: ejecuta");
+                println!("  mnemos reindex");
+                println!("para recalcularlos sobre lo redactado.");
+            } else {
+                println!(
+                    "\nen seco: no se ha escrito nada. `mnemos redact --apply` para redactarlas."
+                );
+            }
         }
         Cmd::Model { op } => {
             use mnemos::user_model::TraitKind;

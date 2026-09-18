@@ -60,11 +60,9 @@ async fn boot(state: State<'_, AppState>) -> Result<String, String> {
     let cfg = AppConfig::load_or_default(None).map_err(|e| e.to_string())?;
     let app = App::boot(cfg).await.map_err(|e| e.to_string())?;
     let app = Arc::new(app);
-    // Best-effort background daemons
-    app.spawn_consolidator();
-    if let Err(e) = app.spawn_second_brain().await {
-        tracing::warn!("second-brain spawn failed: {e}");
-    }
+    // Trabajo de fondo solo si no hay un daemon que ya lo haga (ver
+    // `App::spawn_background_work`).
+    app.spawn_background_work().await;
     let autostart = app.config.http_autostart;
     let port = app.config.http_port.unwrap_or(3001);
     let key = app.config.http_api_key.clone();
@@ -261,18 +259,14 @@ async fn run_restore(state: State<'_, AppState>, from: String) -> Result<String,
         // Reintentar el arranque igual, con lo que hubiera antes — un restore
         // fallido no debe dejar la app sin store en absoluto.
         if let Ok(app) = App::boot(cfg).await {
-            app.spawn_consolidator();
-            let _ = app.spawn_second_brain().await;
+            app.spawn_background_work().await;
             *guard = Some(Arc::new(app));
         }
         return Err(format!("no se pudo copiar el backup: {e}"));
     }
 
     let new_app = App::boot(cfg).await.map_err(|e| e.to_string())?;
-    new_app.spawn_consolidator();
-    if let Err(e) = new_app.spawn_second_brain().await {
-        tracing::warn!("second-brain spawn failed after restore: {e}");
-    }
+    new_app.spawn_background_work().await;
     *guard = Some(Arc::new(new_app));
     Ok(format!("restaurado desde {from}"))
 }
@@ -659,10 +653,7 @@ async fn save_config(state: State<'_, AppState>, config: serde_json::Value) -> R
     let cfg: AppConfig = serde_json::from_value(config).map_err(|e| e.to_string())?;
     cfg.save(None).map_err(|e| e.to_string())?;
     let new_app = App::boot(cfg).await.map_err(|e| e.to_string())?;
-    new_app.spawn_consolidator();
-    if let Err(e) = new_app.spawn_second_brain().await {
-        tracing::warn!("second-brain spawn failed after reconfig: {e}");
-    }
+    new_app.spawn_background_work().await;
     let new_app = Arc::new(new_app);
     {
         let mut guard = state.app.lock().await;

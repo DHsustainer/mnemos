@@ -179,6 +179,16 @@ pub struct MnemosStats {
     pub vector_items: i64,
 }
 
+/// Resultado de [`Mnemos::redact_stored`].
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct RedactReport {
+    /// Filas con algún secreto, por `tabla.columna`.
+    pub by_table: Vec<(String, usize)>,
+    pub total: usize,
+    /// `false` = recuento en seco; no se escribió nada.
+    pub applied: bool,
+}
+
 /// Result of a `Mnemos::reindex()` call.
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct ReindexReport {
@@ -890,6 +900,94 @@ impl Mnemos {
             }
         }
         Ok(Recall { hits, stats })
+    }
+
+    /// Redacta los secretos que **ya** estén guardados (ver [`crate::redact`]).
+    ///
+    /// Las fronteras de escritura impiden que entren secretos nuevos, pero no limpian lo
+    /// que llegó antes de que existieran: volcados de ficheros de configuración, documentos
+    /// indexados con contraseñas de ejemplo que no lo eran, conversaciones. Esto recorre
+    /// todas las tablas con contenido y reescribe lo que tenga secretos.
+    ///
+    /// Con `apply = false` solo cuenta. La tabla de vectores se limpia también —guarda su
+    /// texto en claro incluso con cifrado—, pero sus embeddings se calcularon sobre el
+    /// texto original: después conviene `reindex` para recalcularlos sobre lo redactado.
+    pub async fn redact_stored(&self, apply: bool) -> Result<RedactReport> {
+        use crate::redact::redact;
+        let dec = |s: String| match &self.cipher {
+            Some(c) => c.decrypt_maybe(&s),
+            None => s,
+        };
+        let enc = |s: &str| match &self.cipher {
+            Some(c) => c.encrypt(s),
+            None => s.to_string(),
+        };
+        let mut report = RedactReport::default();
+
+        // (tabla, columna, ¿cifrada?)
+        let columns: &[(&str, &str, bool)] = &[
+            ("episodes", "content", true),
+            ("facts", "subject", false),
+            ("facts", "predicate", false),
+            ("facts", "object", true),
+            ("core_memories", "content", true),
+            ("brain_notes", "title", false),
+            ("brain_notes", "content", true),
+            ("user_traits", "trait_value", true),
+            ("vec_items", "text", false),
+        ];
+        let mut tx = self.pool.begin().await?;
+        for (table, col, encrypted) in columns {
+            let key = if *table == "vec_items" {
+                "collection || char(31) || id"
+            } else {
+                "id"
+            };
+            let rows: Vec<(String, String)> =
+                sqlx::query_as(&format!("SELECT {key}, {col} FROM {table}"))
+                    .fetch_all(&mut *tx)
+                    .await?;
+            let mut changed = 0usize;
+            for (id, stored) in rows {
+                let plain = if *encrypted { dec(stored) } else { stored };
+                let clean = redact(&plain);
+                if let std::borrow::Cow::Owned(clean) = clean {
+                    changed += 1;
+                    if apply {
+                        let value = if *encrypted {
+                            enc(&clean)
+                        } else {
+                            clean.clone()
+                        };
+                        sqlx::query(&format!("UPDATE {table} SET {col} = ?1 WHERE {key} = ?2"))
+                            .bind(&value)
+                            .bind(&id)
+                            .execute(&mut *tx)
+                            .await?;
+                        // La deduplicación de core se hace por hash del contenido: tiene que
+                        // describir lo que ahora está guardado.
+                        if *table == "core_memories" {
+                            sqlx::query("UPDATE core_memories SET content_hash = ?1 WHERE id = ?2")
+                                .bind(crate::cold::content_hash(&clean))
+                                .bind(&id)
+                                .execute(&mut *tx)
+                                .await?;
+                        }
+                    }
+                }
+            }
+            if changed > 0 {
+                report.by_table.push((format!("{table}.{col}"), changed));
+                report.total += changed;
+            }
+        }
+        if apply {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
+        report.applied = apply;
+        Ok(report)
     }
 
     /// Búsqueda híbrida sobre Cold core memories (semántica + keyword vía RRF).

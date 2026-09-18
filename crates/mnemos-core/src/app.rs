@@ -178,6 +178,45 @@ impl App {
         )
     }
 
+    /// ¿Hay un daemon de Mnemos vivo en esta máquina? Se sabe porque sirve el embedder
+    /// compartido por un socket local: si ese socket contesta, hay daemon.
+    pub async fn daemon_is_running() -> bool {
+        #[cfg(unix)]
+        {
+            tokio::net::UnixStream::connect(mnemos::embed_ipc::socket_path())
+                .await
+                .is_ok()
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    /// Arranca la consolidación y el segundo cerebro **solo si no hay un daemon que ya lo
+    /// haga**. Devuelve si los arrancó.
+    ///
+    /// Para cualquier proceso que no sea el propio daemon —la app de escritorio, sobre
+    /// todo—. Antes la app los lanzaba siempre, así que con el daemon corriendo (el caso
+    /// normal: es un servicio de sistema) había **dos** consolidadores procesando los
+    /// mismos episodios a la vez y **dos** segundos cerebros recorriendo las mismas
+    /// carpetas: el doble de memoria y de CPU, y un riesgo real de hechos duplicados. Con
+    /// un binario de escritorio viejo, peor: su indexador no conocía la lista de
+    /// ignorados, así que abrir la app indexaba `node_modules` y `target/` enteros.
+    pub async fn spawn_background_work(&self) -> bool {
+        if Self::daemon_is_running().await {
+            tracing::info!(
+                "daemon de Mnemos en marcha: la consolidación y el segundo cerebro son suyos"
+            );
+            return false;
+        }
+        self.spawn_consolidator();
+        if let Err(e) = self.spawn_second_brain().await {
+            tracing::warn!("second-brain spawn failed: {e}");
+        }
+        true
+    }
+
     pub async fn spawn_second_brain(&self) -> Result<Option<JoinHandle<()>>> {
         let Some(indexer) = &self.indexer else {
             return Ok(None);

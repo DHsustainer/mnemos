@@ -144,6 +144,46 @@ pub mod fastembed_local {
             })
         }
 
+        /// Carga un ONNX propio con los ficheros de tokenizer de un directorio (el snapshot
+        /// de HuggingFace del modelo). Mean pooling, que es el que usa el modelo por defecto:
+        /// una variante del mismo modelo —int8, por ejemplo— tiene que agregar igual o sus
+        /// vectores no serían comparables. Use via `spawn_blocking`.
+        pub fn from_onnx_file(
+            onnx: &std::path::Path,
+            tokenizer_dir: &std::path::Path,
+            model_id: &str,
+            dim: usize,
+        ) -> Result<Self> {
+            let read = |name: &str| {
+                std::fs::read(tokenizer_dir.join(name)).map_err(|e| {
+                    crate::error::Error::Other(format!(
+                        "{}: {e}",
+                        tokenizer_dir.join(name).display()
+                    ))
+                })
+            };
+            let onnx_bytes = std::fs::read(onnx)
+                .map_err(|e| crate::error::Error::Other(format!("{}: {e}", onnx.display())))?;
+            let tokenizer = fastembed::TokenizerFiles {
+                tokenizer_file: read("tokenizer.json")?,
+                config_file: read("config.json")?,
+                special_tokens_map_file: read("special_tokens_map.json")?,
+                tokenizer_config_file: read("tokenizer_config.json")?,
+            };
+            let model = fastembed::UserDefinedEmbeddingModel::new(onnx_bytes, tokenizer)
+                .with_pooling(fastembed::Pooling::Mean);
+            let m = fastembed::TextEmbedding::try_new_from_user_defined(
+                model,
+                fastembed::InitOptionsUserDefined::new(),
+            )
+            .map_err(|e| crate::error::Error::Other(format!("fastembed init: {e}")))?;
+            Ok(Self {
+                inner: Arc::new(Mutex::new(m)),
+                dim,
+                model_id: model_id.to_string(),
+            })
+        }
+
         /// Blocking constructor for a custom model. Use via `spawn_blocking`.
         pub fn new_with(model: fastembed::EmbeddingModel, dim: usize) -> Result<Self> {
             let model_id = format!("{model:?}");

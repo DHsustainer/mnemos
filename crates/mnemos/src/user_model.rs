@@ -234,6 +234,9 @@ impl UserModelStore {
         if evidence.is_empty() {
             return Ok(None);
         }
+        // Un rasgo nunca puede ser un secreto: se redacta como cualquier otro contenido.
+        let value_owned = crate::redact::redact_owned(value);
+        let value: &str = &value_owned;
         let now = Utc::now();
         let trust_level = trust_level.clamp(0.0, 1.0);
 
@@ -401,6 +404,8 @@ impl UserModelStore {
     /// como una sola observación sin contradicciones, para que el historial anterior no
     /// siga tirando del rasgo hacia lo que el sistema creía.
     pub async fn set_value(&self, kind: TraitKind, key: &str, value: &str) -> Result<UserTrait> {
+        let value_owned = crate::redact::redact_owned(value);
+        let value: &str = &value_owned;
         let now = Utc::now();
         let existing = self.get(kind, key).await?;
         let id = existing

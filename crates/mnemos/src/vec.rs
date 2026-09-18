@@ -114,6 +114,9 @@ impl VecStore {
         items: Vec<(String, String, Option<String>, Vec<f32>)>,
     ) -> Result<()> {
         for (id, text, payload, vec) in items {
+            // `text` va en claro en esta tabla —incluso con cifrado activado—, así que es
+            // la última puerta: si algo llegó hasta aquí sin redactar, se para aquí.
+            let text = crate::redact::redact_owned(&text);
             let norm = l2_norm(&vec);
             let blob = f32_vec_to_bytes(&vec);
             sqlx::query(
