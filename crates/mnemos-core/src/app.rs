@@ -99,6 +99,8 @@ impl App {
                 roots: config.second_brain_roots.clone(),
                 ..Default::default()
             };
+            icfg.ignored_dirs
+                .extend(config.second_brain_ignore.iter().cloned());
             if !config.second_brain_extensions.is_empty() {
                 icfg.allowed_extensions = config
                     .second_brain_extensions
@@ -180,16 +182,25 @@ impl App {
         let Some(indexer) = &self.indexer else {
             return Ok(None);
         };
-        let count = indexer.initial_scan().await.unwrap_or_else(|e| {
-            tracing::warn!("second-brain initial scan failed: {}", e);
-            0
-        });
-        if count > 0 {
-            tracing::info!(indexed = count, "second-brain initial scan");
-        }
         let roots = self.config.second_brain_roots.clone();
         let idx = indexer.clone();
+        // El escaneo inicial va **dentro** de la tarea, no antes de devolver. Antes se
+        // esperaba aquí, y el daemon no terminaba de arrancar hasta haber recorrido y
+        // vectorizado todas las raíces: sobre una carpeta de proyectos, más de un minuto
+        // durante el cual el servidor de embeddings compartido —que se lanza después—
+        // no existía, y cada hook o cliente MCP que llegara cargaba su propia copia del
+        // modelo (~1 GB cada una). Indexar es trabajo de fondo; arrancar no puede
+        // esperarlo.
         let handle = tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            match idx.initial_scan().await {
+                Ok(n) => tracing::info!(
+                    indexados = n,
+                    segundos = started.elapsed().as_secs(),
+                    "second-brain: escaneo inicial"
+                ),
+                Err(e) => tracing::warn!("second-brain initial scan failed: {}", e),
+            }
             match second_brain::watch(idx, roots).await {
                 Ok(mut rx) => {
                     while let Some(ev) = rx.recv().await {

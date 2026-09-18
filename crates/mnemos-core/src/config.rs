@@ -81,6 +81,12 @@ pub struct AppConfig {
     /// conocimiento; el código ya vive en el repositorio y en la memoria solo estorba.
     #[serde(default)]
     pub second_brain_extensions: Vec<String>,
+    /// Carpetas **añadidas** a las que el segundo cerebro ya ignora de serie
+    /// (`node_modules`, `.git`, `target`…), por nombre y a cualquier profundidad. Para lo
+    /// que es tuyo en el disco pero no es tu conocimiento: copias de proyectos de
+    /// terceros, documentación vendorizada, exportaciones.
+    #[serde(default)]
+    pub second_brain_ignore: Vec<String>,
     #[serde(default)]
     pub skills_registry: Option<String>,
     #[serde(default)]
@@ -129,6 +135,7 @@ impl Default for AppConfig {
             mcp_servers: HashMap::new(),
             second_brain_roots: Vec::new(),
             second_brain_extensions: Vec::new(),
+            second_brain_ignore: Vec::new(),
             skills_registry: Some("https://github.com/mnemos/skills-registry".into()),
             embedder: EmbedderConfig::default(),
             tool_policy: ToolPolicyConfig::default(),
@@ -317,6 +324,7 @@ mnemos:
 # second_brain_roots: []            # Paths to watch and index
 # second_brain_extensions: ["md"]   # Only these (default: text + code). node_modules,
 #                                   # .git, target, dist… are always skipped.
+# second_brain_ignore: []           # Extra folder names to skip (e.g. vendored copies)
 
 # MCP servers exposed to the agent
 # mcp_servers: {{}}
