@@ -113,6 +113,24 @@ mano y de escribir los tests que faltaban, y ninguno se veía desde los tests qu
 | B11 | **El config que `mnemos init` generaba en Windows no lo podía releer ni el propio binario.** El `data_dir` iba entre comillas dobles de YAML y `C:\Users\…` lleva un `\U` (escape unicode de 8 dígitos) y un `\.` inexistente: el comando siguiente moría en "load config". El test que existía usaba una ruta POSIX. | Comillas simples, donde YAML no interpreta escapes. 2 tests con la ruta escrita a mano, así que corren en las tres plataformas. |
 | B12 | La release publicó **228 assets**: `bundle/**/*` subía el AppDir entero del AppImage (`libwebkit2gtk-4.1.so.0` de 95 MB, `im-cedilla.so`, `debian-binary`…). Además de dejar la página inservible, la avalancha de subidas tumbó el job de Linux **después** de construir bien el bundle. | Se nombra lo que se publica. Los 213 assets basura, borrados de `v0.2.0`. |
 
+### 1.3 La memoria no se alimentaba *(resuelto el 2026-09-18)*
+
+Una instalación real pasó nueve días con cuatro servidores MCP conectados y **cero
+episodios**: no había ni un camino de entrada activo. Las herramientas MCP solo se usan si
+el modelo decide usarlas, el segundo cerebro vigilaba una lista vacía, y la destilación
+caía en un sintetizador heurístico que entiende dos frases en inglés. Ahora:
+
+- **Hooks de Claude Code** (`mnemos record --hook`, `mnemos context`): cada prompt y cada
+  respuesta se graban solos, en una sesión por conversación; al empezar sesión se inyecta
+  la memoria relevante del proyecto (65 ms). Nunca bloquean al agente.
+- **Consolidación con LLM local** (`local_llm` + `qwen3:8b` en Ollama): 4 de 4 episodios
+  destilados donde el heurístico sacaba 1. Hot → Warm en 1 día (`hot_ttl_days: 1`).
+- **Segundo cerebro** sobre la documentación de los proyectos (`.md`), con carpetas de
+  dependencias, build y copias de terceros ignoradas: 993 documentos, 30 364 directorios
+  vigilados en vez de ~257 000.
+- **Modelo de usuario** aprendiendo en cada consolidación.
+- Los 7 clientes MCP instalados en la máquina, conectados.
+
 ## 2. Lo que hay (verificado)
 
 ### Código
