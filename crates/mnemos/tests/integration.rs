@@ -1283,3 +1283,37 @@ async fn episodes_beyond_the_batch_are_never_deleted_unseen() {
         "los 3 restantes no los vio nadie: deben seguir ahí"
     );
 }
+
+/// Tocar una sesión sin etiqueta no puede borrar la que ya tenía. Los hooks de fin de
+/// turno no siempre traen el directorio de trabajo, y `mnemos chat` llama siempre con
+/// `None`: con el `ON CONFLICT` anterior, cada una de esas llamadas dejaba la sesión sin
+/// nombre.
+#[tokio::test]
+async fn upserting_a_session_without_label_keeps_the_existing_one() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let store = mnemos::Mnemos::open(mnemos::MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 64,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    store
+        .sessions()
+        .upsert("s1", Some("/proyecto/mnemos"))
+        .await
+        .unwrap();
+    store.sessions().upsert("s1", None).await.unwrap();
+    let s = store.sessions().list().await.unwrap();
+    let s1 = s.iter().find(|s| s.id == "s1").unwrap();
+    assert_eq!(s1.label.as_deref(), Some("/proyecto/mnemos"));
+
+    // Una etiqueta nueva sí la sustituye.
+    store.sessions().upsert("s1", Some("/otro")).await.unwrap();
+    let s = store.sessions().list().await.unwrap();
+    assert_eq!(
+        s.iter().find(|s| s.id == "s1").unwrap().label.as_deref(),
+        Some("/otro")
+    );
+}

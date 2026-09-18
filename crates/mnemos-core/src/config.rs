@@ -76,6 +76,11 @@ pub struct AppConfig {
     pub mcp_servers: HashMap<String, McpServerConfig>,
     #[serde(default)]
     pub second_brain_roots: Vec<PathBuf>,
+    /// Extensiones que indexa el segundo cerebro. Vacío = las de por defecto (texto y
+    /// código). Sobre una carpeta de proyectos conviene `["md"]`: la documentación es
+    /// conocimiento; el código ya vive en el repositorio y en la memoria solo estorba.
+    #[serde(default)]
+    pub second_brain_extensions: Vec<String>,
     #[serde(default)]
     pub skills_registry: Option<String>,
     #[serde(default)]
@@ -123,6 +128,7 @@ impl Default for AppConfig {
             llm: llm_router::RouterConfig::default(),
             mcp_servers: HashMap::new(),
             second_brain_roots: Vec::new(),
+            second_brain_extensions: Vec::new(),
             skills_registry: Some("https://github.com/mnemos/skills-registry".into()),
             embedder: EmbedderConfig::default(),
             tool_policy: ToolPolicyConfig::default(),
@@ -309,6 +315,8 @@ mnemos:
 
 # Second-brain file watcher
 # second_brain_roots: []            # Paths to watch and index
+# second_brain_extensions: ["md"]   # Only these (default: text + code). node_modules,
+#                                   # .git, target, dist… are always skipped.
 
 # MCP servers exposed to the agent
 # mcp_servers: {{}}

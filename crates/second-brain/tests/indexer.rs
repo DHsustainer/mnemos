@@ -214,3 +214,72 @@ async fn un_fichero_demasiado_grande_se_ignora_venga_de_donde_venga() {
         "el fichero grande no debe dejar rastro en la memoria"
     );
 }
+
+/// Lo que hacía imposible encender el segundo cerebro sobre una carpeta de proyectos:
+/// `node_modules`, `.git` o `target` entraban en la memoria fichero a fichero.
+#[tokio::test]
+async fn las_carpetas_de_dependencias_y_build_no_se_indexan() {
+    let (_data, roots, ix) = fixture().await;
+    write(&roots, "proyecto/README.md", "lo que importa");
+    write(
+        &roots,
+        "proyecto/node_modules/lib/README.md",
+        "ruido de dependencia",
+    );
+    write(&roots, "proyecto/.git/description.md", "ruido de git");
+    write(&roots, "proyecto/target/doc/index.md", "ruido de build");
+    write(&roots, "proyecto/sub/.venv/x.md", "ruido de python");
+
+    assert_eq!(
+        ix.initial_scan().await.unwrap(),
+        1,
+        "solo el README del proyecto"
+    );
+    assert!(ix.allows(&roots.path().join("proyecto/README.md")));
+    assert!(
+        !ix.allows(&roots.path().join("proyecto/node_modules/x/y.md")),
+        "el watcher tiene que ignorarlo igual que el recorrido inicial"
+    );
+}
+
+/// Las extensiones se pueden restringir: sobre una carpeta de código, solo la
+/// documentación.
+#[tokio::test]
+async fn las_extensiones_se_pueden_restringir() {
+    let data = TempDir::new().unwrap();
+    let roots = TempDir::new().unwrap();
+    let ix = Indexer::new(
+        IndexerConfig {
+            roots: vec![roots.path().to_path_buf()],
+            allowed_extensions: vec!["md".into()],
+            ..Default::default()
+        },
+        store_at(data.path()).await,
+    );
+    write(&roots, "a/README.md", "doc");
+    write(&roots, "a/main.rs", "fn main() {}");
+    write(&roots, "a/app.ts", "export {}");
+    assert_eq!(ix.initial_scan().await.unwrap(), 1);
+}
+
+/// El watcher no puede registrar un watch de inotify dentro de `node_modules` ni de
+/// ninguna carpeta ignorada: sobre una carpeta de proyectos real, eso eran 220 000
+/// watches de más.
+#[tokio::test]
+async fn el_watcher_no_vigila_las_carpetas_ignoradas() {
+    let (_data, roots, ix) = fixture().await;
+    write(&roots, "p/src/a.md", "x");
+    write(&roots, "p/node_modules/dep/lib/b.md", "x");
+    write(&roots, "p/.git/objects/c.md", "x");
+    let dirs = second_brain::dirs_to_watch(&ix, roots.path());
+    let rel: Vec<String> = dirs
+        .iter()
+        .map(|d| d.strip_prefix(roots.path()).unwrap().display().to_string())
+        .collect();
+    assert!(rel.iter().any(|d| d == "p/src"), "{rel:?}");
+    assert!(
+        !rel.iter()
+            .any(|d| d.contains("node_modules") || d.contains(".git")),
+        "no puede vigilarse nada ignorado: {rel:?}"
+    );
+}

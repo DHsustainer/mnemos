@@ -14,4 +14,4 @@ pub mod watcher;
 
 pub use error::{Error, Result};
 pub use indexer::{Indexer, IndexerConfig, IndexerEvent};
-pub use watcher::watch;
+pub use watcher::{dirs_to_watch, watch};

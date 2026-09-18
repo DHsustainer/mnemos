@@ -1089,3 +1089,44 @@ async fn el_recall_personalizado_reordena_de_verdad() {
         b.iter().map(|h| &h.text).collect::<Vec<_>>()
     );
 }
+
+/// Con el aprendizaje encendido, la consolidación alimenta el modelo sola. Antes, un
+/// aprendizaje "encendido" no aprendía nada a menos que alguien ejecutara
+/// `mnemos model learn` a mano.
+#[tokio::test]
+async fn la_consolidacion_alimenta_el_modelo_si_esta_encendido() {
+    use mnemos::consolidator::{Consolidator, HeuristicSynthesizer};
+    use mnemos::{Episode, Role};
+
+    for encendido in [true, false] {
+        let dir = TempDir::new().unwrap();
+        let s = store(&dir).await;
+        s.user_model()
+            .set_learning_enabled(encendido)
+            .await
+            .unwrap();
+
+        let mut ep = Episode::new("default", Role::User, "i prefer Rust over Python");
+        ep.created_at = chrono::Utc::now() - chrono::Duration::days(30);
+        ep.expires_at = Some(chrono::Utc::now() - chrono::Duration::days(23));
+        s.hot().append(ep).await.unwrap();
+
+        Consolidator::new(s.clone(), HeuristicSynthesizer)
+            .run_once()
+            .await
+            .unwrap();
+
+        let n = s.user_model().count().await.unwrap();
+        if encendido {
+            assert_eq!(
+                n, 1,
+                "encendido, el hecho destilado tiene que llegar al modelo"
+            );
+        } else {
+            assert_eq!(
+                n, 0,
+                "apagado, la consolidación no puede aprender nada del usuario"
+            );
+        }
+    }
+}

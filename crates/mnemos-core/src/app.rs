@@ -95,10 +95,17 @@ impl App {
         let indexer = if config.second_brain_roots.is_empty() {
             None
         } else {
-            let icfg = IndexerConfig {
+            let mut icfg = IndexerConfig {
                 roots: config.second_brain_roots.clone(),
                 ..Default::default()
             };
+            if !config.second_brain_extensions.is_empty() {
+                icfg.allowed_extensions = config
+                    .second_brain_extensions
+                    .iter()
+                    .map(|e| e.trim_start_matches('.').to_lowercase())
+                    .collect();
+            }
             Some(Arc::new(Indexer::new(icfg, store.clone())))
         };
 

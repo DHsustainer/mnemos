@@ -14,6 +14,44 @@ pub struct IndexerConfig {
     pub allowed_extensions: Vec<String>,
     pub max_file_bytes: u64,
     pub max_content_chars: usize,
+    /// Directorios que no se recorren ni se vigilan, por nombre, en cualquier nivel.
+    ///
+    /// Sin esto el segundo cerebro no se podía encender sobre una carpeta de proyectos:
+    /// `node_modules` tiene decenas de miles de `.js`/`.ts`/`.md` que el recorrido metía
+    /// uno a uno en la memoria, y lo mismo `target/`, `.git/` o un `.venv`. No es ruido
+    /// que empeore el recall: es ruido que lo sustituye.
+    #[serde(default = "default_ignored_dirs")]
+    pub ignored_dirs: Vec<String>,
+}
+
+pub fn default_ignored_dirs() -> Vec<String> {
+    [
+        "node_modules",
+        ".git",
+        "target",
+        "dist",
+        "build",
+        "out",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".turbo",
+        ".cache",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".mypy_cache",
+        ".pytest_cache",
+        "vendor",
+        "coverage",
+        ".gradle",
+        ".idea",
+        ".vscode",
+        ".fastembed_cache",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 impl Default for IndexerConfig {
@@ -34,6 +72,7 @@ impl Default for IndexerConfig {
             ],
             max_file_bytes: 2 * 1024 * 1024,
             max_content_chars: 32_000,
+            ignored_dirs: default_ignored_dirs(),
         }
     }
 }
@@ -70,7 +109,22 @@ impl Indexer {
     /// `NOTAS.MD` y `README.Md` son ficheros de texto igual que `notas.md`, y en macOS y
     /// Windows —donde el sistema de ficheros ya ignora la caja— dejarlos fuera era una
     /// sorpresa difícil de diagnosticar: el fichero está, el watcher lo ve, y no se indexa.
+    /// Si alguna carpeta del camino está en la lista de ignorados. Lo usa también el
+    /// watcher: un cambio dentro de `node_modules` tiene que ignorarse igual que en el
+    /// recorrido inicial, o el primer `npm install` lo llenaría todo.
+    pub fn ignored(&self, p: &Path) -> bool {
+        p.components().any(|c| {
+            c.as_os_str()
+                .to_str()
+                .map(|name| self.config.ignored_dirs.iter().any(|d| d == name))
+                .unwrap_or(false)
+        })
+    }
+
     pub fn allows(&self, p: &Path) -> bool {
+        if self.ignored(p) {
+            return false;
+        }
         p.extension()
             .and_then(|e| e.to_str())
             .map(|e| {
@@ -88,7 +142,21 @@ impl Indexer {
             if !root.exists() {
                 continue;
             }
-            for entry in WalkDir::new(root).follow_links(false).into_iter().flatten() {
+            // `filter_entry` poda el subárbol entero: no basta con descartar los ficheros
+            // de `node_modules` al verlos, hay que no bajar ahí, o recorrerlo solo cuesta
+            // minutos aunque no se indexe nada.
+            let ignored = self.config.ignored_dirs.clone();
+            let walker = WalkDir::new(root)
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(move |e| {
+                    !(e.file_type().is_dir()
+                        && e.file_name()
+                            .to_str()
+                            .map(|n| ignored.iter().any(|d| d == n))
+                            .unwrap_or(false))
+                });
+            for entry in walker.flatten() {
                 if !entry.file_type().is_file() {
                     continue;
                 }

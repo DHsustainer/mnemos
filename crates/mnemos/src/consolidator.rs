@@ -130,6 +130,29 @@ impl<S: Synthesizer> Consolidator<S> {
         // Stage 3: promote high-confidence Warm facts to Cold.
         let cores_promoted = self.promote_to_cold().await?;
 
+        // Stage 3b: el modelo de usuario aprende de los hechos, **si está encendido**.
+        // Antes solo lo hacía quien ejecutara `mnemos model learn` a mano, así que un
+        // aprendizaje "encendido" no aprendía nada solo. La extracción es idempotente
+        // —repasar los mismos hechos no infla nada—, así que pasar sobre todos cada ciclo
+        // es seguro. Y un fallo aquí no puede tumbar la consolidación: el modelo de
+        // usuario es un extra sobre la memoria, no una condición para tenerla.
+        if facts_created > 0 {
+            match self.store.user_model().learning_enabled().await {
+                Ok(true) => {
+                    let learned = async {
+                        let facts = self.store.warm().all().await?;
+                        self.store.user_model().extract_from_facts(&facts).await
+                    }
+                    .await;
+                    if let Err(e) = learned {
+                        tracing::warn!("modelo de usuario: no se pudo aprender en este ciclo: {e}");
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => tracing::warn!("modelo de usuario: estado desconocido: {e}"),
+            }
+        }
+
         let episodes_purged = self.store.hot().purge_ids(&distilled).await?;
         self.store.hot().mark_attempted(&kept).await?;
         let episodes_kept = kept.len();

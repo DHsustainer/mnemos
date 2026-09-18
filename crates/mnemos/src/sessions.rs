@@ -16,11 +16,15 @@ impl SessionStore {
     }
 
     /// Create or update a session label. Idempotent.
+    /// Crea la sesión o la toca. **Una etiqueta ausente no borra la que había**: antes el
+    /// `ON CONFLICT` asignaba `excluded.label` a secas, así que cualquier llamada sin
+    /// etiqueta —`mnemos chat` las hace todas así, y los hooks de fin de turno no siempre
+    /// traen directorio— dejaba la sesión sin nombre. `None` significa "no sé", no "bórrala".
     pub async fn upsert(&self, id: &str, label: Option<&str>) -> Result<Session> {
         let now = Utc::now();
         sqlx::query(
             "INSERT INTO sessions (id, label, started_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(id) DO UPDATE SET label = excluded.label",
+             ON CONFLICT(id) DO UPDATE SET label = COALESCE(excluded.label, sessions.label)",
         )
         .bind(id)
         .bind(label)
