@@ -2251,6 +2251,7 @@ dependencies = [
  "dirs 5.0.1",
  "fastembed",
  "hex",
+ "hf-hub",
  "libc",
  "regex",
  "reqwest",

@@ -33,6 +33,12 @@ Medido en una instalación real (12 CPUs, 5 sesiones MCP abiertas).
 - **El LLM local se descarga de la GPU al terminar cada ciclo de consolidación.** Ollama
   lo dejaba residente 5 min (5.6 GB de VRAM con `qwen3:8b`) y su API `/v1` ignora
   `keep_alive`; `LlmProvider::release` usa la nativa. Tras el ciclo: 42 MiB de VRAM.
+- **Embedder por defecto en int8** (`Xenova/paraphrase-multilingual-MiniLM-L12-v2:int8`,
+  mismo repo y tokenizer): 655 MB en vez de 1 059 y 2.5 ms por embedding en vez de 4.3,
+  con el mismo recall en los evals reales. Daemon con el modelo cargado: de 1.15 GB a
+  786 MB. El daemon re-embebe solo los vectores de otro modelo al arrancar.
+- Los embeddings se calculan de uno en uno: con int8, el vector de un texto dependía de
+  qué otros textos iban en el mismo lote.
 
 ---
 

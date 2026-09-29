@@ -321,8 +321,20 @@ pub mod fastembed_local {
     }
 
     impl LocalEmbedder {
-        /// Model id (HF) of the default embedder — store as provenance alongside vectors.
-        pub const DEFAULT_MODEL_ID: &'static str = "Xenova/paraphrase-multilingual-MiniLM-L12-v2";
+        /// Repositorio HF del modelo por defecto.
+        pub const DEFAULT_REPO: &'static str = "Xenova/paraphrase-multilingual-MiniLM-L12-v2";
+        /// Pesos int8 publicados en ese mismo repositorio, con el mismo tokenizer.
+        pub const DEFAULT_ONNX: &'static str = "onnx/model_quantized.onnx";
+        /// Model id del embedder por defecto — se guarda como procedencia de cada vector.
+        ///
+        /// Es la versión **int8** del modelo. Medido contra la fp32 (`eval_model_footprint`):
+        /// 655 MB residentes en vez de 1 059, 2.5 ms por embedding en vez de 4.3, y el mismo
+        /// recall en los evals reales. El id es distinto del de la fp32 a propósito: sus
+        /// vectores no son idénticos, y mezclarlos en una búsqueda la estropearía en
+        /// silencio. Una base con vectores del modelo anterior se re-embebe al arrancar el
+        /// daemon.
+        pub const DEFAULT_MODEL_ID: &'static str =
+            "Xenova/paraphrase-multilingual-MiniLM-L12-v2:int8";
         /// Dimension of the default model.
         pub const DEFAULT_DIM: usize = 384;
 
@@ -413,22 +425,39 @@ pub mod fastembed_local {
         /// Always call this via `tokio::task::spawn_blocking` when inside an async context
         /// — ONNX Runtime init is CPU-heavy and will starve the executor if called inline.
         pub fn new_default() -> Result<Self> {
+            let err = |e: &dyn std::fmt::Display| {
+                crate::error::Error::Other(format!("fastembed init ({}): {e}", Self::DEFAULT_REPO))
+            };
+            let endpoint = std::env::var("HF_ENDPOINT")
+                .unwrap_or_else(|_| "https://huggingface.co".to_string());
             let cache = Self::cache_dir();
             let _ = std::fs::create_dir_all(&cache);
-            let opts =
-                fastembed::InitOptions::new(fastembed::EmbeddingModel::ParaphraseMLMiniLML12V2)
-                    .with_cache_dir(cache)
-                    .with_show_download_progress(false)
-                    .with_max_length(Self::MAX_TOKENS);
-            let model = Self::with_thread_budget(Self::thread_budget(), || {
-                fastembed::TextEmbedding::try_new(opts)
-            })
-            .map_err(|e| crate::error::Error::Other(format!("fastembed init: {e}")))?;
-            Ok(Self {
-                inner: Arc::new(Mutex::new(model)),
-                dim: Self::DEFAULT_DIM,
-                model_id: Self::DEFAULT_MODEL_ID.to_string(),
-            })
+            let repo = hf_hub::api::sync::ApiBuilder::new()
+                .with_cache_dir(cache)
+                .with_endpoint(endpoint)
+                .with_progress(false)
+                .build()
+                .map_err(|e| err(&e))?
+                .model(Self::DEFAULT_REPO.to_string());
+            // Con todo en caché, `get` no toca la red.
+            let onnx = repo.get(Self::DEFAULT_ONNX).map_err(|e| err(&e))?;
+            let mut tokenizer_dir = None;
+            for f in [
+                "tokenizer.json",
+                "config.json",
+                "special_tokens_map.json",
+                "tokenizer_config.json",
+            ] {
+                let p = repo.get(f).map_err(|e| err(&e))?;
+                tokenizer_dir = p.parent().map(std::path::Path::to_path_buf);
+            }
+            let tokenizer_dir = tokenizer_dir.ok_or_else(|| err(&"snapshot sin directorio"))?;
+            Self::from_onnx_file(
+                &onnx,
+                &tokenizer_dir,
+                Self::DEFAULT_MODEL_ID,
+                Self::DEFAULT_DIM,
+            )
         }
 
         /// Carga un ONNX propio con los ficheros de tokenizer de un directorio (el snapshot
@@ -517,8 +546,13 @@ pub mod fastembed_local {
                 let guard = inner
                     .lock()
                     .map_err(|_| crate::error::Error::Other("fastembed mutex poisoned".into()))?;
+                // Lotes de uno. Los modelos int8 cuantizan las activaciones con una escala
+                // calculada sobre todo el tensor del lote —relleno incluido—, así que el
+                // vector de un texto cambiaba según qué otros textos lo acompañaran (el
+                // test IPC bit a bit lo pilló). Mnemos embebe casi siempre textos sueltos:
+                // el throughput de lote no se echa de menos, la reproducibilidad sí.
                 guard
-                    .embed(texts, None)
+                    .embed(texts, Some(1))
                     .map_err(|e| crate::error::Error::Other(format!("fastembed embed: {e}")))
             })
             .await

@@ -791,7 +791,7 @@ async fn eval_local_embedder_constants_accessible() {
     );
     assert_eq!(
         mnemos::embeddings::fastembed_local::LocalEmbedder::DEFAULT_MODEL_ID,
-        "Xenova/paraphrase-multilingual-MiniLM-L12-v2"
+        "Xenova/paraphrase-multilingual-MiniLM-L12-v2:int8"
     );
 }
 

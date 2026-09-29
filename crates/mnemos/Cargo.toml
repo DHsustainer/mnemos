@@ -10,7 +10,7 @@ default = []
 http-embeddings = ["dep:reqwest"]
 # fastembed-rs: local ONNX embeddings. Pulls in `ort` (ONNX Runtime) — heavy but
 # fully offline. Disabled by default.
-fastembed = ["dep:fastembed", "dep:libc"]
+fastembed = ["dep:fastembed", "dep:libc", "dep:hf-hub"]
 
 [dev-dependencies]
 sqlx.workspace = true
@@ -40,4 +40,10 @@ fastembed = { version = "4", optional = true, default-features = false, features
 chacha20poly1305 = "0.10"
 # Solo para limitar los hilos de ONNX Runtime vía afinidad (ver `fastembed_local`).
 libc = { version = "0.2", optional = true }
+# El mismo cliente de HuggingFace que ya usa fastembed (misma versión y features, no
+# compila nada nuevo): hace falta para bajar el ONNX int8, que fastembed no cataloga.
+hf-hub = { version = "0.4", optional = true, default-features = false, features = [
+    "ureq",
+    "rustls-tls",
+] }
 hex = "0.4"

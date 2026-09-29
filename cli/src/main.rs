@@ -910,6 +910,7 @@ async fn main() -> Result<()> {
             let _consol = app.spawn_consolidator();
             let _sb = app.spawn_second_brain().await?;
             let embed_server = app.spawn_embed_server().await;
+            let _reindex = app.spawn_stale_reindex();
             println!("mnemos daemon running (consolidator + second-brain) — Ctrl-C to stop");
             if embed_server.is_some() {
                 println!(

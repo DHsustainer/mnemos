@@ -169,6 +169,33 @@ impl App {
         }
     }
 
+    /// Si hay vectores calculados con otro modelo (tras cambiar el embedder por defecto,
+    /// o el del config), los re-embebe en segundo plano. Sin esto, la búsqueda semántica
+    /// los ignora —solo compara vectores del mismo modelo— y se queda vacía hasta que
+    /// alguien corre `mnemos reindex` a mano, sin que nada avise.
+    pub fn spawn_stale_reindex(&self) -> Option<JoinHandle<()>> {
+        self.store.embedder()?;
+        let store = self.store.clone();
+        Some(tokio::spawn(async move {
+            match store.stale_vector_models().await {
+                Ok(stale) if !stale.is_empty() => {
+                    tracing::info!(?stale, "vectores de otro modelo: re-embebiendo");
+                    if let Some(r) = store.reindex().await {
+                        tracing::info!(
+                            model = %r.model_id,
+                            facts = r.facts_reindexed,
+                            core = r.core_reindexed,
+                            errors = r.errors,
+                            "reindexado automático terminado"
+                        );
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("no se pudo comprobar el modelo de los vectores: {e}"),
+            }
+        }))
+    }
+
     pub fn spawn_consolidator(&self) -> JoinHandle<()> {
         let kind = self.synthesizer_kind();
         background::spawn(
