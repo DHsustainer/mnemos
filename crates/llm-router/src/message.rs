@@ -87,6 +87,12 @@ pub struct ChatRequest {
     pub temperature: Option<f32>,
     pub max_tokens: Option<u32>,
     pub stream: bool,
+    /// `reasoning_effort` del API compatible con OpenAI. `Some("none")` apaga el
+    /// razonamiento de modelos como Qwen3 en Ollama, que si no se come el presupuesto de
+    /// `max_tokens` antes de escribir la respuesta. Los proveedores que no lo entienden lo
+    /// ignoran; no lo pongas contra OpenAI con modelos que no razonan (rechaza el campo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 impl ChatRequest {
@@ -100,6 +106,7 @@ impl ChatRequest {
             temperature: None,
             max_tokens: None,
             stream: false,
+            reasoning_effort: None,
         }
     }
 }

@@ -21,6 +21,12 @@ RestartSec=5
 # Optional: enable HTTP API key
 # Environment=MNEMOS_HTTP_KEY=your-api-key
 
+# Es un proceso de fondo: la consolidación, el escaneo del segundo cerebro y los
+# embeddings no deben competir con el editor ni con el compilador del usuario.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
 # Safety hardening (user-service context — kernel-level isolation not available)
 NoNewPrivileges=true
 

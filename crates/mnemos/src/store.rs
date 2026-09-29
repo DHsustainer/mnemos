@@ -301,6 +301,22 @@ impl Mnemos {
         // semantic search activates whenever an embedder is configured.
         let vectors = VecStore::open(pool.clone(), config.embedding_dim).await?;
 
+        // Vectores cuyo fact o core ya no existe. Los dejaba un bug de `WarmStore::upsert`
+        // (devolvía un id nuevo en cada conflicto) y los deja cualquier borrado que no pase
+        // por `forget_*`. Nadie los encuentra por id, pero cada búsqueda los puntúa.
+        for (collection, table) in [
+            (FACTS_COLLECTION, "facts"),
+            (CORE_COLLECTION, "core_memories"),
+        ] {
+            match vectors.prune_orphans(collection, table).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(collection, borrados = n, "vec_items: vectores huérfanos"),
+                Err(e) => {
+                    tracing::warn!("vec_items: no se pudieron podar huérfanos de {collection}: {e}")
+                }
+            }
+        }
+
         Ok(Self {
             config,
             pool,
@@ -414,6 +430,31 @@ impl Mnemos {
         Ok(stored)
     }
 
+    /// Si `(subject, predicate)` ya guarda exactamente `object` —tal como quedaría tras
+    /// redactarlo— y, con embedder, su vector de este modelo. Sirve para no reescribir ni
+    /// re-embeber lo que no ha cambiado: el segundo cerebro solo recordaba los hashes en
+    /// RAM, y en cada arranque volvía a embeber todos los ficheros.
+    pub async fn fact_is_current(&self, subject: &str, predicate: &str, object: &str) -> bool {
+        let subject = crate::redact::redact_owned(subject);
+        let Ok(existing) = self.warm.by_subject(&subject).await else {
+            return false;
+        };
+        let Some(f) = existing.into_iter().find(|f| f.predicate == predicate) else {
+            return false;
+        };
+        if f.object != crate::redact::redact_owned(object) {
+            return false;
+        }
+        match self.embedder.as_ref() {
+            None => true,
+            Some(e) => self
+                .vectors
+                .exists(FACTS_COLLECTION, &f.id, &e.model_id())
+                .await
+                .unwrap_or(false),
+        }
+    }
+
     /// Add a Cold core memory + embedding (if available).
     pub async fn put_core(
         &self,
@@ -453,7 +494,6 @@ impl Mnemos {
                 let payload = serde_json::json!({
                     "subject": f.subject,
                     "predicate": f.predicate,
-                    "object": f.object,
                     "confidence": f.confidence,
                     "source_agent": f.source_agent,
                     "source_session": f.source_session,
@@ -605,6 +645,35 @@ impl Mnemos {
         self.hot.purge_expired().await
     }
 
+    async fn all_facts(&self) -> Result<Vec<Fact>> {
+        const PAGE: i64 = 500;
+        let mut out = Vec::new();
+        loop {
+            let page = self.warm.page(PAGE, out.len() as i64).await?;
+            let last = (page.len() as i64) < PAGE;
+            out.extend(page);
+            if last {
+                return Ok(out);
+            }
+        }
+    }
+
+    async fn all_cores(&self) -> Result<Vec<CoreMemory>> {
+        const PAGE: i64 = 500;
+        let mut out = Vec::new();
+        loop {
+            let page = self
+                .cold
+                .list_core_page(None, PAGE, out.len() as i64)
+                .await?;
+            let last = (page.len() as i64) < PAGE;
+            out.extend(page);
+            if last {
+                return Ok(out);
+            }
+        }
+    }
+
     /// Re-embed all Warm facts and Cold core memories with the current embedder.
     ///
     /// Needed after switching embedder models — old vectors in `vec_items` are keyed by
@@ -620,8 +689,9 @@ impl Mnemos {
             ..Default::default()
         };
 
-        // Re-embed warm facts
-        let facts = match self.warm.all().await {
+        // Re-embed warm facts. Paginado: `warm.all()` corta en 1000 y el resto se quedaba
+        // con los vectores del modelo anterior sin que el informe lo dijera.
+        let facts = match self.all_facts().await {
             Ok(f) => f,
             Err(e) => {
                 tracing::warn!("reindex: cannot load facts: {e}");
@@ -633,7 +703,6 @@ impl Mnemos {
             let payload = serde_json::json!({
                 "subject": fact.subject,
                 "predicate": fact.predicate,
-                "object": fact.object,
                 "confidence": fact.confidence,
                 "source_agent": fact.source_agent,
                 "source_session": fact.source_session,
@@ -664,7 +733,7 @@ impl Mnemos {
         }
 
         // Re-embed cold core memories
-        let cores = match self.cold.list_core(None).await {
+        let cores = match self.all_cores().await {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("reindex: cannot load core: {e}");

@@ -159,8 +159,13 @@ impl VecStore {
             return Ok(Vec::new());
         }
 
+        // Dos pasadas. La primera lee solo lo que hace falta para puntuar (1.5 KB por
+        // vector); la segunda trae `text` y `payload` únicamente de los k ganadores. Antes
+        // se leían enteros los textos de toda la colección —hasta 32 000 caracteres por
+        // fichero del segundo cerebro— para tirar todos menos k: cientos de MB leídos y
+        // alojados en cada búsqueda, que es lo que disparaba la RAM de `mcp serve`.
         let rows = sqlx::query(
-            "SELECT id, text, payload, embedding, norm FROM vec_items
+            "SELECT id, embedding, norm FROM vec_items
              WHERE collection = ?1 AND model_id = ?2",
         )
         .bind(collection)
@@ -168,7 +173,7 @@ impl VecStore {
         .fetch_all(&self.pool)
         .await?;
 
-        let mut hits: Vec<SearchHit> = Vec::with_capacity(rows.len());
+        let mut scored: Vec<(String, f32)> = Vec::with_capacity(rows.len());
         for row in rows {
             let blob: Vec<u8> = row.get("embedding");
             let v = bytes_to_f32_vec(&blob);
@@ -179,22 +184,59 @@ impl VecStore {
             // haya alcanzado (o si el vector se escribió por fuera de `upsert`).
             let stored: f32 = row.get("norm");
             let v_norm = if stored < 0.0 { l2_norm(&v) } else { stored };
-            let score = cosine(&query, q_norm, &v, v_norm);
-            hits.push(SearchHit {
-                id: row.get("id"),
-                text: row.get("text"),
-                payload: row.get("payload"),
-                score,
-            });
+            scored.push((row.get("id"), cosine(&query, q_norm, &v, v_norm)));
         }
 
-        hits.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        hits.truncate(k);
+        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scored.truncate(k);
+
+        let mut hits = Vec::with_capacity(scored.len());
+        for (id, score) in scored {
+            let row = sqlx::query(
+                "SELECT text, payload FROM vec_items WHERE collection = ?1 AND id = ?2",
+            )
+            .bind(collection)
+            .bind(&id)
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some(row) = row {
+                hits.push(SearchHit {
+                    id,
+                    text: row.get("text"),
+                    payload: row.get("payload"),
+                    score,
+                });
+            }
+        }
         Ok(hits)
+    }
+
+    /// Borra los vectores cuyo registro de origen ya no existe en `source_table` (una
+    /// tabla con columna `id`, fija en el código: no viene nunca de fuera). Devuelve
+    /// cuántos se borraron.
+    pub async fn prune_orphans(&self, collection: &str, source_table: &str) -> Result<u64> {
+        let sql = format!(
+            "DELETE FROM vec_items WHERE collection = ?1
+               AND id NOT IN (SELECT id FROM {source_table})"
+        );
+        let res = sqlx::query(&sql)
+            .bind(collection)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected())
+    }
+
+    /// Si existe el vector de `id` calculado con `model_id`.
+    pub async fn exists(&self, collection: &str, id: &str, model_id: &str) -> Result<bool> {
+        let row: Option<(i64,)> = sqlx::query_as(
+            "SELECT 1 FROM vec_items WHERE collection = ?1 AND id = ?2 AND model_id = ?3",
+        )
+        .bind(collection)
+        .bind(id)
+        .bind(model_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.is_some())
     }
 
     /// Borra un item (para `forget`).

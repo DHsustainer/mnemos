@@ -125,6 +125,74 @@ pub mod fastembed_local {
             }
         }
 
+        /// Tokens que se le pasan al modelo; el resto del texto se ignora.
+        ///
+        /// `paraphrase-multilingual-MiniLM-L12-v2` se entrenó con `max_seq_length = 128`,
+        /// pero fastembed usa 512 por defecto. Por encima de 128 la calidad no mejora (el
+        /// modelo nunca vio secuencias más largas) y el coste sí: con el contenido de un
+        /// fichero del segundo cerebro, ~1 s de CPU por embedding frente a ~0.15 s. Un
+        /// texto corto da exactamente el mismo vector con los dos límites.
+        pub const MAX_TOKENS: usize = 128;
+
+        /// Hilos de inferencia por defecto (`MNEMOS_EMBED_THREADS` lo cambia).
+        ///
+        /// fastembed 4 crea la sesión de ONNX Runtime con un hilo por CPU, sin opción para
+        /// cambiarlo, y con entradas de ≤128 tokens repartir entre 12 hilos es casi todo
+        /// sobrecarga de sincronización. Medido reembebiendo 3 435 textos en una máquina
+        /// de 12 CPUs: 12 hilos → 1 027 s de CPU y 108 s de reloj; 4 hilos → 229 s de CPU
+        /// y 60 s de reloj. Menos CPU **y** menos latencia.
+        pub const DEFAULT_THREADS: usize = 4;
+
+        fn thread_budget() -> usize {
+            std::env::var("MNEMOS_EMBED_THREADS")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(Self::DEFAULT_THREADS)
+        }
+
+        /// Ejecuta `build` con la afinidad del hilo actual reducida a `max` CPUs.
+        ///
+        /// fastembed dimensiona el pool con `available_parallelism()`, que en Linux lee la
+        /// afinidad del hilo que llama; los hilos que ONNX Runtime crea al construir la
+        /// sesión la heredan. Al terminar se restaura la del hilo actual (es uno de
+        /// `spawn_blocking`, compartido). Se eligen CPUs espaciadas para no caer en los dos
+        /// hilos hermanos de un mismo núcleo. Fuera de Linux no hace nada.
+        #[cfg(target_os = "linux")]
+        fn with_thread_budget<T>(max: usize, build: impl FnOnce() -> T) -> T {
+            // SAFETY: `cpu_set_t` es un bitmap POD; las llamadas usan su tamaño real y
+            // `pid 0` = el hilo actual. Cualquier fallo cae a construir sin límite.
+            unsafe {
+                let size = std::mem::size_of::<libc::cpu_set_t>();
+                let mut original: libc::cpu_set_t = std::mem::zeroed();
+                if libc::sched_getaffinity(0, size, &mut original) != 0 {
+                    return build();
+                }
+                let allowed: Vec<usize> = (0..libc::CPU_SETSIZE as usize)
+                    .filter(|&c| libc::CPU_ISSET(c, &original))
+                    .collect();
+                if allowed.len() <= max {
+                    return build();
+                }
+                let mut limited: libc::cpu_set_t = std::mem::zeroed();
+                let step = allowed.len() / max;
+                for cpu in allowed.iter().step_by(step).take(max) {
+                    libc::CPU_SET(*cpu, &mut limited);
+                }
+                if libc::sched_setaffinity(0, size, &limited) != 0 {
+                    return build();
+                }
+                let out = build();
+                libc::sched_setaffinity(0, size, &original);
+                out
+            }
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        fn with_thread_budget<T>(_max: usize, build: impl FnOnce() -> T) -> T {
+            build()
+        }
+
         /// Blocking constructor: loads the ONNX model from cache (or downloads it).
         /// Always call this via `tokio::task::spawn_blocking` when inside an async context
         /// — ONNX Runtime init is CPU-heavy and will starve the executor if called inline.
@@ -134,9 +202,12 @@ pub mod fastembed_local {
             let opts =
                 fastembed::InitOptions::new(fastembed::EmbeddingModel::ParaphraseMLMiniLML12V2)
                     .with_cache_dir(cache)
-                    .with_show_download_progress(false);
-            let model = fastembed::TextEmbedding::try_new(opts)
-                .map_err(|e| crate::error::Error::Other(format!("fastembed init: {e}")))?;
+                    .with_show_download_progress(false)
+                    .with_max_length(Self::MAX_TOKENS);
+            let model = Self::with_thread_budget(Self::thread_budget(), || {
+                fastembed::TextEmbedding::try_new(opts)
+            })
+            .map_err(|e| crate::error::Error::Other(format!("fastembed init: {e}")))?;
             Ok(Self {
                 inner: Arc::new(Mutex::new(model)),
                 dim: Self::DEFAULT_DIM,
@@ -172,10 +243,12 @@ pub mod fastembed_local {
             };
             let model = fastembed::UserDefinedEmbeddingModel::new(onnx_bytes, tokenizer)
                 .with_pooling(fastembed::Pooling::Mean);
-            let m = fastembed::TextEmbedding::try_new_from_user_defined(
-                model,
-                fastembed::InitOptionsUserDefined::new(),
-            )
+            let m = Self::with_thread_budget(Self::thread_budget(), || {
+                fastembed::TextEmbedding::try_new_from_user_defined(
+                    model,
+                    fastembed::InitOptionsUserDefined::new().with_max_length(Self::MAX_TOKENS),
+                )
+            })
             .map_err(|e| crate::error::Error::Other(format!("fastembed init: {e}")))?;
             Ok(Self {
                 inner: Arc::new(Mutex::new(m)),
@@ -191,9 +264,12 @@ pub mod fastembed_local {
             let _ = std::fs::create_dir_all(&cache);
             let opts = fastembed::InitOptions::new(model)
                 .with_cache_dir(cache)
-                .with_show_download_progress(false);
-            let m = fastembed::TextEmbedding::try_new(opts)
-                .map_err(|e| crate::error::Error::Other(format!("fastembed init: {e}")))?;
+                .with_show_download_progress(false)
+                .with_max_length(Self::MAX_TOKENS);
+            let m = Self::with_thread_budget(Self::thread_budget(), || {
+                fastembed::TextEmbedding::try_new(opts)
+            })
+            .map_err(|e| crate::error::Error::Other(format!("fastembed init: {e}")))?;
             Ok(Self {
                 inner: Arc::new(Mutex::new(m)),
                 dim,

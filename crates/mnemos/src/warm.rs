@@ -50,7 +50,12 @@ impl WarmStore {
         f.object = crate::redact::redact_owned(&f.object);
         let sources = serde_json::to_string(&f.source_episodes)?;
         let stored_object = self.enc(&f.object);
-        sqlx::query(
+        // `RETURNING` devuelve la fila que queda de verdad: en un conflicto se conserva el
+        // id (y el created_at) de la existente. Antes se devolvía el id recién generado, y
+        // `maybe_embed_fact` insertaba con él un vector nuevo en vez de reemplazar el
+        // anterior: cada reindexado de un fichero dejaba un huérfano de hasta 64 KB. En
+        // una instalación real eran 17 051 de 19 164 vectores (el 89 % de la tabla).
+        let (stored_id, stored_created): (String, DateTime<Utc>) = sqlx::query_as(
             "INSERT INTO facts
                (id, subject, predicate, object, confidence, source_episodes,
                 source_session, source_agent, trust_level, needs_review,
@@ -64,7 +69,8 @@ impl WarmStore {
                source_agent    = excluded.source_agent,
                trust_level     = excluded.trust_level,
                needs_review    = excluded.needs_review,
-               updated_at      = excluded.updated_at",
+               updated_at      = excluded.updated_at
+             RETURNING id, created_at",
         )
         .bind(&f.id)
         .bind(&f.subject)
@@ -78,8 +84,10 @@ impl WarmStore {
         .bind(f.needs_review)
         .bind(f.created_at)
         .bind(f.updated_at)
-        .execute(&self.pool)
+        .fetch_one(&self.pool)
         .await?;
+        f.id = stored_id;
+        f.created_at = stored_created;
         Ok(f) // return with original plaintext object
     }
 

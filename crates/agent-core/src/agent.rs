@@ -207,6 +207,7 @@ impl Agent {
                 temperature: self.config.temperature,
                 max_tokens: Some(4096),
                 stream: false,
+                reasoning_effort: None,
             };
             let resp = self.router.chat(req).await?;
 
@@ -383,6 +384,7 @@ impl Agent {
                         temperature,
                         max_tokens: Some(4096),
                         stream: false,
+                        reasoning_effort: None,
                     })
                     .await;
                 let resp = match probe {
@@ -430,6 +432,7 @@ impl Agent {
                         temperature,
                         max_tokens: Some(4096),
                         stream: true,
+                        reasoning_effort: None,
                     };
                     match router.chat_stream(stream_req).await {
                         Ok(mut sse) => {
@@ -577,6 +580,7 @@ impl Agent {
                         temperature,
                         max_tokens: Some(4096),
                         stream: true,
+                        reasoning_effort: None,
                     };
                     if let Ok(mut sse) = router.chat_stream(final_req).await {
                         let mut streamed = String::new();

@@ -8,9 +8,11 @@
 //! Cada test abre su propia `Mnemos` sobre un `TempDir`. Sin `data_dir` explícito se
 //! escribiría en la base de datos real del usuario.
 
+use mnemos::embeddings::HashEmbedder;
 use mnemos::{Mnemos, MnemosConfig};
 use second_brain::{Indexer, IndexerConfig};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tempfile::TempDir;
 
 async fn store_at(dir: &Path) -> Mnemos {
@@ -138,10 +140,10 @@ async fn no_reindexa_lo_que_no_ha_cambiado() {
     assert_eq!(facts[0].object, "versión 2");
 }
 
-/// `remove_file` olvida el hash: si el fichero vuelve, se indexa otra vez aunque su
-/// contenido sea idéntico al que tenía.
+/// `remove_file` olvida el hash, pero el hecho se queda como lápida: si el fichero vuelve
+/// con el mismo contenido no hay nada que reescribir. Con otro contenido, sí.
 #[tokio::test]
-async fn olvidar_un_fichero_permite_reindexarlo() {
+async fn olvidar_un_fichero_no_reescribe_lo_identico() {
     let (_data, roots, ix) = fixture().await;
     let f = write(&roots, "notas.md", "hola");
 
@@ -150,9 +152,65 @@ async fn olvidar_un_fichero_permite_reindexarlo() {
 
     ix.remove_file(&f).await.unwrap();
     assert!(
-        ix.index_file(&f).await.unwrap(),
-        "tras olvidarlo, el mismo contenido vuelve a indexarse"
+        !ix.index_file(&f).await.unwrap(),
+        "vuelve idéntico: el hecho guardado ya es ese"
     );
+
+    std::fs::write(&f, "adiós").unwrap();
+    assert!(
+        ix.index_file(&f).await.unwrap(),
+        "vuelve distinto: se escribe"
+    );
+}
+
+/// Un indexador nuevo —lo que hay tras reiniciar el daemon— no vuelve a escribir ni a
+/// embeber lo que ya está en la base. Antes los hashes vivían solo en RAM y cada
+/// arranque reindexaba todos los ficheros vigilados.
+#[tokio::test]
+async fn tras_reiniciar_no_reindexa_lo_que_no_cambio() {
+    let data = TempDir::new().unwrap();
+    let roots = TempDir::new().unwrap();
+    write(&roots, "notas.md", "contenido estable");
+    let g = write(&roots, "otra.md", "antes");
+
+    let new_indexer = || async {
+        let store = Mnemos::open_with_embedder(
+            MnemosConfig {
+                data_dir: data.path().to_path_buf(),
+                embedding_dim: 64,
+                ..Default::default()
+            },
+            Some(Arc::new(HashEmbedder::new(64))),
+        )
+        .await
+        .expect("abrir mnemos");
+        Indexer::new(
+            IndexerConfig {
+                roots: vec![roots.path().to_path_buf()],
+                ..Default::default()
+            },
+            store,
+        )
+    };
+
+    let ix = new_indexer().await;
+    assert_eq!(ix.initial_scan().await.unwrap(), 2);
+    drop(ix);
+
+    std::fs::write(&g, "después").unwrap();
+    let ix = new_indexer().await;
+    assert_eq!(
+        ix.initial_scan().await.unwrap(),
+        1,
+        "solo el fichero que cambió mientras estaba parado"
+    );
+
+    // Y reescribirlo no deja vectores huérfanos: uno por fichero, no uno por versión.
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM vec_items WHERE collection = 'facts'")
+        .fetch_one(ix.store().warm().pool_for_tests())
+        .await
+        .unwrap();
+    assert_eq!(n, 2);
 }
 
 /// El contenido se corta en `max_content_chars`, y se cuentan **caracteres**, no bytes:

@@ -7,6 +7,27 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed — consumo de recursos
+Medido en una instalación real (12 CPUs, 5 sesiones MCP abiertas).
+- **Vectores huérfanos.** `WarmStore::upsert` devolvía un id nuevo aunque el conflicto
+  conservara el de la fila existente, y cada reescritura de un fact insertaba otro
+  vector. Eran 17 051 de 19 164 (89 %); la base pasó de 405 MB a 52 MB. Ahora devuelve
+  el id guardado (`RETURNING`) y al abrir el almacén se podan los huérfanos que queden.
+- **La búsqueda semántica cargaba la colección entera** (texto y payload incluidos) para
+  quedarse con k resultados. Ahora puntúa leyendo solo `id, embedding, norm` y trae el
+  texto de los k ganadores. El payload ya no duplica el `object` del fact.
+- **El segundo cerebro reindexaba todo en cada arranque**: los hashes vivían solo en RAM.
+  Ahora compara con lo guardado. Arranque del daemon: de 20 min de CPU a 9 s.
+- **Embeddings a 128 tokens** (`max_seq_length` con el que se entrenó el modelo; fastembed
+  usaba 512) y **4 hilos de ONNX Runtime** en vez de uno por CPU (`MNEMOS_EMBED_THREADS`
+  lo cambia). Reembeber 3 435 textos: de 1 870 s de CPU a 173 s, y de 210 s a 45 s de reloj.
+  Recall@5 de los evals reales sin cambios.
+- `reindex` se cortaba en los primeros 1 000 facts y 1 000 cores.
+- **Sintetizador local:** Qwen3 en Ollama gastaba `max_tokens` razonando y el JSON llegaba
+  cortado; los episodios se reintentaban cada hora. Se manda `reasoning_effort: "none"`
+  (solo a modelos `local/`) y `max_tokens` sube a 2048.
+- La unit de systemd corre con `Nice=10` y E/S de baja prioridad.
+
 ---
 
 ## [0.2.0] — 2026-09-07

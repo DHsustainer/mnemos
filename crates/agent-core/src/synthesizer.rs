@@ -41,7 +41,8 @@ impl LlmSynthesizer {
 projects, stable context — from this conversation. Language: respond in the language \
 of the facts (preserve original language). Output ONLY valid JSON matching \
 {{\"facts\":[{{\"subject\":\"...\",\"predicate\":\"...\",\"object\":\"...\",\"confidence\":0.0-1.0}}]}}. \
-Skip ephemeral, task-specific, or one-off statements. If nothing durable, return {{\"facts\":[]}}.\n\n\
+Skip ephemeral, task-specific, or one-off statements. Return at most 12 facts, each object \
+under 200 characters. If nothing durable, return {{\"facts\":[]}}.\n\n\
 Conversation:\n{}",
             convo
         );
@@ -54,8 +55,18 @@ Conversation:\n{}",
             tools: Vec::new(),
             tool_choice: None,
             temperature: Some(0.1),
-            max_tokens: Some(1024),
+            max_tokens: Some(2048),
             stream: false,
+            // Qwen3 en Ollama razona por defecto y se comía los tokens de salida: el JSON
+            // llegaba cortado o vacío (`EOF while parsing`), los episodios se quedaban sin
+            // destilar y se reintentaban cada hora — inferencia de 8B tirada. `/no_think`
+            // en el prompt no lo apaga en Ollama 0.34; `reasoning_effort: "none"` sí.
+            // Solo contra el motor local: OpenAI rechaza el campo con modelos que no razonan.
+            reasoning_effort: self
+                .model
+                .as_deref()
+                .filter(|m| m.starts_with("local/"))
+                .map(|_| "none".to_string()),
         };
         let resp = match self.router.chat(req).await {
             Ok(r) => r,

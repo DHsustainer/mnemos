@@ -1317,3 +1317,80 @@ async fn upserting_a_session_without_label_keeps_the_existing_one() {
         Some("/otro")
     );
 }
+
+/// Reescribir un fact existente reutiliza su id y su vector. Antes `upsert` devolvía el
+/// id recién generado aunque la fila conservara el viejo, y cada reescritura dejaba un
+/// vector huérfano; al abrir el almacén se podan los que ya existan.
+#[tokio::test]
+async fn reescribir_un_fact_no_deja_vectores_huerfanos() {
+    let dir = TempDir::new().unwrap();
+    let cfg = MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 64,
+        ..Default::default()
+    };
+    let open = || {
+        Mnemos::open_with_embedder(
+            cfg.clone(),
+            Some(std::sync::Arc::new(HashEmbedder::new(64))),
+        )
+    };
+    let count = |m: &Mnemos| {
+        let pool = m.warm().pool_for_tests().clone();
+        async move {
+            let (n,): (i64,) =
+                sqlx::query_as("SELECT COUNT(*) FROM vec_items WHERE collection = 'facts'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            n
+        }
+    };
+
+    let m = open().await.unwrap();
+    let a = m.learn_fact("daniel", "prefiere", "SQLite").await.unwrap();
+    let b = m
+        .learn_fact("daniel", "prefiere", "Postgres")
+        .await
+        .unwrap();
+    assert_eq!(a.id, b.id, "mismo (subject, predicate) → mismo id");
+    assert_eq!(count(&m).await, 1);
+
+    // Un huérfano heredado de versiones anteriores.
+    sqlx::query(
+        "INSERT INTO vec_items (collection, id, text, embedding, model_id, norm)
+         VALUES ('facts', 'fantasma', 'x', x'00000000', 'hash-64', 0)",
+    )
+    .execute(m.warm().pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(count(&m).await, 2);
+    drop(m);
+
+    let m = open().await.unwrap();
+    assert_eq!(count(&m).await, 1, "el huérfano se poda al abrir");
+    let hits = m.semantic_search_facts("Postgres", 5).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].text.contains("Postgres"));
+}
+
+/// `reindex` cubre todos los facts, no los primeros 1000 que devuelve `warm.all()`.
+#[tokio::test]
+async fn reindex_no_se_corta_en_mil() {
+    let dir = TempDir::new().unwrap();
+    let m = Mnemos::open_with_embedder(
+        MnemosConfig {
+            data_dir: dir.path().to_path_buf(),
+            embedding_dim: 64,
+            ..Default::default()
+        },
+        Some(std::sync::Arc::new(HashEmbedder::new(64))),
+    )
+    .await
+    .unwrap();
+    for i in 0..1203 {
+        m.learn_fact(&format!("s{i}"), "p", "o").await.unwrap();
+    }
+    let r = m.reindex().await.unwrap();
+    assert_eq!(r.facts_reindexed, 1203);
+}

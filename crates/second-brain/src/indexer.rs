@@ -211,6 +211,17 @@ impl Indexer {
             content.to_string()
         };
         let subject = format!("file://{}", path.display());
+        // Tras un reinicio el mapa de hashes está vacío: sin esta comprobación, cada
+        // arranque del daemon volvía a embeber todos los ficheros vigilados (1 074 en
+        // una instalación real: 20 minutos de CPU) y a reescribirlos en la base.
+        if self
+            .store
+            .fact_is_current(&subject, "content", &truncated)
+            .await
+        {
+            self.hashes.write().await.insert(path.to_path_buf(), hash);
+            return Ok(false);
+        }
         let mut fact = Fact::new(subject, "content", truncated);
         fact.confidence = 1.0;
         self.store.upsert_fact(fact).await?;
