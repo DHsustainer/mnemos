@@ -23,6 +23,8 @@ pub mod store;
 pub mod tier;
 pub mod tombstone;
 pub mod types;
+#[cfg(feature = "fastembed")]
+pub mod unigram;
 pub mod user_model;
 pub mod warm;
 

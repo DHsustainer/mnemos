@@ -797,15 +797,16 @@ async fn eval_local_embedder_constants_accessible() {
 
 /// Huella de memoria y calidad del modelo de embeddings, completo contra cuantizado.
 ///
-/// Se ejecuta una vez por modelo, en procesos separados (`MNEMOS_EVAL_MODEL=full|q`),
-/// porque medir los dos en el mismo proceso mezclaría su memoria. Imprime la RAM que
-/// cuesta cargar el modelo y el recall sobre el mismo corpus de Cold que fija el suelo de
-/// calidad: una optimización de memoria que empeore el recall no es una optimización.
+/// Se ejecuta en su propio proceso (`MNEMOS_EVAL_MODEL=default`, o `onnx` con
+/// `MNEMOS_EVAL_ONNX` y `MNEMOS_EVAL_TOKENIZER` para comparar otro ONNX), porque medir dos
+/// modelos en el mismo proceso mezclaría su memoria. Imprime la RAM que cuesta cargar el
+/// modelo y el recall sobre el mismo corpus de Cold que fija el suelo de calidad: una
+/// optimización de memoria que empeore el recall no es una optimización.
 #[cfg(feature = "fastembed")]
 #[tokio::test]
 async fn eval_model_footprint() {
     if !should_run() || std::env::var("MNEMOS_EVAL_MODEL").is_err() {
-        eprintln!("SKIP eval_model_footprint — MNEMOS_EVAL_REAL=1 MNEMOS_EVAL_MODEL=full|q");
+        eprintln!("SKIP eval_model_footprint — MNEMOS_EVAL_REAL=1 MNEMOS_EVAL_MODEL=default|onnx");
         return;
     }
     use mnemos::embeddings::fastembed_local::LocalEmbedder;
@@ -821,22 +822,16 @@ async fn eval_model_footprint() {
             / 1024.0
     }
     let which = std::env::var("MNEMOS_EVAL_MODEL").unwrap();
-    let model = if which == "q" {
-        fastembed::EmbeddingModel::ParaphraseMLMiniLML12V2Q
-    } else {
-        fastembed::EmbeddingModel::ParaphraseMLMiniLML12V2
-    };
     let before = rss_mb();
     let t = std::time::Instant::now();
-    let emb = if which == "int8" {
-        // El int8 publicado por Xenova, con el tokenizer del modelo completo.
+    let emb = if which == "onnx" {
         let onnx = std::env::var("MNEMOS_EVAL_ONNX").expect("MNEMOS_EVAL_ONNX=ruta al .onnx");
         let tok = std::env::var("MNEMOS_EVAL_TOKENIZER").expect("MNEMOS_EVAL_TOKENIZER=dir");
         tokio::task::spawn_blocking(move || {
             LocalEmbedder::from_onnx_file(
                 std::path::Path::new(&onnx),
                 std::path::Path::new(&tok),
-                "Xenova/paraphrase-multilingual-MiniLM-L12-v2:int8",
+                "eval-onnx",
                 384,
             )
         })
@@ -844,7 +839,7 @@ async fn eval_model_footprint() {
         .unwrap()
         .unwrap()
     } else {
-        tokio::task::spawn_blocking(move || LocalEmbedder::new_with(model, 384))
+        tokio::task::spawn_blocking(LocalEmbedder::new_default)
             .await
             .unwrap()
             .unwrap()

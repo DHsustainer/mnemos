@@ -28,7 +28,7 @@ Medido en una instalación real (12 CPUs, 5 sesiones MCP abiertas).
   (solo a modelos `local/`) y `max_tokens` sube a 2048.
 - La unit de systemd corre con `Nice=10` y E/S de baja prioridad.
 - **El daemon suelta el modelo de embeddings cuando no se usa** (`IdleEmbedder`): tras
-  5 min sin peticiones (`MNEMOS_EMBED_IDLE_SECS`, `0` = nunca) lo libera y lo recarga en
+  2 min sin peticiones (`MNEMOS_EMBED_IDLE_SECS`, `0` = nunca) lo libera y lo recarga en
   la siguiente (~1.5 s). En reposo el daemon pasa de 1.15 GB a 72 MB.
 - **El LLM local se descarga de la GPU al terminar cada ciclo de consolidación.** Ollama
   lo dejaba residente 5 min (5.6 GB de VRAM con `qwen3:8b`) y su API `/v1` ignora
@@ -39,6 +39,14 @@ Medido en una instalación real (12 CPUs, 5 sesiones MCP abiertas).
   786 MB. El daemon re-embebe solo los vectores de otro modelo al arrancar.
 - Los embeddings se calculan de uno en uno: con int8, el vector de un texto dependía de
   qué otros textos iban en el mismo lote.
+- **Fuera fastembed; `ort` y `tokenizers` directos.** La sesión se carga desde fichero
+  (≈128 MB frente a ≈345 MB desde búfer), sin arena, con los hilos fijados por la API y no
+  por afinidad de CPU. Vectores idénticos bit a bit a los anteriores: no hay que reindexar.
+- **Tokenizer Unigram compacto** (`mnemos::unigram`): el vocabulario de 250 002 piezas
+  en un FST en vez del trie de `tokenizers`, que ocupaba 281 MB. Tokeniza exactamente
+  igual (`tests/unigram_parity.rs`, comprobado sobre 3 512 textos reales).
+- Resultado: modelo cargado en 151 MB (de 1 059 al empezar) y en 0.4 s; daemon con el
+  modelo, 218 MB; en reposo, ~72 MB. El daemon lo suelta tras 2 min sin uso.
 
 ---
 

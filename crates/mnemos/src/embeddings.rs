@@ -306,18 +306,86 @@ pub mod idle {
     }
 }
 
-/// fastembed-rs local ONNX embeddings — fully offline, no API key needed.
-/// Enable with `--features fastembed`. Downloads the model on first use.
+/// Embeddings locales con ONNX Runtime — sin red (tras la primera descarga) ni clave.
+///
+/// Se activa con `--features fastembed`. El nombre es histórico: el módulo usaba el crate
+/// `fastembed`, y la feature y `embedder.kind: fastembed` se conservan para no romper
+/// configuraciones existentes. Ahora habla con `ort` y `tokenizers` directamente, porque
+/// fastembed no dejaba controlar lo que cuesta memoria: cargaba la sesión desde un búfer
+/// (~345 MB residentes frente a ~128 MB desde fichero), con la arena de ONNX Runtime y un
+/// hilo por CPU. Lo que hace es poco y está aquí entero: tokenizar, inferir, *mean
+/// pooling* con la máscara de atención y normalizar L2.
 #[cfg(feature = "fastembed")]
 pub mod fastembed_local {
     use super::*;
+    use crate::error::Error;
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
 
+    /// El tokenizer compacto para los Unigram (el vocabulario por defecto: 281 MB con
+    /// `tokenizers`, unos pocos con [`crate::unigram`]); el de `tokenizers` para el resto.
+    enum Tokenizer {
+        Compact(Box<crate::unigram::CompactTokenizer>),
+        Hf(Box<tokenizers::Tokenizer>),
+    }
+
+    impl Tokenizer {
+        fn load(path: &Path) -> Result<Self> {
+            let mut tk = match crate::unigram::load(path) {
+                Ok(t) => Tokenizer::Compact(Box::new(t)),
+                Err(compact_err) => {
+                    tracing::debug!(
+                        "tokenizer compacto no aplicable ({compact_err}); usando tokenizers"
+                    );
+                    Tokenizer::Hf(Box::new(
+                        tokenizers::Tokenizer::from_file(path)
+                            .map_err(|e| err("tokenizer.json", e))?,
+                    ))
+                }
+            };
+            // Un texto por inferencia, así que no hay relleno; solo el corte.
+            let truncation = Some(tokenizers::TruncationParams {
+                max_length: LocalEmbedder::MAX_TOKENS,
+                ..Default::default()
+            });
+            match &mut tk {
+                Tokenizer::Compact(t) => {
+                    t.with_padding(None);
+                    t.with_truncation(truncation)
+                        .map_err(|e| err("truncado", e))?;
+                }
+                Tokenizer::Hf(t) => {
+                    t.with_padding(None);
+                    t.with_truncation(truncation)
+                        .map_err(|e| err("truncado", e))?;
+                }
+            }
+            Ok(tk)
+        }
+
+        fn encode(&self, text: &str) -> Result<tokenizers::Encoding> {
+            match self {
+                Tokenizer::Compact(t) => t.encode(text, true),
+                Tokenizer::Hf(t) => t.encode(text, true),
+            }
+            .map_err(|e| err("tokenizar", e))
+        }
+    }
+
+    struct Model {
+        session: ort::session::Session,
+        tokenizer: Tokenizer,
+        needs_token_type_ids: bool,
+    }
+
     pub struct LocalEmbedder {
-        // Arc so the model can be cloned into spawn_blocking closures without copying.
-        inner: Arc<Mutex<fastembed::TextEmbedding>>,
+        inner: Arc<Mutex<Model>>,
         dim: usize,
         model_id: String,
+    }
+
+    fn err(context: &str, e: impl std::fmt::Display) -> Error {
+        Error::Other(format!("embedder local ({context}): {e}"))
     }
 
     impl LocalEmbedder {
@@ -327,22 +395,36 @@ pub mod fastembed_local {
         pub const DEFAULT_ONNX: &'static str = "onnx/model_quantized.onnx";
         /// Model id del embedder por defecto — se guarda como procedencia de cada vector.
         ///
-        /// Es la versión **int8** del modelo. Medido contra la fp32 (`eval_model_footprint`):
-        /// 655 MB residentes en vez de 1 059, 2.5 ms por embedding en vez de 4.3, y el mismo
-        /// recall en los evals reales. El id es distinto del de la fp32 a propósito: sus
-        /// vectores no son idénticos, y mezclarlos en una búsqueda la estropearía en
-        /// silencio. Una base con vectores del modelo anterior se re-embebe al arrancar el
-        /// daemon.
+        /// Es la versión **int8** del modelo: la mitad de memoria que la fp32, más rápida, y
+        /// el mismo recall en los evals reales. El id es distinto del de la fp32 a
+        /// propósito: sus vectores no son idénticos, y mezclarlos en una búsqueda la
+        /// estropearía en silencio. Una base con vectores de otro modelo se re-embebe al
+        /// arrancar el daemon.
         pub const DEFAULT_MODEL_ID: &'static str =
             "Xenova/paraphrase-multilingual-MiniLM-L12-v2:int8";
         /// Dimension of the default model.
         pub const DEFAULT_DIM: usize = 384;
 
-        /// Deterministic model-cache directory. fastembed's default is
-        /// `.fastembed_cache` relative to the CWD — for a binary launched by an
-        /// MCP client (arbitrary, possibly unwritable cwd) that makes model init
-        /// intermittent: sometimes cache-hit, sometimes re-download or failure.
-        /// Order: `$FASTEMBED_CACHE_DIR` (upstream convention) → `~/.mnemos/models/fastembed`.
+        /// Tokens que se le pasan al modelo; el resto del texto se ignora.
+        ///
+        /// `paraphrase-multilingual-MiniLM-L12-v2` se entrenó con `max_seq_length = 128`.
+        /// Por encima la calidad no mejora (el modelo nunca vio secuencias más largas) y el
+        /// coste sí: con el contenido de un fichero del segundo cerebro a 512 tokens, ~1 s
+        /// de CPU por embedding frente a ~0.15 s.
+        pub const MAX_TOKENS: usize = 128;
+
+        /// Hilos de inferencia por defecto (`MNEMOS_EMBED_THREADS` lo cambia).
+        ///
+        /// Con entradas de ≤128 tokens, repartir entre todas las CPUs es casi todo
+        /// sobrecarga de sincronización. Medido reembebiendo 3 435 textos en una máquina
+        /// de 12 CPUs: 12 hilos → 1 027 s de CPU y 108 s de reloj; 4 hilos → 229 s de CPU
+        /// y 60 s de reloj. Menos CPU **y** menos latencia.
+        pub const DEFAULT_THREADS: usize = 4;
+
+        /// Directorio de caché de modelos, fijo: `$FASTEMBED_CACHE_DIR` →
+        /// `~/.mnemos/models/fastembed`. Relativo al cwd —lo que hacía fastembed por
+        /// defecto— un binario lanzado por un cliente MCP descargaba el modelo o fallaba
+        /// según desde dónde lo arrancaran.
         pub fn cache_dir() -> std::path::PathBuf {
             if let Ok(dir) = std::env::var("FASTEMBED_CACHE_DIR") {
                 return std::path::PathBuf::from(dir);
@@ -353,24 +435,6 @@ pub mod fastembed_local {
             }
         }
 
-        /// Tokens que se le pasan al modelo; el resto del texto se ignora.
-        ///
-        /// `paraphrase-multilingual-MiniLM-L12-v2` se entrenó con `max_seq_length = 128`,
-        /// pero fastembed usa 512 por defecto. Por encima de 128 la calidad no mejora (el
-        /// modelo nunca vio secuencias más largas) y el coste sí: con el contenido de un
-        /// fichero del segundo cerebro, ~1 s de CPU por embedding frente a ~0.15 s. Un
-        /// texto corto da exactamente el mismo vector con los dos límites.
-        pub const MAX_TOKENS: usize = 128;
-
-        /// Hilos de inferencia por defecto (`MNEMOS_EMBED_THREADS` lo cambia).
-        ///
-        /// fastembed 4 crea la sesión de ONNX Runtime con un hilo por CPU, sin opción para
-        /// cambiarlo, y con entradas de ≤128 tokens repartir entre 12 hilos es casi todo
-        /// sobrecarga de sincronización. Medido reembebiendo 3 435 textos en una máquina
-        /// de 12 CPUs: 12 hilos → 1 027 s de CPU y 108 s de reloj; 4 hilos → 229 s de CPU
-        /// y 60 s de reloj. Menos CPU **y** menos latencia.
-        pub const DEFAULT_THREADS: usize = 4;
-
         fn thread_budget() -> usize {
             std::env::var("MNEMOS_EMBED_THREADS")
                 .ok()
@@ -379,55 +443,9 @@ pub mod fastembed_local {
                 .unwrap_or(Self::DEFAULT_THREADS)
         }
 
-        /// Ejecuta `build` con la afinidad del hilo actual reducida a `max` CPUs.
-        ///
-        /// fastembed dimensiona el pool con `available_parallelism()`, que en Linux lee la
-        /// afinidad del hilo que llama; los hilos que ONNX Runtime crea al construir la
-        /// sesión la heredan. Al terminar se restaura la del hilo actual (es uno de
-        /// `spawn_blocking`, compartido). Se eligen CPUs espaciadas para no caer en los dos
-        /// hilos hermanos de un mismo núcleo. Fuera de Linux no hace nada.
-        #[cfg(target_os = "linux")]
-        fn with_thread_budget<T>(max: usize, build: impl FnOnce() -> T) -> T {
-            // SAFETY: `cpu_set_t` es un bitmap POD; las llamadas usan su tamaño real y
-            // `pid 0` = el hilo actual. Cualquier fallo cae a construir sin límite.
-            unsafe {
-                let size = std::mem::size_of::<libc::cpu_set_t>();
-                let mut original: libc::cpu_set_t = std::mem::zeroed();
-                if libc::sched_getaffinity(0, size, &mut original) != 0 {
-                    return build();
-                }
-                let allowed: Vec<usize> = (0..libc::CPU_SETSIZE as usize)
-                    .filter(|&c| libc::CPU_ISSET(c, &original))
-                    .collect();
-                if allowed.len() <= max {
-                    return build();
-                }
-                let mut limited: libc::cpu_set_t = std::mem::zeroed();
-                let step = allowed.len() / max;
-                for cpu in allowed.iter().step_by(step).take(max) {
-                    libc::CPU_SET(*cpu, &mut limited);
-                }
-                if libc::sched_setaffinity(0, size, &limited) != 0 {
-                    return build();
-                }
-                let out = build();
-                libc::sched_setaffinity(0, size, &original);
-                out
-            }
-        }
-
-        #[cfg(not(target_os = "linux"))]
-        fn with_thread_budget<T>(_max: usize, build: impl FnOnce() -> T) -> T {
-            build()
-        }
-
-        /// Blocking constructor: loads the ONNX model from cache (or downloads it).
-        /// Always call this via `tokio::task::spawn_blocking` when inside an async context
-        /// — ONNX Runtime init is CPU-heavy and will starve the executor if called inline.
+        /// Carga el modelo por defecto desde la caché, descargándolo la primera vez.
+        /// Bloqueante (ONNX Runtime): úsese vía `spawn_blocking`.
         pub fn new_default() -> Result<Self> {
-            let err = |e: &dyn std::fmt::Display| {
-                crate::error::Error::Other(format!("fastembed init ({}): {e}", Self::DEFAULT_REPO))
-            };
             let endpoint = std::env::var("HF_ENDPOINT")
                 .unwrap_or_else(|_| "https://huggingface.co".to_string());
             let cache = Self::cache_dir();
@@ -437,89 +455,125 @@ pub mod fastembed_local {
                 .with_endpoint(endpoint)
                 .with_progress(false)
                 .build()
-                .map_err(|e| err(&e))?
+                .map_err(|e| err(Self::DEFAULT_REPO, e))?
                 .model(Self::DEFAULT_REPO.to_string());
             // Con todo en caché, `get` no toca la red.
-            let onnx = repo.get(Self::DEFAULT_ONNX).map_err(|e| err(&e))?;
-            let mut tokenizer_dir = None;
-            for f in [
-                "tokenizer.json",
-                "config.json",
-                "special_tokens_map.json",
-                "tokenizer_config.json",
-            ] {
-                let p = repo.get(f).map_err(|e| err(&e))?;
-                tokenizer_dir = p.parent().map(std::path::Path::to_path_buf);
-            }
-            let tokenizer_dir = tokenizer_dir.ok_or_else(|| err(&"snapshot sin directorio"))?;
-            Self::from_onnx_file(
-                &onnx,
-                &tokenizer_dir,
-                Self::DEFAULT_MODEL_ID,
-                Self::DEFAULT_DIM,
-            )
+            let onnx = repo
+                .get(Self::DEFAULT_ONNX)
+                .map_err(|e| err(Self::DEFAULT_ONNX, e))?;
+            let tokenizer = repo
+                .get("tokenizer.json")
+                .map_err(|e| err("tokenizer.json", e))?;
+            let dir = tokenizer
+                .parent()
+                .ok_or_else(|| err(Self::DEFAULT_REPO, "snapshot sin directorio"))?;
+            Self::from_onnx_file(&onnx, dir, Self::DEFAULT_MODEL_ID, Self::DEFAULT_DIM)
         }
 
-        /// Carga un ONNX propio con los ficheros de tokenizer de un directorio (el snapshot
-        /// de HuggingFace del modelo). Mean pooling, que es el que usa el modelo por defecto:
-        /// una variante del mismo modelo —int8, por ejemplo— tiene que agregar igual o sus
-        /// vectores no serían comparables. Use via `spawn_blocking`.
+        /// Carga un ONNX con el `tokenizer.json` de `tokenizer_dir` (el snapshot de
+        /// HuggingFace del modelo). *Mean pooling* y normalización L2, que es lo que usa
+        /// el modelo por defecto. Bloqueante: úsese vía `spawn_blocking`.
         pub fn from_onnx_file(
-            onnx: &std::path::Path,
-            tokenizer_dir: &std::path::Path,
+            onnx: &Path,
+            tokenizer_dir: &Path,
             model_id: &str,
             dim: usize,
         ) -> Result<Self> {
-            let read = |name: &str| {
-                std::fs::read(tokenizer_dir.join(name)).map_err(|e| {
-                    crate::error::Error::Other(format!(
-                        "{}: {e}",
-                        tokenizer_dir.join(name).display()
-                    ))
+            let tokenizer = Tokenizer::load(&tokenizer_dir.join("tokenizer.json"))?;
+
+            // Desde fichero y sin arena: la sesión cargada desde un búfer y con la arena
+            // de ONNX Runtime ocupaba ~345 MB residentes; así, ~128 MB.
+            let session = ort::session::Session::builder()
+                .and_then(|b| {
+                    b.with_execution_providers([
+                        ort::execution_providers::CPUExecutionProvider::default().build(),
+                    ])
                 })
-            };
-            let onnx_bytes = std::fs::read(onnx)
-                .map_err(|e| crate::error::Error::Other(format!("{}: {e}", onnx.display())))?;
-            let tokenizer = fastembed::TokenizerFiles {
-                tokenizer_file: read("tokenizer.json")?,
-                config_file: read("config.json")?,
-                special_tokens_map_file: read("special_tokens_map.json")?,
-                tokenizer_config_file: read("tokenizer_config.json")?,
-            };
-            let model = fastembed::UserDefinedEmbeddingModel::new(onnx_bytes, tokenizer)
-                .with_pooling(fastembed::Pooling::Mean);
-            let m = Self::with_thread_budget(Self::thread_budget(), || {
-                fastembed::TextEmbedding::try_new_from_user_defined(
-                    model,
-                    fastembed::InitOptionsUserDefined::new().with_max_length(Self::MAX_TOKENS),
-                )
-            })
-            .map_err(|e| crate::error::Error::Other(format!("fastembed init: {e}")))?;
+                .and_then(|b| b.with_memory_pattern(false))
+                .and_then(|b| {
+                    b.with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
+                })
+                .and_then(|b| b.with_intra_threads(Self::thread_budget()))
+                .and_then(|b| b.with_inter_threads(1))
+                .and_then(|b| b.commit_from_file(onnx))
+                .map_err(|e| err(&onnx.display().to_string(), e))?;
+            let needs_token_type_ids = session.inputs.iter().any(|i| i.name == "token_type_ids");
+
             Ok(Self {
-                inner: Arc::new(Mutex::new(m)),
+                inner: Arc::new(Mutex::new(Model {
+                    session,
+                    tokenizer,
+                    needs_token_type_ids,
+                })),
                 dim,
                 model_id: model_id.to_string(),
             })
         }
+    }
 
-        /// Blocking constructor for a custom model. Use via `spawn_blocking`.
-        pub fn new_with(model: fastembed::EmbeddingModel, dim: usize) -> Result<Self> {
-            let model_id = format!("{model:?}");
-            let cache = Self::cache_dir();
-            let _ = std::fs::create_dir_all(&cache);
-            let opts = fastembed::InitOptions::new(model)
-                .with_cache_dir(cache)
-                .with_show_download_progress(false)
-                .with_max_length(Self::MAX_TOKENS);
-            let m = Self::with_thread_budget(Self::thread_budget(), || {
-                fastembed::TextEmbedding::try_new(opts)
-            })
-            .map_err(|e| crate::error::Error::Other(format!("fastembed init: {e}")))?;
-            Ok(Self {
-                inner: Arc::new(Mutex::new(m)),
-                dim,
-                model_id,
-            })
+    impl Model {
+        /// Un texto, una inferencia. Con modelos int8 la escala de las activaciones se
+        /// calcula sobre todo el tensor: en lote, el vector de un texto dependía de los
+        /// que lo acompañaban.
+        fn embed_one(&self, text: &str) -> Result<Vec<f32>> {
+            let enc = self.tokenizer.encode(text)?;
+            let n = enc.get_ids().len();
+            let as_i64 = |v: &[u32]| v.iter().map(|&x| x as i64).collect::<Vec<i64>>();
+            let mask = as_i64(enc.get_attention_mask());
+            let shape = [1usize, n];
+
+            let tensor = |v: Vec<i64>| {
+                ort::value::Tensor::from_array((shape, v)).map_err(|e| err("tensor", e))
+            };
+            let mut inputs: Vec<(
+                std::borrow::Cow<'_, str>,
+                ort::session::SessionInputValue<'_>,
+            )> = vec![
+                ("input_ids".into(), tensor(as_i64(enc.get_ids()))?.into()),
+                ("attention_mask".into(), tensor(mask.clone())?.into()),
+            ];
+            if self.needs_token_type_ids {
+                inputs.push((
+                    "token_type_ids".into(),
+                    tensor(as_i64(enc.get_type_ids()))?.into(),
+                ));
+            }
+            let outputs = self.session.run(inputs).map_err(|e| err("inferencia", e))?;
+            if outputs.len() == 0 {
+                return Err(err("inferencia", "el modelo no devolvió ninguna salida"));
+            }
+            let out = match outputs.get("last_hidden_state") {
+                Some(v) => v,
+                None => &outputs[0],
+            };
+            let (dims, data) = out
+                .try_extract_raw_tensor::<f32>()
+                .map_err(|e| err("salida", e))?;
+
+            // [1, n, dim] → mean pooling con la máscara; [1, dim] → ya viene agregado.
+            let pooled: Vec<f32> = match dims {
+                [_, seq, hidden] => {
+                    let (seq, hidden) = (*seq as usize, *hidden as usize);
+                    let mut sum = vec![0f32; hidden];
+                    let mut count = 0f32;
+                    for (t, &m) in mask.iter().enumerate().take(seq) {
+                        if m == 0 {
+                            continue;
+                        }
+                        count += 1.0;
+                        let row = &data[t * hidden..(t + 1) * hidden];
+                        for (acc, x) in sum.iter_mut().zip(row) {
+                            *acc += x;
+                        }
+                    }
+                    let count = if count == 0.0 { 1.0 } else { count };
+                    sum.into_iter().map(|x| x / count).collect()
+                }
+                [_, hidden] => data[..*hidden as usize].to_vec(),
+                other => return Err(err("salida", format!("forma inesperada {other:?}"))),
+            };
+            let norm = pooled.iter().map(|x| x * x).sum::<f32>().sqrt();
+            Ok(pooled.into_iter().map(|x| x / (norm + 1e-12)).collect())
         }
     }
 
@@ -537,26 +591,17 @@ pub mod fastembed_local {
         }
         async fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
             let texts = texts.to_vec();
-            // ONNX inference is synchronous and CPU-heavy. Running it inline on a tokio
-            // executor thread blocks the thread pool and causes intermittent hangs in
-            // release builds (LTO + smaller thread pool + ORT's own thread pool compete).
-            // spawn_blocking hands the work to a dedicated blocking-I/O thread.
+            // La inferencia es síncrona y pesada: en un hilo del executor de tokio lo
+            // bloquearía (y en release, con LTO, llegó a colgarse).
             let inner = Arc::clone(&self.inner);
             tokio::task::spawn_blocking(move || {
-                let guard = inner
+                let model = inner
                     .lock()
-                    .map_err(|_| crate::error::Error::Other("fastembed mutex poisoned".into()))?;
-                // Lotes de uno. Los modelos int8 cuantizan las activaciones con una escala
-                // calculada sobre todo el tensor del lote —relleno incluido—, así que el
-                // vector de un texto cambiaba según qué otros textos lo acompañaran (el
-                // test IPC bit a bit lo pilló). Mnemos embebe casi siempre textos sueltos:
-                // el throughput de lote no se echa de menos, la reproducibilidad sí.
-                guard
-                    .embed(texts, Some(1))
-                    .map_err(|e| crate::error::Error::Other(format!("fastembed embed: {e}")))
+                    .map_err(|_| Error::Other("embedder local: mutex envenenado".into()))?;
+                texts.iter().map(|t| model.embed_one(t)).collect()
             })
             .await
-            .map_err(|e| crate::error::Error::Other(format!("fastembed spawn_blocking: {e}")))?
+            .map_err(|e| err("spawn_blocking", e))?
         }
     }
 }

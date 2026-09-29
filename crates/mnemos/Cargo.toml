@@ -8,9 +8,10 @@ license.workspace = true
 default = []
 # HTTP-based embeddings (OpenAI/Voyage/Cohere-compatible).
 http-embeddings = ["dep:reqwest"]
-# fastembed-rs: local ONNX embeddings. Pulls in `ort` (ONNX Runtime) — heavy but
-# fully offline. Disabled by default.
-fastembed = ["dep:fastembed", "dep:libc", "dep:hf-hub"]
+# Embeddings locales con ONNX Runtime (`ort` + `tokenizers`), sin red tras la primera
+# descarga. El nombre es histórico —antes era el crate fastembed— y se conserva para no
+# romper builds ni configuraciones. Desactivada por defecto.
+fastembed = ["dep:ort", "dep:tokenizers", "dep:fst", "dep:hf-hub", "dep:libc"]
 
 [dev-dependencies]
 sqlx.workspace = true
@@ -31,17 +32,19 @@ chrono.workspace = true
 sqlx.workspace = true
 dirs.workspace = true
 reqwest = { workspace = true, optional = true }
-# rustls en lugar de native-tls: sin openssl-sys, compila igual en Linux/macOS/Windows
-# sin OPENSSL_DIR ni libssl-dev (solo descarga el modelo; la inferencia es local).
-fastembed = { version = "4", optional = true, default-features = false, features = [
-    "ort-download-binaries",
-    "hf-hub-rustls-tls",
+# ONNX Runtime con los binarios estáticos que descarga en el build: nada que instalar.
+ort = { version = "=2.0.0-rc.9", optional = true, default-features = false, features = [
+    "download-binaries",
+] }
+tokenizers = { version = "0.21", optional = true, default-features = false, features = [
+    "onig",
 ] }
 chacha20poly1305 = "0.10"
-# Solo para limitar los hilos de ONNX Runtime vía afinidad (ver `fastembed_local`).
+# Índice compacto del vocabulario del tokenizer (ver `embeddings::unigram`).
+fst = { version = "0.4", optional = true }
+# `malloc_trim` tras soltar el modelo (ver `embeddings::idle`).
 libc = { version = "0.2", optional = true }
-# El mismo cliente de HuggingFace que ya usa fastembed (misma versión y features, no
-# compila nada nuevo): hace falta para bajar el ONNX int8, que fastembed no cataloga.
+# Descarga del modelo desde HuggingFace a la caché local.
 hf-hub = { version = "0.4", optional = true, default-features = false, features = [
     "ureq",
     "rustls-tls",

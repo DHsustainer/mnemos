@@ -335,7 +335,7 @@ pub async fn build_embedder(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
 /// Segundos sin peticiones tras los que el daemon suelta el modelo de embeddings
 /// (`MNEMOS_EMBED_IDLE_SECS`; `0` = no soltarlo nunca). Ver `embeddings::idle`.
 #[cfg(feature = "fastembed")]
-const DEFAULT_EMBED_IDLE_SECS: u64 = 300;
+const DEFAULT_EMBED_IDLE_SECS: u64 = 120;
 
 /// En el daemon, el modelo local se envuelve para liberarlo cuando lleva un rato sin
 /// uso: es ~1 GB que el resto del tiempo no hace nada. Se carga igualmente al arrancar
