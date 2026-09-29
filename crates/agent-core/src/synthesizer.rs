@@ -46,6 +46,12 @@ under 200 characters. If nothing durable, return {{\"facts\":[]}}.\n\n\
 Conversation:\n{}",
             convo
         );
+        // Solo contra el motor local: OpenAI rechaza `reasoning_effort` con modelos que no
+        // razonan, y su modo estricto de esquemas pide cosas que otros proveedores no.
+        let local = self
+            .model
+            .as_deref()
+            .is_some_and(|m| m.starts_with("local/"));
         let req = ChatRequest {
             model: self.model.clone().unwrap_or_default(),
             messages: vec![Message::user(prompt)],
@@ -62,11 +68,12 @@ Conversation:\n{}",
             // destilar y se reintentaban cada hora — inferencia de 8B tirada. `/no_think`
             // en el prompt no lo apaga en Ollama 0.34; `reasoning_effort: "none"` sí.
             // Solo contra el motor local: OpenAI rechaza el campo con modelos que no razonan.
-            reasoning_effort: self
-                .model
-                .as_deref()
-                .filter(|m| m.starts_with("local/"))
-                .map(|_| "none".to_string()),
+            reasoning_effort: local.then(|| "none".to_string()),
+            // Salida restringida por esquema. Sin ella, contra episodios reales, `qwen3:8b`
+            // devolvía JSON inválido en 6 de 18 fragmentos (y `qwen3:4b` en los 18: razona
+            // en el propio texto); esos episodios se quedaban sin destilar y se
+            // reintentaban cada hora. Con esquema, 18 de 18 en todos los modelos probados.
+            response_format: local.then(facts_schema),
         };
         let resp = match self.router.chat(req).await {
             Ok(r) => r,
@@ -92,6 +99,40 @@ Conversation:\n{}",
             }
         }
     }
+}
+
+/// Esquema de la respuesta: el mismo contrato que pide el prompt, en forma que el motor
+/// pueda imponer al generar.
+fn facts_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "json_schema",
+        "json_schema": {
+            "name": "facts",
+            "strict": true,
+            "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["facts"],
+                "properties": {
+                    "facts": {
+                        "type": "array",
+                        "maxItems": 12,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["subject", "predicate", "object", "confidence"],
+                            "properties": {
+                                "subject": {"type": "string"},
+                                "predicate": {"type": "string"},
+                                "object": {"type": "string"},
+                                "confidence": {"type": "number"}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
 }
 
 #[derive(Debug, Deserialize)]

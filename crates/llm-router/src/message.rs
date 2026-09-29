@@ -93,6 +93,11 @@ pub struct ChatRequest {
     /// ignoran; no lo pongas contra OpenAI con modelos que no razonan (rechaza el campo).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    /// `response_format` del API compatible con OpenAI, tal cual (p. ej.
+    /// `{"type":"json_schema","json_schema":{…}}`). Con un esquema, Ollama y llama.cpp
+    /// restringen la generación con una gramática y la salida es JSON válido siempre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<serde_json::Value>,
 }
 
 impl ChatRequest {
@@ -107,6 +112,7 @@ impl ChatRequest {
             max_tokens: None,
             stream: false,
             reasoning_effort: None,
+            response_format: None,
         }
     }
 }

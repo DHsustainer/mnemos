@@ -237,6 +237,7 @@ pub(crate) fn build_request(req: &ChatRequest) -> OaRequest {
         },
         stream: false,
         reasoning_effort: req.reasoning_effort.clone(),
+        response_format: req.response_format.clone(),
     }
 }
 
@@ -253,6 +254,8 @@ pub(crate) struct OaRequest {
     pub stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize)]

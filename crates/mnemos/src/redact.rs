@@ -116,7 +116,21 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             1,
             true,
         ),
+        // Claves con prefijo de servicio, al estilo `sk_live_…`/`ghp_…` pero de cualquier
+        // proveedor: `dsa_` + 64 hex, pegada suelta en una conversación, se colaba entera.
+        // 32+ caracteres sin separadores tras el prefijo no los tiene un identificador.
+        rule(
+            "token",
+            r"\b[a-z][a-z0-9]{1,9}_[A-Za-z0-9]{32,}\b",
+            0,
+            false,
+        ),
         // ── Asignaciones ───────────────────────────────────────────────────────
+        // Flags de línea de comandos: `--api-key X`, `--api-secret=X`, `--token X`.
+        shaped(
+            "credencial",
+            r#"(?i)--(?:api[-_]?key|api[-_]?secret|client[-_]?secret|secret|auth[-_]?token|access[-_]?token|token|password|passwd)(?:\s+|=)["']?([^\s"'\\]{6,})"#,
+        ),
         // Variables de entorno: `OPENAI_API_KEY=…`, `DB_PASSWORD="…"`, `MNEMOS_KEY=…`.
         rule(
             "credencial",
@@ -138,7 +152,9 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             "contraseña",
             // Hasta cinco palabras entre medias: «la contraseña de la base de datos es X»,
             // «the password for prod is X». Así es como lo dice una persona.
-            r"(?i)\b(?:contrase(?:ñ|n)a|password|passwd|clave de acceso|pin)(?:\s+[^\s,;.:]+){0,5}?\s+(?:es|era|is|was)\s+([^\s,;]{4,})",
+            // «la clave de producción es X», «el token de la API es X» también: con la
+            // exigencia de forma, «la clave es usar SQLite» sigue sin tocarse.
+            r"(?i)\b(?:contrase(?:ñ|n)a|password|passwd|clave|token|api[ _-]?key|secreto|secret|pin)(?:\s+[^\s,;.:]+){0,5}?\s+(?:es|era|is|was)\s+([^\s,;]{4,})",
         ),
         // «clave»/«key» son ambiguas en prosa («la clave es usar SQLite»): solo cuentan
         // con sintaxis de asignación y un valor que parezca una credencial.
@@ -298,6 +314,14 @@ mod tests {
             "xoxb-1234567890-abcdefghij",
             "sk_live_AbCdEfGhIjKlMnOpQr",
             "AIzaSyA1234567890abcdefghijklmnopqrstuv",
+            // Prefijo de un proveedor cualquiera, pegada suelta.
+            "dsa_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            // Flags de CLI.
+            "lk load-test --api-key APIab12CdEf34 --api-secret oeGSx9Yq2LmN",
+            "curl --token=ab12cd34ef56",
+            // Frases.
+            "la clave de producción es k8Hq2mZx9Lp",
+            "el token de la API es 12ab34cd56ef",
         ];
         for c in casos {
             let out = r(c);
@@ -393,6 +417,11 @@ mod tests {
             "commit 3f2886b4e9a1c7d0e5b8f2a6c9d1e4b7a0c3f5e8",
             "id 76ef5a1c-8cc3-404f-8404-ad8ace924ba0",
             "la PWA de TrustCare solo en develop",
+            "el token es importante para la sesión",
+            "la clave del diseño es la simplicidad",
+            "fn build_embedder_local() y test_indexer_restart",
+            "mnemos_search devuelve demasiado texto",
+            "--token-file ruta/al/fichero no lleva el secreto",
         ] {
             assert_eq!(r(c), c, "texto normal alterado: {c:?}");
         }

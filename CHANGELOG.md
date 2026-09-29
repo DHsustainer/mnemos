@@ -47,6 +47,18 @@ Medido en una instalación real (12 CPUs, 5 sesiones MCP abiertas).
   igual (`tests/unigram_parity.rs`, comprobado sobre 3 512 textos reales).
 - Resultado: modelo cargado en 151 MB (de 1 059 al empezar) y en 0.4 s; daemon con el
   modelo, 218 MB; en reposo, ~72 MB. El daemon lo suelta tras 2 min sin uso.
+- **El sintetizador pide salida con JSON Schema** (`response_format`) al motor local.
+  Contra 18 fragmentos de episodios reales, `qwen3:8b` devolvía JSON inválido en 6 (esos
+  episodios se reintentaban cada hora); con esquema, 18/18 y casi el doble de facts. Se
+  comparó con `qwen3:4b`, `qwen3:1.7b` y `llama3.2:3b`: con esquema todos dan JSON válido,
+  pero sus facts son peores (1.7b y llama inservibles; 4b más efímeros y más lento, 132 s
+  frente a 100 s), así que `qwen3:8b` sigue siendo el modelo recomendado.
+
+### Security
+- El redactor no reconocía claves con prefijo propio pegadas sueltas (`xxx_` + 32+
+  caracteres), flags de CLI (`--api-key X`, `--api-secret X`, `--token X`) ni frases como
+  «la clave de producción es X». Los tres llegaban a la memoria —los modelos locales
+  llegaron a extraerlos como facts—. Reglas nuevas, con sus casos negativos.
 
 ---
 
