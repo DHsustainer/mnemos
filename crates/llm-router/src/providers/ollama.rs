@@ -94,6 +94,17 @@ impl LlmProvider for OllamaProvider {
         let parsed: OllamaTags = res.json().await?;
         Ok(parsed.models.into_iter().map(|m| m.name).collect())
     }
+
+    /// `keep_alive: 0` sin prompt descarga el modelo en el acto (ver `LocalProvider`).
+    async fn release(&self, model: &str) -> Result<()> {
+        let _ = self
+            .client
+            .post(format!("{}/api/generate", self.base_url))
+            .json(&serde_json::json!({ "model": model, "keep_alive": 0 }))
+            .send()
+            .await;
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]

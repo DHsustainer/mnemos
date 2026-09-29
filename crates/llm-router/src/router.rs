@@ -96,6 +96,15 @@ impl Router {
         provider.chat_stream(req).await
     }
 
+    /// Libera el modelo `provider/model` en su motor (ver [`LlmProvider::release`]).
+    pub async fn release(&self, model_id: &str) -> Result<()> {
+        let (provider_name, model) = parse_model_id(model_id)?;
+        match self.providers.get(provider_name) {
+            Some(p) => p.release(model).await,
+            None => Err(Error::UnknownProvider(provider_name.into())),
+        }
+    }
+
     pub fn provider_names(&self) -> Vec<String> {
         self.providers.keys().cloned().collect()
     }

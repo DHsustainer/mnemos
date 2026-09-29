@@ -90,6 +90,222 @@ fn sha2_like_digest(text: &str, len_bytes: usize) -> Vec<u8> {
     out
 }
 
+/// Embedder que suelta el modelo cuando nadie lo usa.
+///
+/// El modelo ONNX ocupa ~1 GB residente y en el daemon se usa a ráfagas: una búsqueda
+/// MCP, un fichero editado, el ciclo horario de consolidación. Los hooks de los agentes
+/// no lo tocan. Mantenerlo cargado 24 h para eso era la mayor parte de la RAM de Mnemos.
+///
+/// Esto lo carga bajo demanda, lo libera tras `idle` sin peticiones y lo vuelve a
+/// cargar en la siguiente (~1.5 s). `dim` y `model_id` se conocen sin cargar nada: son
+/// los del modelo configurado, y tienen que serlo para que el handshake IPC y el
+/// almacén vectorial no dependan de si en ese momento está en memoria.
+pub mod idle {
+    use super::Embedder;
+    use crate::error::{Error, Result};
+    use async_trait::async_trait;
+    use std::sync::{Arc, Mutex, Weak};
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    /// Construye el embedder real. Bloqueante (ONNX Runtime): se ejecuta en
+    /// `spawn_blocking`.
+    pub type Loader = Arc<dyn Fn() -> Result<Arc<dyn Embedder>> + Send + Sync>;
+
+    pub struct IdleEmbedder {
+        dim: usize,
+        model_id: String,
+        idle: Duration,
+        loader: Loader,
+        slot: tokio::sync::Mutex<Option<Arc<dyn Embedder>>>,
+        last_used: Mutex<Instant>,
+    }
+
+    impl IdleEmbedder {
+        /// `initial` permite arrancar ya cargado (el daemon lo carga al inicio para
+        /// fallar pronto si el modelo no está); el reloj de inactividad empieza ahora.
+        pub fn new(
+            dim: usize,
+            model_id: impl Into<String>,
+            idle: Duration,
+            loader: Loader,
+            initial: Option<Arc<dyn Embedder>>,
+        ) -> Arc<Self> {
+            let me = Arc::new(Self {
+                dim,
+                model_id: model_id.into(),
+                idle,
+                loader,
+                slot: tokio::sync::Mutex::new(initial),
+                last_used: Mutex::new(Instant::now()),
+            });
+            if !idle.is_zero() {
+                let weak = Arc::downgrade(&me);
+                let tick = (idle / 4).clamp(Duration::from_secs(1), Duration::from_secs(60));
+                tokio::spawn(reap(weak, tick));
+            }
+            me
+        }
+
+        /// Si el modelo está en memoria ahora mismo.
+        pub async fn is_loaded(&self) -> bool {
+            self.slot.lock().await.is_some()
+        }
+
+        fn touch(&self) {
+            if let Ok(mut t) = self.last_used.lock() {
+                *t = Instant::now();
+            }
+        }
+
+        fn idle_for(&self) -> Duration {
+            self.last_used
+                .lock()
+                .map(|t| t.elapsed())
+                .unwrap_or_default()
+        }
+
+        async fn get(&self) -> Result<Arc<dyn Embedder>> {
+            self.touch();
+            let mut slot = self.slot.lock().await;
+            if let Some(e) = slot.as_ref() {
+                return Ok(e.clone());
+            }
+            let loader = self.loader.clone();
+            let loaded = tokio::task::spawn_blocking(move || loader())
+                .await
+                .map_err(|e| Error::Other(format!("cargar embedder: {e}")))??;
+            tracing::info!(model = %self.model_id, "embedder cargado bajo demanda");
+            *slot = Some(loaded.clone());
+            Ok(loaded)
+        }
+
+        /// Suelta el modelo si lleva `idle` sin usarse. Devuelve si lo soltó.
+        async fn release_if_idle(&self) -> bool {
+            if self.idle_for() < self.idle {
+                return false;
+            }
+            let Ok(mut slot) = self.slot.try_lock() else {
+                return false; // cargándose o en uso: ya habrá otra ocasión
+            };
+            if slot.take().is_none() {
+                return false;
+            }
+            drop(slot);
+            trim_heap();
+            tracing::info!(model = %self.model_id, "embedder liberado por inactividad");
+            true
+        }
+    }
+
+    async fn reap(weak: Weak<IdleEmbedder>, tick: Duration) {
+        loop {
+            tokio::time::sleep(tick).await;
+            let Some(me) = weak.upgrade() else { return };
+            me.release_if_idle().await;
+        }
+    }
+
+    /// glibc no devuelve al sistema la memoria liberada que queda en medio del heap: sin
+    /// esto, soltar el modelo apenas bajaba el RSS.
+    fn trim_heap() {
+        #[cfg(all(target_os = "linux", target_env = "gnu", feature = "fastembed"))]
+        // SAFETY: `malloc_trim` solo reorganiza el heap del propio proceso.
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
+
+    #[async_trait]
+    impl Embedder for IdleEmbedder {
+        fn dim(&self) -> usize {
+            self.dim
+        }
+
+        fn model_id(&self) -> String {
+            self.model_id.clone()
+        }
+
+        async fn embed(&self, text: &str) -> Result<Vec<f32>> {
+            let e = self.get().await?;
+            let out = e.embed(text).await;
+            self.touch();
+            out
+        }
+
+        async fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+            let e = self.get().await?;
+            let out = e.embed_batch(texts).await;
+            self.touch();
+            out
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::embeddings::HashEmbedder;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        fn counting_loader(n: Arc<AtomicUsize>) -> Loader {
+            Arc::new(move || {
+                n.fetch_add(1, Ordering::SeqCst);
+                Ok(Arc::new(HashEmbedder::new(16)) as Arc<dyn Embedder>)
+            })
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn se_libera_tras_la_inactividad_y_se_recarga_al_usarlo() {
+            let loads = Arc::new(AtomicUsize::new(0));
+            let e = IdleEmbedder::new(
+                16,
+                "hash-16",
+                Duration::from_secs(300),
+                counting_loader(loads.clone()),
+                None,
+            );
+            assert!(!e.is_loaded().await, "perezoso: nada cargado al crear");
+
+            let a = e.embed("hola").await.unwrap();
+            assert_eq!(loads.load(Ordering::SeqCst), 1);
+            assert!(e.is_loaded().await);
+
+            // Uso dentro de la ventana: no se libera ni se recarga.
+            tokio::time::sleep(Duration::from_secs(200)).await;
+            e.embed("otra").await.unwrap();
+            tokio::time::sleep(Duration::from_secs(200)).await;
+            assert!(e.is_loaded().await);
+            assert_eq!(loads.load(Ordering::SeqCst), 1);
+
+            // Pasada la ventana sin uso, se suelta.
+            tokio::time::sleep(Duration::from_secs(400)).await;
+            assert!(!e.is_loaded().await);
+
+            // Y vuelve a cargarse dando el mismo vector.
+            let b = e.embed("hola").await.unwrap();
+            assert_eq!(loads.load(Ordering::SeqCst), 2);
+            assert_eq!(a, b);
+            assert_eq!(e.dim(), 16);
+            assert_eq!(e.model_id(), "hash-16");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn idle_cero_no_libera_nunca() {
+            let loads = Arc::new(AtomicUsize::new(0));
+            let e = IdleEmbedder::new(
+                16,
+                "hash-16",
+                Duration::ZERO,
+                counting_loader(loads.clone()),
+                None,
+            );
+            e.embed("x").await.unwrap();
+            tokio::time::sleep(Duration::from_secs(100_000)).await;
+            assert!(e.is_loaded().await);
+        }
+    }
+}
+
 /// fastembed-rs local ONNX embeddings — fully offline, no API key needed.
 /// Enable with `--features fastembed`. Downloads the model on first use.
 #[cfg(feature = "fastembed")]

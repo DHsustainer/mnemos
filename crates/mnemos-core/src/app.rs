@@ -37,6 +37,7 @@ impl App {
     /// deadlock against itself or chain onto a second daemon that should not exist.
     pub async fn boot_daemon(config: AppConfig) -> Result<Self> {
         let embedder = build_embedder_local(&config.embedder).await;
+        let embedder = release_when_idle(&config.embedder, embedder);
         Self::boot_with_embedder(config, embedder).await
     }
 
@@ -302,6 +303,49 @@ pub async fn build_embedder(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
         }
     }
     build_embedder_local(cfg).await
+}
+
+/// Segundos sin peticiones tras los que el daemon suelta el modelo de embeddings
+/// (`MNEMOS_EMBED_IDLE_SECS`; `0` = no soltarlo nunca). Ver `embeddings::idle`.
+#[cfg(feature = "fastembed")]
+const DEFAULT_EMBED_IDLE_SECS: u64 = 300;
+
+/// En el daemon, el modelo local se envuelve para liberarlo cuando lleva un rato sin
+/// uso: es ~1 GB que el resto del tiempo no hace nada. Se carga igualmente al arrancar
+/// (`initial`) para que un modelo roto se note en el arranque y no en la primera
+/// búsqueda. Otros embedders (HTTP) no ocupan memoria y se dejan como están.
+#[cfg(feature = "fastembed")]
+fn release_when_idle(
+    cfg: &EmbedderConfig,
+    loaded: Option<Arc<dyn Embedder>>,
+) -> Option<Arc<dyn Embedder>> {
+    use mnemos::embeddings::fastembed_local::LocalEmbedder;
+    use mnemos::embeddings::idle::IdleEmbedder;
+    if !matches!(cfg, EmbedderConfig::Fastembed) {
+        return loaded;
+    }
+    let loaded = loaded?;
+    let idle = std::env::var("MNEMOS_EMBED_IDLE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_EMBED_IDLE_SECS);
+    let loader: mnemos::embeddings::idle::Loader =
+        Arc::new(|| LocalEmbedder::new_default().map(|e| Arc::new(e) as Arc<dyn Embedder>));
+    Some(IdleEmbedder::new(
+        loaded.dim(),
+        loaded.model_id(),
+        std::time::Duration::from_secs(idle),
+        loader,
+        Some(loaded),
+    ))
+}
+
+#[cfg(not(feature = "fastembed"))]
+fn release_when_idle(
+    _cfg: &EmbedderConfig,
+    loaded: Option<Arc<dyn Embedder>>,
+) -> Option<Arc<dyn Embedder>> {
+    loaded
 }
 
 /// Try the daemon's shared embedder. `None` on any failure — the caller falls back.

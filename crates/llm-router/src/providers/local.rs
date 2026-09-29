@@ -228,6 +228,24 @@ impl LlmProvider for LocalProvider {
             })
             .unwrap_or_default())
     }
+
+    /// Descarga el modelo del motor. Ollama lo deja residente 5 minutos tras cada
+    /// petición —con un 8B, 5.6 GB de VRAM ocupados sin hacer nada— y su API compatible
+    /// con OpenAI ignora `keep_alive`; la nativa (`/api/generate` con `keep_alive: 0` y
+    /// sin prompt) lo descarga en el acto. Otros motores no tienen esa ruta: un 404 o un
+    /// error de red aquí no significan nada y se ignoran.
+    async fn release(&self, model: &str) -> Result<()> {
+        let url = self.base_url().await?;
+        let root = url.trim_end_matches('/').trim_end_matches("/v1");
+        let _ = self
+            .client
+            .post(format!("{root}/api/generate"))
+            .json(&serde_json::json!({ "model": model, "keep_alive": 0 }))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -306,6 +324,36 @@ mod tests {
             ContentBlock::Text { text } => assert_eq!(text, "hola desde local"),
             other => panic!("se esperaba texto, llegó {other:?}"),
         }
+    }
+
+    /// `release` usa la API nativa de Ollama en la raíz del servidor, no bajo `/v1`, y
+    /// pide `keep_alive: 0` para el modelo que se le pasa.
+    #[tokio::test]
+    async fn release_descarga_el_modelo_por_la_api_nativa() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
+                .await;
+            String::from_utf8_lossy(&buf[..n]).to_string()
+        });
+        let p = LocalProvider::new(cfg(Some(format!("http://{addr}/v1")))).unwrap();
+        p.release("qwen3:8b").await.unwrap();
+        let req = seen.await.unwrap();
+        assert!(req.starts_with("POST /api/generate "), "ruta: {req}");
+        assert!(req.contains(r#""keep_alive":0"#), "cuerpo: {req}");
+        assert!(req.contains(r#""model":"qwen3:8b""#), "cuerpo: {req}");
+    }
+
+    /// Un motor sin esa ruta (llama.cpp, vLLM…) o caído no convierte `release` en error.
+    #[tokio::test]
+    async fn release_sin_motor_no_falla() {
+        let p = LocalProvider::new(cfg(Some("http://127.0.0.1:1/v1".into()))).unwrap();
+        assert!(p.release("x").await.is_ok());
     }
 
     /// Sin motor y sin `base_url`, el fallo tiene que explicar qué hacer. Un error de

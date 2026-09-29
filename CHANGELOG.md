@@ -27,6 +27,12 @@ Medido en una instalación real (12 CPUs, 5 sesiones MCP abiertas).
   cortado; los episodios se reintentaban cada hora. Se manda `reasoning_effort: "none"`
   (solo a modelos `local/`) y `max_tokens` sube a 2048.
 - La unit de systemd corre con `Nice=10` y E/S de baja prioridad.
+- **El daemon suelta el modelo de embeddings cuando no se usa** (`IdleEmbedder`): tras
+  5 min sin peticiones (`MNEMOS_EMBED_IDLE_SECS`, `0` = nunca) lo libera y lo recarga en
+  la siguiente (~1.5 s). En reposo el daemon pasa de 1.15 GB a 72 MB.
+- **El LLM local se descarga de la GPU al terminar cada ciclo de consolidación.** Ollama
+  lo dejaba residente 5 min (5.6 GB de VRAM con `qwen3:8b`) y su API `/v1` ignora
+  `keep_alive`; `LlmProvider::release` usa la nativa. Tras el ciclo: 42 MiB de VRAM.
 
 ---
 

@@ -54,4 +54,10 @@ pub trait LlmProvider: Send + Sync {
     async fn list_models(&self) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
+
+    /// Pide al motor que libere `model` de la memoria (RAM/VRAM) ya, sin esperar a que
+    /// caduque. Solo tiene sentido en motores locales; en la nube no hay nada que liberar.
+    async fn release(&self, _model: &str) -> Result<()> {
+        Ok(())
+    }
 }

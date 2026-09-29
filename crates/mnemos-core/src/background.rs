@@ -75,7 +75,18 @@ pub async fn run_once(
         SynthesizerKind::Llm { router, model } => {
             let s = LlmSynthesizer::new(router.clone(), model.clone());
             let c = Consolidator::new(store.clone(), s);
-            c.run_once().await?
+            let report = c.run_once().await;
+            // El ciclo es horario y dura segundos: el modelo no tiene por qué quedarse en
+            // la GPU los minutos que el motor lo mantendría por defecto. Se libera si el
+            // ciclo pudo llegar a cargarlo: si procesó algo o si falló a medias.
+            if let Some(m) = model.as_deref() {
+                if report.as_ref().map_or(true, |r| r.episodes_processed > 0) {
+                    if let Err(e) = router.release(m).await {
+                        tracing::debug!("no se pudo liberar {m}: {e}");
+                    }
+                }
+            }
+            report?
         }
     };
     if report.episodes_processed > 0 || report.facts_created > 0 || report.cores_promoted > 0 {
