@@ -341,3 +341,28 @@ async fn el_watcher_no_vigila_las_carpetas_ignoradas() {
         "no puede vigilarse nada ignorado: {rel:?}"
     );
 }
+
+/// Una entrada con `/` es una ruta: deja fuera ese fichero (o esa carpeta) y nada más.
+/// Es cómo se excluye un documento de credenciales sin perder todos los que se llaman
+/// igual en otros proyectos.
+#[tokio::test]
+async fn una_ruta_en_la_lista_de_ignorados_excluye_solo_esa() {
+    let data = TempDir::new().unwrap();
+    let roots = TempDir::new().unwrap();
+    let secreto = write(&roots, "a/ACCESOS.md", "usuario y contraseña");
+    let otro = write(&roots, "b/ACCESOS.md", "nada sensible");
+    let carpeta = write(&roots, "c/privado/notas.md", "tampoco");
+    let mut cfg = IndexerConfig {
+        roots: vec![roots.path().to_path_buf()],
+        ..Default::default()
+    };
+    cfg.ignored_dirs.push(secreto.display().to_string());
+    cfg.ignored_dirs
+        .push(roots.path().join("c/privado").display().to_string());
+    let ix = Indexer::new(cfg, store_at(data.path()).await);
+
+    assert!(!ix.allows(&secreto));
+    assert!(ix.allows(&otro), "mismo nombre en otra ruta: se indexa");
+    assert!(!ix.allows(&carpeta));
+    assert_eq!(ix.initial_scan().await.unwrap(), 1);
+}

@@ -14,7 +14,11 @@ pub struct IndexerConfig {
     pub allowed_extensions: Vec<String>,
     pub max_file_bytes: u64,
     pub max_content_chars: usize,
-    /// Directorios que no se recorren ni se vigilan, por nombre, en cualquier nivel.
+    /// Lo que no se recorre, vigila ni indexa. Una entrada sin `/` es un **nombre**
+    /// (carpeta o fichero) que se ignora en cualquier nivel: `node_modules`, `.git`. Una
+    /// con `/` es una **ruta** (admite `~/`) y se ignora ella y lo que cuelgue de ella:
+    /// sirve para dejar fuera un fichero concreto —un `ACCESOS.md` con contraseñas— sin
+    /// perder todos los que se llamen igual.
     ///
     /// Sin esto el segundo cerebro no se podía encender sobre una carpeta de proyectos:
     /// `node_modules` tiene decenas de miles de `.js`/`.ts`/`.md` que el recorrido metía
@@ -77,6 +81,22 @@ impl Default for IndexerConfig {
     }
 }
 
+/// Ver [`IndexerConfig::ignored_dirs`]: nombres en cualquier nivel, o rutas con `/`.
+fn is_ignored(entries: &[String], p: &Path) -> bool {
+    entries.iter().any(|entry| {
+        if entry.contains('/') {
+            let expanded = match entry.strip_prefix("~/") {
+                Some(rest) => dirs::home_dir().map(|h| h.join(rest)),
+                None => Some(PathBuf::from(entry)),
+            };
+            expanded.is_some_and(|prefix| p.starts_with(prefix))
+        } else {
+            p.components()
+                .any(|c| c.as_os_str().to_str() == Some(entry.as_str()))
+        }
+    })
+}
+
 #[derive(Debug, Clone)]
 pub enum IndexerEvent {
     Added(PathBuf),
@@ -113,12 +133,7 @@ impl Indexer {
     /// watcher: un cambio dentro de `node_modules` tiene que ignorarse igual que en el
     /// recorrido inicial, o el primer `npm install` lo llenaría todo.
     pub fn ignored(&self, p: &Path) -> bool {
-        p.components().any(|c| {
-            c.as_os_str()
-                .to_str()
-                .map(|name| self.config.ignored_dirs.iter().any(|d| d == name))
-                .unwrap_or(false)
-        })
+        is_ignored(&self.config.ignored_dirs, p)
     }
 
     pub fn allows(&self, p: &Path) -> bool {
@@ -149,13 +164,7 @@ impl Indexer {
             let walker = WalkDir::new(root)
                 .follow_links(false)
                 .into_iter()
-                .filter_entry(move |e| {
-                    !(e.file_type().is_dir()
-                        && e.file_name()
-                            .to_str()
-                            .map(|n| ignored.iter().any(|d| d == n))
-                            .unwrap_or(false))
-                });
+                .filter_entry(move |e| !(e.file_type().is_dir() && is_ignored(&ignored, e.path())));
             for entry in walker.flatten() {
                 if !entry.file_type().is_file() {
                     continue;

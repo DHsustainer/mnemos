@@ -238,7 +238,12 @@ impl Mnemos {
         let opts = SqliteConnectOptions::from_str(&sqlite_url)?
             .create_if_missing(true)
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-            .busy_timeout(std::time::Duration::from_secs(10));
+            .busy_timeout(std::time::Duration::from_secs(10))
+            // Lo que se borra o se reescribe se sobrescribe con ceros. Sin esto, SQLite
+            // deja los bytes antiguos en páginas libres y en los huecos de las páginas
+            // vivas: `mnemos redact` y `forget` cambiaban la fila, pero la contraseña
+            // seguía legible en el fichero (y en cada backup que se copiara de él).
+            .pragma("secure_delete", "ON");
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
             .connect_with(opts)

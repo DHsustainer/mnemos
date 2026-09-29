@@ -59,6 +59,15 @@ Medido en una instalación real (12 CPUs, 5 sesiones MCP abiertas).
   caracteres), flags de CLI (`--api-key X`, `--api-secret X`, `--token X`) ni frases como
   «la clave de producción es X». Los tres llegaban a la memoria —los modelos locales
   llegaron a extraerlos como facts—. Reglas nuevas, con sus casos negativos.
+- Más formas que se colaban: claves JSON con comilla de cierre (`"clave": "…"`), nombres
+  compuestos (`ZonaPago_Password`, `KNOWLEDGE_DB_PASSWORD`), Markdown
+  (`**Contraseña:** \`…\``), y el valor tras `--api-key`/`--api-secret`/`--token`
+  aunque no «parezca» una credencial (una API key de 15 letras sin dígitos pasaba).
+- **`secure_delete`**: SQLite dejaba en el fichero los bytes de lo redactado u olvidado
+  (páginas libres y huecos de páginas vivas). Ahora se sobrescriben con ceros; el test
+  `lo_redactado_no_queda_en_el_fichero` falla sin ello.
+- `second_brain_ignore` acepta rutas (con `/`, admite `~/`) además de nombres, para dejar
+  fuera un documento de credenciales concreto sin excluir todos los que se llamen igual.
 
 ---
 

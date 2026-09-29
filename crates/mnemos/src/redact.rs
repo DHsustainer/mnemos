@@ -127,9 +127,13 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         // ── Asignaciones ───────────────────────────────────────────────────────
         // Flags de línea de comandos: `--api-key X`, `--api-secret=X`, `--token X`.
-        shaped(
+        // Tras un flag así el valor es una credencial siempre: no se le exige «forma»
+        // (la API key de LiveKit son 15 letras sin dígitos y se colaba).
+        rule(
             "credencial",
             r#"(?i)--(?:api[-_]?key|api[-_]?secret|client[-_]?secret|secret|auth[-_]?token|access[-_]?token|token|password|passwd)(?:\s+|=)["']?([^\s"'\\]{6,})"#,
+            1,
+            true,
         ),
         // Variables de entorno: `OPENAI_API_KEY=…`, `DB_PASSWORD="…"`, `MNEMOS_KEY=…`.
         rule(
@@ -141,7 +145,10 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // `password: x`, `"apiKey": "x"`, `client_secret = x`… en config, código o prosa.
         rule(
             "credencial",
-            r#"(?i)["']?\b(?:password|passwd|pwd|contrase(?:ñ|n)a|secret|client[_-]?secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|token|encryption[_-]?key)["']?\s*[:=]\s*["']?([^\s"',;`]{4,})"#,
+            // Admite el nombre como sufijo (`ZonaPago_Password`, `dbPassword`), la comilla
+            // de cierre de una clave JSON (`"password": "x"`) y el marcado de Markdown
+            // entre la etiqueta y el valor (`**Contraseña:** \`x\``): los tres se colaban.
+            r#"(?i)["']?(?:\b|[_a-z0-9])(?:password|passwd|pwd|contrase(?:ñ|n)a|secret|client[_-]?secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|token|encryption[_-]?key)["']?\s*[:=][ \t*_]{0,4}["'`]?([^\s"',;`]{4,})"#,
             1,
             true,
         ),
@@ -158,7 +165,10 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         // «clave»/«key» son ambiguas en prosa («la clave es usar SQLite»): solo cuentan
         // con sintaxis de asignación y un valor que parezca una credencial.
-        shaped("clave", r"(?i)\b(?:clave|key)\s*[:=]\s*([^\s,;`]{6,})"),
+        shaped(
+            "clave",
+            r#"(?i)\b(?:clave|key)["']?\s*[:=][ \t*_]{0,4}["'`]?([^\s"',;`]{6,})"#,
+        ),
     ]
 });
 
@@ -319,9 +329,16 @@ mod tests {
             // Flags de CLI.
             "lk load-test --api-key APIab12CdEf34 --api-secret oeGSx9Yq2LmN",
             "curl --token=ab12cd34ef56",
+            "lk egress start --api-key APIxYzAbCdEfGhQ \\\n  --api-secret x",
             // Frases.
             "la clave de producción es k8Hq2mZx9Lp",
             "el token de la API es 12ab34cd56ef",
+            // JSON con la comilla de cierre, nombres compuestos, Markdown.
+            r#"{"usuario": "demo", "clave": "Rx7kPq2mWz9L"}"#,
+            r#""ZonaPago_Password": "Hq3xZ8vLm2Pk""#,
+            "KNOWLEDGE_DB_PASSWORD=Cb7Jk2Lm9Qx",
+            "**Usuario:** `europcar`   **Contraseña:** `m7Mx2Lq9Rt4Zp8Kw3Yv`",
+            r#"{"api_key": "NJa8Kq2Lm9Xw3Pz7Rt"}"#,
         ];
         for c in casos {
             let out = r(c);
@@ -422,6 +439,9 @@ mod tests {
             "fn build_embedder_local() y test_indexer_restart",
             "mnemos_search devuelve demasiado texto",
             "--token-file ruta/al/fichero no lleva el secreto",
+            "**Key facts:** - el daemon suelta el modelo",
+            "passwordless: true",
+            r#"{"password": "string"}"#,
         ] {
             assert_eq!(r(c), c, "texto normal alterado: {c:?}");
         }

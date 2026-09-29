@@ -157,3 +157,57 @@ async fn redact_stored_limpia_lo_que_entro_antes_del_filtro() {
         "segunda pasada: nada"
     );
 }
+
+/// Redactar tiene que borrar el secreto del **fichero**, no solo de la fila: SQLite deja
+/// los bytes de lo reescrito en el disco salvo con `secure_delete`.
+#[tokio::test]
+async fn lo_redactado_no_queda_en_el_fichero() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let m = mnemos::Mnemos::open(mnemos::MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 64,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    // Entra sin redactar a propósito, como lo habría hecho una versión anterior, entre
+    // muchas filas: el resto queda en el hueco libre de una página que sigue viva.
+    let secreto = "Zq8vLm2Pk7Xw4Rt9Hy";
+    for i in 0..200 {
+        let object = if i == 100 {
+            format!("password: {secreto}")
+        } else {
+            format!("nota {i}: {}", "texto de relleno ".repeat(12))
+        };
+        sqlx::query(
+            "INSERT INTO facts (id, subject, predicate, object, confidence, source_episodes,
+                                created_at, updated_at)
+             VALUES (?1, ?2, 'p', ?3, 1.0, '[]', datetime('now'), datetime('now'))",
+        )
+        .bind(format!("f{i}"))
+        .bind(format!("s{i}"))
+        .bind(object)
+        .execute(m.warm().pool_for_tests())
+        .await
+        .unwrap();
+    }
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(m.warm().pool_for_tests())
+        .await
+        .unwrap();
+
+    m.redact_stored(true).await.unwrap();
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(m.warm().pool_for_tests())
+        .await
+        .unwrap();
+
+    let mut bytes = std::fs::read(dir.path().join("mnemos.db")).unwrap();
+    if let Ok(wal) = std::fs::read(dir.path().join("mnemos.db-wal")) {
+        bytes.extend(wal);
+    }
+    let found = bytes
+        .windows(secreto.len())
+        .any(|w| w == secreto.as_bytes());
+    assert!(!found, "el secreto sigue en los bytes del fichero");
+}
