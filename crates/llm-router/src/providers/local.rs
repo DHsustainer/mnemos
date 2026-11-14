@@ -86,7 +86,7 @@ impl LocalProvider {
             configured: cfg.base_url,
             inner: OnceCell::new(),
             resolved: OnceCell::new(),
-            client: reqwest::Client::new(),
+            client: super::http_client(),
         })
     }
 
