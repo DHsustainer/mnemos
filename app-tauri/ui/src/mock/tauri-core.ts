@@ -11,6 +11,7 @@
   está aquí, `invoke` lanza — que se vea, en vez de una pantalla en blanco.
 */
 import { emit } from "./tauri-event";
+import { mockAliases, mockConfirm, mockEntity, mockForget, mockGraph, mockMerge, mockReview, mockSources, mockUnmerge, mockHistory, mockSuggestions, mockSupersede } from "./graph";
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const now = () => new Date().toISOString();
@@ -87,6 +88,10 @@ function page<T>(items: T[], limit = 25, offset = 0) {
   return { items: items.slice(offset, offset + limit), total: items.length, offset, limit };
 }
 
+function injected<T = unknown>(key: string): T | undefined {
+  return (globalThis as Record<string, unknown>)[key] as T | undefined;
+}
+
 export async function invoke<T>(cmd: string, args: Record<string, any> = {}): Promise<T> {
   await delay(120);
   const r = (v: unknown) => v as T;
@@ -101,7 +106,20 @@ export async function invoke<T>(cmd: string, args: Record<string, any> = {}): Pr
     case "list_facts": return r(page(facts, args.limit, args.offset ?? 0));
     case "list_core": return r(page(core, args.limit, args.offset ?? 0));
     case "remember": core.unshift({ id: `c${Date.now()}`, category: args.category, content: args.content, importance: args.importance, created_at: now(), updated_at: now(), source_agent: "desktop", trust_level: 1 }); return r(null);
-    case "forget_fact": { const i = facts.findIndex((f) => f.id === args.id); if (i >= 0) facts.splice(i, 1); return r(null); }
+    case "forget_fact": { const i = facts.findIndex((f) => f.id === args.id); if (i >= 0) facts.splice(i, 1); mockForget(args.id); return r(null); }
+    // Un navegador de pruebas puede inyectar un grafo propio (`window.__MNEMOS_GRAPH__`) para
+    // ver la UI con una densidad realista sin que esos datos entren nunca en el repo.
+    case "graph_query": await delay(120); return r(injected("__MNEMOS_GRAPH__") ?? mockGraph(args.query ?? {}));
+    case "entity_detail": return r(injected<Record<string, unknown>>("__MNEMOS_ENTITIES__")?.[args.id] ?? mockEntity(args.id));
+    case "entity_merge": return r(mockMerge(args.alias, args.into));
+    case "entity_unmerge": return r(mockUnmerge(args.alias));
+    case "entity_aliases": return r(mockAliases());
+    case "entity_history": return r(mockHistory(args.names ?? []));
+    case "supersession_suggestions": return r(mockSuggestions());
+    case "fact_supersede": return r(mockSupersede(args.oldId));
+    case "facts_review": return r(mockReview());
+    case "fact_confirm": mockConfirm(args.id); return r(null);
+    case "memory_sources": return r(mockSources());
     case "forget_core": { const i = core.findIndex((c) => c.id === args.id); if (i >= 0) core.splice(i, 1); return r(null); }
     case "search_memory": {
       const q = String(args.query).toLowerCase();
