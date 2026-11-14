@@ -7,6 +7,284 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security — auditoría de seguridad
+- **La API HTTP sin clave ya no responde a páginas web.** Con CORS abierto del todo y sin
+  autenticación por defecto, cualquier página abierta en el navegador podía leer
+  `/v1/export` (la memoria entera, descifrada) o escribir hechos. Sin clave, ahora solo
+  se atiende lo que no trae un `Origin` ajeno ni un `Host` que no sea esta máquina (DNS
+  rebinding), y CORS solo admite orígenes locales. Con clave, cualquier origen que la
+  presente.
+- **`mnemos serve --host 0.0.0.0` exige clave.**
+- La clave se compara en tiempo constante. El límite de peticiones va **después** de la
+  autenticación, con un cubo aparte para los intentos fallidos: antes cada clave inventada
+  abría un cubo nuevo (memoria sin tope, límite esquivable). Lotes MCP de 100 como mucho.
+- **Ficheros privados.** La base, su WAL, el config, las copias, los logs y la cola quedan
+  en `600`/`700` (estaban en `644`/`775`). El config se escribe de forma atómica.
+- **`skills uninstall ../..` borraba el directorio de datos.** Los ids de skill se validan.
+- **`sync push` subía la memoria en claro** aunque la base estuviera cifrada. El export
+  viaja sellado con la clave de la base; un fichero manipulado no se importa. `git clone`
+  sin transporte `ext::`.
+- **El redactor dejaba pasar contraseñas con forma de marcador**: `$uper$ecret9`,
+  `[Hunter2xyz]`, `<Tr0ub4dor&3`, `MyExample#2024`.
+- **Olvidar un hecho borra también su historia**, y vuelca el WAL. **Un fichero borrado
+  sale de la memoria** (lo ya destilado de él se conserva).
+- **El segundo cerebro no sigue enlaces que salen de las carpetas indexadas**, y nunca
+  entra en `.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`, `.password-store` ni `secrets`.
+- **La memoria que se inyecta al empezar sesión va delimitada** (`<memoria>…</memoria>`)
+  como dato, no como instrucción.
+- **El instalador no instala un binario que no pudo verificar** (antes avisaba y seguía).
+  `MNEMOS_ALLOW_UNVERIFIED=1` para una release antigua sin checksum.
+
+### Changed
+- **El esquema lleva versión** (`PRAGMA user_version`, hoy 15): las migraciones corren una
+  vez, no en cada apertura, y un binario no abre una base de una versión posterior. Hay
+  prueba de actualización desde el esquema de la primera versión.
+- La pregunta de una búsqueda se embebe una sola vez entre capas. Sin efecto medible en
+  la latencia (222–262 ms antes y después).
+- Probado y **revertido**: buscar por palabras en todos los hechos en vez de en los 5 000
+  más recientes bajó el examen de 7/16 a 5/16. Queda como limitación conocida.
+
+### Added
+- `mnemos memory repair-confidence [--dry-run | --undo <fichero>]`: estima la confianza
+  que destruyó el decaimiento compuesto (documentos a 1.0; hechos desde una base de 0.9
+  según su antigüedad) y retira las marcas «revisar» que solo él había puesto.
+
+### Fixed — la memoria podía perder o degradar lo que guardaba (auditoría de fiabilidad)
+- **El decaimiento se componía.** Cada pasada multiplicaba la confianza ya rebajada por
+  el factor de todos los días desde `updated_at`, sin mover la fecha: el exponente crecía
+  como n(n+1)/2. En la memoria real, **7 588 de 11 434 hechos (66 %) estaban por debajo
+  de 0.01**. Ahora la confianza se calcula siempre desde una base fija
+  (`facts.base_confidence`, migración 15): diez pasadas dan lo mismo que una. Los
+  documentos del segundo cerebro no decaen. Las filas antiguas conservan la confianza
+  que tenían; la ya perdida no se recupera sola.
+- **El decaimiento ya no borra.** Lo que cae por debajo de `decay_min_confidence` pasa a
+  la historia con motivo `decayed`, y el valor por defecto es `0.0` (antes `0.05`: con el
+  fallo anterior, un hecho nuevo se borraba a los ~16 días).
+- **Un fragmento que el modelo no leyó ya no se archiva como destilado.** Un fallo del
+  LLM en un fragmento se convertía en «cero hechos», y si otro fragmento de la sesión
+  daba alguno, la sesión entera se daba por leída.
+- **«Nada duradero» es una respuesta válida.** Una sesión leída sin hechos se archiva;
+  antes se reintentaba cada hora para siempre (17 episodios con hasta 315 intentos).
+- **Tope de intentos** (`consolidation_max_attempts`, 5): lo que el modelo no sabe leer
+  se aparta sin borrarse; `mnemos memory retry` lo devuelve a la cola. Un motor que no
+  contesta no gasta intentos.
+- **Cada sesión se cierra por separado**: el fallo de una, o de la promoción a core, ya
+  no deja sin archivar a las demás ni hace repetir sus llamadas al LLM.
+- **Las llamadas al modelo tienen tope de espera** (10 s de conexión, 600 s de silencio).
+  Un motor que aceptaba la conexión y no contestaba colgaba el consolidador para siempre.
+- **`memory_prune` ya no borra nada.** Borraba los episodios caducados, que son justo
+  los que esperan destilado.
+- **`mnemos backup` copia una imagen coherente** (`VACUUM INTO`, WAL incluido), la
+  verifica con `integrity_check`, no pisa otra copia y la deja en `600`. **`mnemos
+  restore`** verifica la copia, se niega con el daemon en marcha, aparta la base
+  anterior en vez de sobrescribirla y no deja su WAL al lado.
+- **Un mensaje que el hook no puede grabar va a una cola** (`<data_dir>/spool/`,
+  redactado y `600`) que el daemon o el siguiente hook graban después. Antes se perdía.
+  El hook espera 15 s como mucho.
+- **El daemon se apaga al momento.** Se quedaba colgado hasta que systemd lo mataba a
+  los 90 s, en cada reinicio y cada apagado del equipo.
+- Las migraciones que añaden columnas toleran que dos procesos abran la base a la vez.
+
+### Fixed — el juez de contradicciones cerraba hechos buenos en producción
+- Con el juez por lotes, la obsolescencia automática cerró **42 hechos en dos horas** en
+  la memoria real, y casi todos eran buenos («api-core no guarda contraseñas», cerrado
+  por «api-core está en procedimientos adicionales»). Los sujetos genéricos («PR»,
+  «panel», «API») hacían pasar cualquier hecho por «la misma cosa». Los 42 se
+  restauraron desde la historia (`mnemos memory restore-superseded`); unos 18 que eran
+  memoria core quedaron solo como hechos.
+- **Un par por llamada.** Sobre 34 pares etiquetados: 8/12 contradicciones detectadas y
+  0 falsos positivos (por lotes: ~1 de 4). Sobre los 42 cierres reales: 2 de 39 (5 %).
+  Dos NLI multilingües con licencia MIT (mDeBERTa-v3, MiniLMv2) fueron peores como juez
+  y no compensaban como filtro previo (≤ 30 % de llamadas ahorradas).
+- **El juez propone, la persona decide** (`supersession: review`, por defecto): lo
+  contradicho va a la cola de revisión de la app con lo que lo contradice y un botón
+  «Ya no es verdad» que lo pasa a la historia. `off` y `auto` siguen disponibles.
+- La historia guarda ahora también las citas y la confianza en la fuente (migración 13):
+  los 42 restaurados volvieron sin su cita exacta.
+
+### Added — cada agente graba en la misma memoria
+- `mnemos record --client <agente> --cwd <carpeta>`: sesiones `opencode:…`, `hermes:…`
+  con su proyecto, como las de Claude Code.
+- `integrations/opencode/mnemos-record.js` (plugin v2: hook `prompt` y evento
+  `session.text.ended`; sin subagentes; la carpeta sale de `ctx.location.directory`) e
+  `integrations/hermes/mnemos-hook.sh` (hooks `pre_llm_call`/`post_llm_call`). Probados
+  contra una base aislada: Hermes de punta a punta con su payload de prueba; OpenCode
+  graba los mensajes del usuario, la respuesta no se pudo probar (sesión del proveedor
+  caducada).
+
+### Added — citas exactas e historia visible
+- Los mensajes van numerados al LLM y cada hecho cita los suyos (`sources`): en una
+  sesión real de 30 episodios, de citar los 30 a citar 1, y las 6 citas revisadas eran
+  correctas. Lo no citado se archiva igual: el LLM lo leyó.
+- La ficha de una entidad en la app muestra «Lo que dejó de ser verdad», con el
+  intervalo y el motivo.
+
+### Added — cifrado completo, con la clave en el llavero del sistema
+- La tabla de vectores guardaba el texto de cada hecho **en claro** aunque la base
+  estuviera cifrada; ahora `text` y `payload` se cifran.
+- `mnemos key encrypt-existing` cifra lo que ya estaba en claro (antes solo se cifraba
+  lo que se reescribía). Sobre una copia real: 37 880 valores en 206 s, mismos aciertos
+  en el examen, búsqueda de ~275 a ~460 ms. Hay que compactar después (`mnemos
+  compact`): SQLite deja el texto viejo en páginas libres.
+- `mnemos key generate --keyring` / `show` y `encryption_keyring: true`: la clave en
+  GNOME Keyring (o el Llavero de macOS) en vez de un fichero junto a la base.
+- Limitación: los **sujetos** (nombres de entidades, rutas de documentos) siguen en
+  claro; los necesitan la búsqueda, el grafo y la deduplicación.
+
+### Changed — el segundo cerebro, más ligero y de todo el equipo
+- No indexa worktrees (se reconocen por su `.git`, se llamen como se llamen) y retira
+  del índice las copias que ya tenía, también de worktrees borrados: de 2 348 a 1 288
+  documentos, y de 43 122 a 31 387 directorios vigilados.
+- Acepta ficheros sueltos como raíz (`~/.claude/CLAUDE.md`, `~/AGENTS.md`): se vigila su
+  carpeta sin indexar el resto. Examen: **6/16** (antes 5).
+- El grafo de la app ya no lanza «Container has no width» en cada fotograma mientras otra
+  vista está abierta.
+- Release ARM64 en un runner ARM nativo y con embeddings (sin verificar todavía: el repo
+  es privado y no consta que el plan tenga runners ARM).
+
+### Added — el segundo cerebro pasa a ser memoria
+- **Destilación de documentos.** Un documento entraba como fichero entero: se podía
+  buscar, pero la memoria no sabía lo que decía (en la línea base del examen, 9 de 16
+  respuestas existían solo dentro de documentos). Ahora, tras las conversaciones, cada
+  ciclo destila unos pocos documentos (`document_distill_per_cycle`, por defecto 3) con
+  instrucciones propias: qué es el proyecto, decisiones y su porqué, arquitectura,
+  dónde corre cada servicio, reglas. Los hechos citan el fichero (`source_session =
+  file://…`, `source_agent = second-brain`), pasan por la misma obsolescencia que los de
+  conversación y cuelgan en el grafo del proyecto del documento.
+- Primero `CLAUDE.md`/`AGENTS.md`, luego `README`, arquitectura y planes, `docs/`, y los
+  más recientes. **Se saltan las copias en worktrees** (`/.wt-`: el 39 % de los 2 348
+  documentos indexados) y un mismo contenido se destila una sola vez. Un documento no se
+  repite hasta que cambia (migración 12: `document_distillations` con su hash). Solo
+  con cargador, como el resto de la consolidación. El sintetizador heurístico no da
+  documentos por leídos.
+
+### Added — validez temporal: la memoria sabe qué dejó de ser verdad
+- **Historia de los hechos** (`fact_history`, migración 11). Cambiar el valor de un
+  hecho ya no lo pisa: «usa Rust» manda «usa TypeScript» a la historia con el intervalo
+  en que fue verdad (`replaced`). Los documentos del segundo cerebro no generan
+  historia. Cifrada en disco si la base lo está. Nueva herramienta MCP
+  `mnemos_history`: qué había antes y desde cuándo cambió.
+- **Obsolescencia entre hechos distintos** (`superseded`). Al consolidar, cada hecho
+  nuevo se compara con los vigentes del mismo sujeto y los más parecidos; si el juez
+  dice que hablan de lo mismo y no pueden ser verdad a la vez, el viejo sale de lo
+  vigente, de los vectores y de core, y queda en la historia con quién lo sustituyó.
+- Medido con `qwen3:8b` sobre episodios reales. La primera versión («lista los
+  obsoletos») cerró **19 hechos de 19 mal** en un episodio; se reescribió como veredicto
+  obligatorio por par (`same_thing` y `both_true`). La versión final: **0 falsos
+  positivos en 8 intentos, pero solo detecta 1 de cada 4 contradicciones reales** (el
+  caso de k3s, según el orden en que se le presenten los candidatos). Se deja así a
+  propósito: un dato caducado que sobrevive un ciclo es lo que pasaba siempre; cerrar
+  uno bueno sería peor.
+
+### Added — documentos por trozos (apagado por defecto)
+- `mnemos::chunks`: cada documento se puede vectorizar por trozos de ~450 caracteres
+  (lo que el modelo lee: 128 tokens). Hasta ahora el único vector de un documento solo
+  representaba su principio. Relleno en segundo plano, solo con cargador.
+- **Apagado** (`document_chunks: false`): sobre la memoria real no mejoró ningún acierto
+  del examen y triplicó la base (97 → 298 MB, 49 777 trozos), duplicó la latencia
+  (227 → 493 ms) y costó 34 min de CPU.
+
+### Changed — los documentos no desplazan a los hechos
+- `mnemos_search` deja como mucho un tercio de documentos entre los resultados. Un
+  documento menciona de todo y expulsaba a hechos que respondían mejor. Examen: 5/16
+  aciertos, ~707 tokens por búsqueda.
+
+### Fixed — una búsqueda costaba ~34 000 tokens
+- El recall devolvía los documentos del segundo cerebro **enteros** (el objeto del hecho
+  es el fichero completo). Ahora cada resultado largo se recorta a la ventana de ~700
+  caracteres con más palabras de la consulta, conservando la ruta (`file://… content`)
+  para abrir el resto. `mnemos_search` devuelve además `limit` resultados **en total**:
+  antes eran `limit` hechos y otros `limit` de core. La búsqueda vive en
+  `mcp_server::agent_search`, que es lo que usa también `mnemos exam`.
+- Medido con el examen sobre la memoria real: **de ~34 100 a ~730 tokens por búsqueda
+  (−98 %)**, mismos aciertos (5/16) y mismo MRR. Lo que se pierde: de las 9 respuestas
+  que solo estaban dentro de documentos, 5 ya no aparecen en el fragmento ni en los 10
+  primeros. La pregunta y la respuesta no comparten palabras («¿con qué plataforma
+  despliega?» → «Dokploy»); lo arregla indexar los documentos por trozos, no recortar
+  mejor.
+
+### Added — examen de memoria (`mnemos exam`)
+- Preguntas con respuesta conocida (`~/.mnemos/exam.yaml`, fuera del repo: son datos del
+  usuario) lanzadas contra la misma búsqueda que `mnemos_search`, sin sumar calor. Mide,
+  por pregunta: si la respuesta está en un hecho o memoria core y en qué puesto; si sale
+  **antes** un dato caducado (`stale`); si solo aparece dentro de un documento entero del
+  segundo cerebro (eso no es recordar); y los tokens y la latencia de la búsqueda.
+  Resumen con aciertos, MRR y coste; cada ejecución se apunta en
+  `~/.mnemos/exam-history.jsonl` para comparar versiones. `--init` crea una plantilla
+  con datos inventados; `--json` da el informe completo.
+- Línea base sobre la memoria real (16 preguntas verificadas): **5/16 aciertos**, 9 solo
+  dentro de documentos, 2 fallos, MRR 0,12, y **~34 000 tokens por búsqueda** de media
+  (máximo ~61 000): la búsqueda devuelve documentos enteros.
+
+### Changed — Mnemos gasta mucha menos batería
+- **En batería no se consolida.** Un ciclo pone el LLM local en la GPU a ~70 W
+  (medido: 1,6 s de GPU por episodio; un día de 416 episodios ≈ 20 % de una batería de
+  60 Wh). Ahora el daemon lo aplaza mientras la batería se descarga, mira cada 5 min si
+  volvió el cargador, y al volver se pone al día sin esperar una hora por lote. Nada se
+  pierde: los episodios esperan sin caducar. `consolidate_on_battery: true` para
+  consolidar igual. Las baterías de periféricos (`scope = Device`) no cuentan.
+- **La promoción ya no repite trabajo.** Cada ciclo volvía a escribir y a **vectorizar**
+  todas las memorias core ya promocionadas (444 en una prueba sobre la base real) y las
+  contaba como nuevas. Ahora se salta lo ya promocionado y no se recalcula un vector que
+  ya existe para ese modelo.
+- **Las confirmaciones sueltas no llegan al LLM** («sí», «continúa», «de acuerdo»…). Lista
+  cerrada y conservadora: lo que pueda llevar un hecho, por corto que sea, se envía.
+- `consolidation_chunk_chars` (por defecto 6 000) hace configurable el tamaño de
+  fragmento. Subirlo **no** ahorra: sobre los mismos 60 episodios, 12 000 gastó un 23 %
+  más (2,73 frente a 2,22 Wh).
+
+### Changed — destilar ya no borra: las conversaciones se archivan para siempre
+- El consolidador **borraba** cada episodio en cuanto lo destilaba en hechos. Pero un
+  hecho es un resumen, y resumir pierde el matiz y el porqué. Ahora el episodio se
+  **archiva**: deja de caducar (`expires_at = NULL`) y apunta cuándo se destiló
+  (`distilled_at`, migración 10). No vuelve a consolidarse ni lo toca `purge_expired`;
+  solo un borrado explícito del usuario lo elimina. Probado sobre una copia de la base
+  real: 1 032 episodios antes del ciclo y 1 032 después, con 200 archivados.
+- `ConsolidationReport::episodes_purged` pasa a ser `episodes_archived` (con alias de
+  lectura). La API HTTP y los webhooks emiten `episodes_archived`.
+
+### Fixed — la consolidación se quedaba sin LLM si Ollama arrancaba después
+- Al encender el equipo, el daemon y Ollama arrancan a la vez y el daemon solo buscaba
+  el motor local **una vez**. Con `consolidation_model: local/<modelo>` fijado, cada
+  ciclo fallaba con `unknown provider: local` hasta el siguiente reinicio: en producción,
+  714 episodios atascados sin destilar. Ahora, si el motor no estaba al arrancar, se
+  vuelve a buscar antes de cada ciclo y se adopta en cuanto aparece. Verificado con un
+  daemon real que arranca sin motor y lo adopta en el primer ciclo.
+
+### Changed — `fastembed` va por defecto en el CLI
+- Un `cargo build -p mnemos-cli` a secas dejaba producción sin embeddings sin ningún
+  error (pasó el 2026-10-20). Ahora es la feature por defecto; sin ONNX se pide con
+  `--no-default-features`, que es lo que hace la release de ARM64.
+
+### Docs
+- `docs/como-funciona.md`: qué hace Mnemos, sus niveles, la consolidación paso a paso,
+  limitaciones conocidas y qué más se puede automatizar.
+
+### Fixed — el export perdía datos
+- **`WarmStore::all()` y `ColdStore::list_core()` cortaban en 1 000 sin decirlo.** El
+  export —y con él cada `sync push` y cada copia por JSON— llevaba solo los 1 000 hechos
+  y las 1 000 memorias core más recientes. En una base real con 4 028 hechos y ~3 800
+  memorias core se habrían quedado fuera ~3 000 y ~2 800. Ahora devuelven todo; quien
+  quiera una página usa `page` / `list_core_page`. Test de no-pérdida nuevo
+  (`export_carries_everything_past_one_thousand`): con el tope, 1 000 de 1 050.
+- `mnemos doctor` decía «1000 facts, 1000 core memories» por la misma razón; ahora cuenta.
+
+### Added — el grafo de conocimiento
+- **`mnemos::graph`**: entidades, proyectos y documentos construidos al vuelo sobre los
+  hechos, con la procedencia de cada relación. Los proyectos salen del directorio de cada
+  sesión (repo git, worktrees incluidos); los documentos del segundo cerebro se unen a las
+  entidades más específicas que nombran. Con 4 028 hechos reales: 0,15 s; 0,35 s con
+  documentos.
+- **Fusión de entidades** (`entity_aliases`, migración 009): `user`/`usuario` fusionados de
+  serie, el resto a mano. Reversible y sin reescribir hechos.
+- **`mnemos graph`** (`show`, `entity`, `merge`, `unmerge`, `aliases`; `--json`).
+- **App de escritorio rehecha alrededor del grafo**: Grafo (sigma.js/WebGL, filtros por
+  proyecto, línea de tiempo «qué sabía en esta fecha», capa de documentos), ficha de
+  entidad con procedencia y acciones (olvidar, confirmar, fusionar), Revisar y Fuentes
+  (qué cliente aporta cuánto). Fuera: chat, sesiones, skills, cortex y el Brain manual.
+- **`crates/judge`**: cliente del protocolo System One (`/v1/systemone`) para jueces de
+  decisiones tipadas —Laya local o Jev—. Aún no lo usa nada; ver la exploración de Laya.
+
 ### Fixed — consumo de recursos
 Medido en una instalación real (12 CPUs, 5 sesiones MCP abiertas).
 - **Vectores huérfanos.** `WarmStore::upsert` devolvía un id nuevo aunque el conflicto

@@ -129,7 +129,8 @@ mnemos:
   #                                # (o exporta MNEMOS_KEY, tiene prioridad sobre esto)
   # consolidation_interval_secs: 3600   # cada cuánto consolida Hot → Warm (default: 1h)
   # decay_half_life_days: 30.0          # vida media de la confianza de un fact
-  # decay_min_confidence: 0.05          # por debajo de esto, se borra
+  # decay_min_confidence: 0.0           # por debajo de esto pasa a la historia (0 = nunca)
+  # consolidation_max_attempts: 5       # intentos antes de apartar un episodio ilegible
   # decay_review_threshold: 0.3         # por debajo de esto, se marca needs_review
 
 # Búsqueda semántica multilingüe (ONNX local, sin red). Necesita un binario
