@@ -28,15 +28,16 @@ jobs:
             target: x86_64-unknown-linux-gnu
             use_cross: false
             features: fastembed
-          # ARM64 Linux se cruza con `cross`, y ONNX Runtime descarga binarios
-          # precompilados por target: esa combinación NO está verificada aquí, así que
-          # este destino sale sin embeddings a propósito en vez de romper la release.
-          # Quien lo use lo verá dicho con todas las letras en `mnemos doctor`.
-          # Pendiente: verificar `cross` + ort y activarlo (importa: es la Raspberry Pi).
-          - os: ubuntu-latest
+          # ARM64 Linux (Raspberry Pi) se compila en un runner ARM **nativo**, con
+          # embeddings. Antes se cruzaba con `cross` y salía sin `fastembed`: la
+          # combinación cross + ONNX Runtime no estaba verificada. `ort` publica ONNX
+          # Runtime precompilado para aarch64-unknown-linux-gnu, y compilando en ARM no
+          # hay compilación cruzada que verificar.
+          # Pendiente: confirmarlo en la primera release que pase por aquí.
+          - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            use_cross: true
-            features: ""
+            use_cross: false
+            features: fastembed
           - os: macos-latest
             target: aarch64-apple-darwin
             use_cross: false
@@ -65,13 +66,13 @@ jobs:
         if: "!matrix.use_cross"
         run: >
           cargo build -p mnemos-cli --release --target ${{ matrix.target }}
-          ${{ matrix.features && format('--features {0}', matrix.features) || '' }}
+          ${{ matrix.features && format('--features {0}', matrix.features) || '--no-default-features' }}
 
       - name: Build CLI (cross)
         if: matrix.use_cross
         run: >
           cross build -p mnemos-cli --release --target ${{ matrix.target }}
-          ${{ matrix.features && format('--features {0}', matrix.features) || '' }}
+          ${{ matrix.features && format('--features {0}', matrix.features) || '--no-default-features' }}
 
       - name: Rename binary (Unix)
         if: matrix.os != 'windows-latest'

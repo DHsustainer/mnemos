@@ -108,15 +108,22 @@ while [ \$# -gt 0 ]; do
 done
 case "\$url" in
   *api.github.com*releases/latest) echo '{ "tag_name": "v0.0.0-test" }'; exit 0 ;;
-  *.sha256)                        exit 22 ;;
+  *.sha256)
+    # Sin el fichero con-checksum, la release no publica checksum (caso 4).
+    [ -f "$WORK/con-checksum" ] || exit 22
+    sha256sum "$WORK/bin/mnemos-fake" | awk '{print \$1 "  mnemos"}' > "\$out"; exit 0 ;;
   *releases/download/*)            cp "$WORK/bin/mnemos-fake" "\$out"; exit 0 ;;
   *)                               exit 22 ;;
 esac
 STUB
 chmod +x "$WORK/bin/curl"
 
+touch "$WORK/con-checksum"
 out=$(run_piped "$HOME3")
 cfg="$HOME3/.mnemos/mnemos/config.yaml"
+
+grep -q "Checksum verified" <<<"$out" \
+  || fail $'no verificó el checksum de la descarga. Salida:\n'"$out"
 
 grep -q "Mnemos is ready!" <<<"$out" \
   || fail $'la instalación no llegó al final. Salida:\n'"$out"
@@ -130,6 +137,21 @@ grep -q '^  kind: fastembed$' "$cfg" \
   || fail $'el config no activó el embedder por defecto. Config:\n'"$(cat "$cfg")"
 grep -q '^  encryption_key: "0123456789abcdef' "$cfg" \
   || fail $'el config no guardó la clave de cifrado. Config:\n'"$(cat "$cfg")"
-pass "instalación completa por pipe: binario, config y asistente"
+[ "$(stat -c '%a' "$cfg" 2>/dev/null || stat -f '%Lp' "$cfg")" = "600" ] \
+  || fail "el config lleva la clave de cifrado y no quedó privado (600)"
+pass "instalación completa por pipe: binario verificado, config privado y asistente"
 
-printf '\n  install.sh: 3/3\n'
+# ── 4. Sin checksum no se instala ─────────────────────────────────────────────
+# Antes se avisaba y se seguía, y eso anulaba la comprobación: a quien pudiera cambiar el
+# binario de la release le bastaba con quitar también el .sha256.
+rm -f "$WORK/con-checksum"
+HOME4="$WORK/home-sin-checksum"
+mkdir -p "$HOME4"
+out=$(run_piped "$HOME4")
+grep -q "cannot be verified" <<<"$out" \
+  || fail $'sin checksum publicado debe negarse a instalar. Salida:\n'"$out"
+[ ! -e "$HOME4/.local/bin/mnemos" ] \
+  || fail "instaló un binario que no pudo verificar"
+pass "sin checksum publicado, no instala"
+
+printf '\n  install.sh: 4/4\n'
