@@ -2,6 +2,8 @@
 //!
 //! Four stages per consolidation cycle:
 //!   1. Group expired Hot episodes by session (each session = one coherent context window).
+//!      Los episodios destilados se **archivan**, nunca se borran: la conversación
+//!      original sobrevive al resumen.
 //!   2. Synthesize Warm facts per session via the configured Synthesizer.
 //!      Facts carry provenance: source_agent = "consolidator", source_session = session_id.
 //!   3. Promote high-confidence Warm facts to Cold core memories (deduped by content_hash).
@@ -35,9 +37,120 @@ const PROMOTE_MIN_HEAT: u32 = 3;
 /// fuera del límite de parámetros de SQLite por grande que sea el almacén.
 const HOT_CANDIDATES: usize = 256;
 
+/// Un hecho recién destilado y los hechos vigentes que podría dejar obsoletos.
+pub type SupersessionCase = (Fact, Vec<Fact>);
+
+/// Cuántos casos se juzgan por llamada.
+const SUPERSESSION_BATCH: usize = 8;
+/// Candidatos por hecho nuevo.
+const SUPERSESSION_CANDIDATES: usize = 5;
+
 #[async_trait]
 pub trait Synthesizer: Send + Sync {
     async fn extract_facts(&self, episodes: &[Episode]) -> Result<Vec<Fact>>;
+
+    /// Como [`extract_facts`](Self::extract_facts), diciendo además qué episodios **no**
+    /// llegó a leer. Por defecto ninguno: quien no falla a trozos no tiene nada que decir.
+    async fn extract(&self, episodes: &[Episode]) -> Result<Extraction> {
+        Ok(Extraction {
+            facts: self.extract_facts(episodes).await?,
+            ..Default::default()
+        })
+    }
+
+    /// De cada caso, qué candidatos deja de ser verdad el hecho nuevo. Devuelve pares
+    /// `(índice del caso, id del candidato obsoleto)`. Por defecto ninguno: decidir que
+    /// algo ya no es cierto exige entender los dos hechos, y un sintetizador que no
+    /// puede (el heurístico) no debe cerrar nada.
+    async fn superseded(&self, _cases: &[SupersessionCase]) -> Result<Vec<(usize, String)>> {
+        Ok(Vec::new())
+    }
+
+    /// Si sabe destilar documentos. El heurístico no: solo entiende frases sueltas de
+    /// conversación, y dar un documento por destilado sin haberlo leído lo dejaría
+    /// fuera para siempre.
+    fn reads_documents(&self) -> bool {
+        false
+    }
+
+    /// Si lee la conversación entera aunque cada hecho cite solo algunos mensajes. Un LLM
+    /// sí: lo que no citó lo leyó y no tenía nada duradero, así que se archiva con el
+    /// resto en cuanto la sesión dio algún hecho. Sin esto, citar con precisión dejaría
+    /// los mensajes no citados reintentándose cada hora para siempre.
+    fn reads_whole_batch(&self) -> bool {
+        false
+    }
+
+    /// Hechos duraderos de un documento del segundo cerebro.
+    async fn extract_document_facts(&self, _path: &str, _text: &str) -> Result<Vec<Fact>> {
+        Ok(Vec::new())
+    }
+}
+
+/// Lo que salió de destilar un lote de episodios.
+#[derive(Debug, Default, Clone)]
+pub struct Extraction {
+    pub facts: Vec<Fact>,
+    /// Episodios que el sintetizador no llegó a leer (el modelo falló en su fragmento).
+    /// No se archivan: se reintentan en un ciclo posterior.
+    pub failed: Vec<String>,
+    /// El fallo fue que el motor no contestó. Esos episodios se reintentan sin gastar
+    /// un intento, y no merece la pena seguir llamando en este ciclo.
+    pub unavailable: bool,
+}
+
+/// Caracteres de un documento que se destilan: el principio, donde un README o un
+/// CLAUDE.md dicen qué es el proyecto y cómo se trabaja en él. Una sola llamada al LLM
+/// por documento: con 12 000 (dos llamadas) costaba ~0,48 Wh cada uno.
+pub const DOCUMENT_DISTILL_CHARS: usize = 6_000;
+
+/// Sujetos que el modelo pone en vez del nombre del proyecto aunque se le pida. Sin el
+/// documento delante, «project usa Vitest» no dice de qué proyecto.
+const PLACEHOLDER_SUBJECTS: &[&str] = &[
+    "project",
+    "the project",
+    "this project",
+    "proyecto",
+    "el proyecto",
+    "este proyecto",
+    "repo",
+    "repository",
+    "the repository",
+    "repositorio",
+    "el repositorio",
+    "app",
+    "the app",
+    "la app",
+    "la aplicación",
+    "application",
+    "agents.md",
+    "claude.md",
+    "readme",
+    "readme.md",
+];
+
+/// Nombre del proyecto de un documento: la carpeta raíz de su repo git.
+fn project_name_of(path: &str) -> Option<String> {
+    let dir = std::path::Path::new(path).parent()?;
+    crate::graph::project_root(dir)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+}
+
+/// Lo que dejó la destilación de documentos de un ciclo.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DocumentReport {
+    pub documents: usize,
+    pub facts: usize,
+    pub superseded: usize,
+}
+
+/// Lo que quedó de destilar una sesión.
+struct SessionOutcome {
+    created: Vec<Fact>,
+    distilled: Vec<String>,
+    kept: Vec<String>,
+    engine_down: bool,
 }
 
 pub struct Consolidator<S: Synthesizer> {
@@ -50,9 +163,78 @@ impl<S: Synthesizer> Consolidator<S> {
         Self { store, synthesizer }
     }
 
+    /// Destila una sesión: extrae sus hechos, los guarda y decide qué episodios quedan
+    /// destilados y cuáles se reintentan.
+    async fn distill_session(
+        &self,
+        session_id: &str,
+        episodes: &[Episode],
+    ) -> Result<SessionOutcome> {
+        let extraction = self.synthesizer.extract(episodes).await?;
+        let failed: std::collections::HashSet<&str> =
+            extraction.failed.iter().map(String::as_str).collect();
+        let whole = self.synthesizer.reads_whole_batch();
+
+        // Qué episodios acabaron dentro de un hecho. Se recoge **por episodio**, no por
+        // sesión: el sintetizador heurístico cita el episodio exacto que produjo cada
+        // hecho, y solo esos se dan por destilados. Darlos todos por leídos en cuanto
+        // uno producía algo se llevaba por delante lo que no se había sabido resumir.
+        let mut cited: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut created = Vec::new();
+        for mut f in extraction.facts {
+            f.source_agent = "consolidator".into();
+            if f.source_session.is_none() {
+                f.source_session = Some(session_id.to_string());
+            }
+            if f.source_episodes.is_empty() {
+                // Un sintetizador que no cita consume todo lo que leyó.
+                f.source_episodes = episodes
+                    .iter()
+                    .filter(|e| !failed.contains(e.id.as_str()))
+                    .map(|e| e.id.clone())
+                    .collect();
+            }
+            cited.extend(f.source_episodes.iter().cloned());
+            created.push(self.store.upsert_fact(f).await?);
+        }
+
+        let mut distilled = Vec::new();
+        let mut kept = Vec::new();
+        for ep in episodes {
+            let read = if failed.contains(ep.id.as_str()) {
+                // El modelo falló en su fragmento: no lo leyó.
+                false
+            } else if whole {
+                // Un LLM lee la conversación entera aunque cite solo algunos mensajes, y
+                // «aquí no hay nada duradero» es una respuesta válida. Antes hacía falta
+                // algún hecho para archivar, y las sesiones sin nada que recordar se
+                // reintentaban cada hora para siempre: 315 veces, en una instalación real.
+                true
+            } else {
+                cited.contains(&ep.id)
+            };
+            if read {
+                distilled.push(ep.id.clone());
+            } else {
+                kept.push(ep.id.clone());
+            }
+        }
+        Ok(SessionOutcome {
+            created,
+            distilled,
+            kept,
+            engine_down: extraction.unavailable,
+        })
+    }
+
     pub async fn run_once(&self) -> Result<ConsolidationReport> {
         let batch = self.store.config().consolidation_batch;
-        let expired = self.store.hot().expired_batch(batch).await?;
+        let max_attempts = self.store.config().consolidation_max_attempts;
+        let expired = self
+            .store
+            .hot()
+            .expired_batch_capped(batch, max_attempts)
+            .await?;
         if expired.is_empty() {
             // Se enfría igual: el olvido es una feature y no depende de que haya
             // episodios que consolidar. Si solo se enfriara cuando hay trabajo, un
@@ -80,55 +262,64 @@ impl<S: Synthesizer> Consolidator<S> {
         // kept for a later cycle, so a missing or incapable synthesizer can no longer
         // eat the input silently.
         let mut facts_created = 0usize;
-        let mut distilled: Vec<String> = Vec::new();
-        let mut kept: Vec<String> = Vec::new();
+        let mut created: Vec<Fact> = Vec::new();
+        let mut episodes_archived = 0u64;
+        let mut episodes_kept = 0usize;
+        let mut engine_down = false;
         for (session_id, episodes) in &by_session {
-            let mut facts = self.synthesizer.extract_facts(episodes).await?;
-
-            // Qué episodios acabaron dentro de un hecho. Se recoge **por episodio**, no
-            // por sesión, y eso arregla dos cosas que estaban mal a la vez:
-            //
-            // 1. La procedencia se sobrescribía. El sintetizador heurístico cita el
-            //    episodio exacto que produjo cada hecho, y aquí se reemplazaba por «todos
-            //    los de la sesión». Cada hecho acababa citando la conversación entera, lo
-            //    que vacía de sentido la promesa de citas: «creo esto por [estos 40
-            //    mensajes]» no es una cita, es un encogimiento de hombros.
-            // 2. **Se borraban episodios que nadie había destilado.** El purgado usaba esa
-            //    misma lista aplanada, así que en cuanto UN episodio de la sesión producía
-            //    un hecho, se borraban todos los demás del lote. Con una sola sesión
-            //    —`default`, que es la configuración por defecto y la de producción— eso
-            //    significa que un «I prefer X» se llevaba por delante todo lo demás que se
-            //    hubiera dicho. En un motor de memoria, perder lo que no supo resumir es
-            //    el peor fallo posible.
-            let mut cited: std::collections::HashSet<String> = std::collections::HashSet::new();
-            for f in &mut facts {
-                f.source_agent = "consolidator".into();
-                if f.source_session.is_none() {
-                    f.source_session = Some(session_id.clone());
-                }
-                if f.source_episodes.is_empty() {
-                    // Un sintetizador que no cita —el de LLM ve la conversación entera y
-                    // no dice de qué mensaje salió cada hecho— consume el lote completo.
-                    // Ahí sí es correcto: los leyó todos para producir lo que produjo.
-                    f.source_episodes = episodes.iter().map(|e| e.id.clone()).collect();
-                }
-                cited.extend(f.source_episodes.iter().cloned());
+            // Cada sesión se cierra entera antes de pasar a la siguiente: hechos, archivo
+            // e intentos. Antes todo se archivaba al final del ciclo, así que un fallo en
+            // la sesión B (o en una etapa posterior) dejaba sin archivar la A, que ya
+            // había creado sus hechos, y cada hora se volvía a pagar el LLM por las dos.
+            if engine_down {
+                episodes_kept += episodes.len();
+                continue;
             }
-            for f in facts {
-                self.store.upsert_fact(f).await?;
-                facts_created += 1;
-            }
-            for ep in episodes.iter() {
-                if cited.contains(&ep.id) {
-                    distilled.push(ep.id.clone());
-                } else {
-                    kept.push(ep.id.clone());
+            let outcome = match self.distill_session(session_id, episodes).await {
+                Ok(o) => o,
+                Err(e) => {
+                    tracing::warn!(session = %session_id, "sesión sin destilar en este ciclo: {e}");
+                    let ids: Vec<String> = episodes.iter().map(|e| e.id.clone()).collect();
+                    self.store.hot().mark_attempted(&ids).await?;
+                    episodes_kept += ids.len();
+                    continue;
                 }
+            };
+            facts_created += outcome.created.len();
+            created.extend(outcome.created);
+            episodes_archived += self.store.hot().archive_ids(&outcome.distilled).await?;
+            // Un motor que no contesta no es culpa del episodio: no gasta un intento.
+            if !outcome.engine_down {
+                self.store.hot().mark_attempted(&outcome.kept).await?;
             }
+            episodes_kept += outcome.kept.len();
+            engine_down = outcome.engine_down;
         }
 
+        // Stage 2b: lo nuevo puede dejar obsoleto lo viejo. «Aurora de producción corre
+        // en k3s» contradice «k3s no corre servicios de Acme» aunque no compartan
+        // sujeto ni predicado; sin esto, los dos se servían como verdad. Va antes de la
+        // promoción para que lo cerrado no llegue a core.
+        //
+        // Ni esta etapa ni la promoción pueden tumbar el ciclo: los episodios ya están
+        // archivados con sus hechos, y lo que falle aquí se vuelve a intentar en el
+        // siguiente con los hechos que haya.
+        let facts_superseded = match self.resolve_supersessions(&created).await {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::warn!("contradicciones sin resolver en este ciclo: {e}");
+                0
+            }
+        };
+
         // Stage 3: promote high-confidence Warm facts to Cold.
-        let cores_promoted = self.promote_to_cold().await?;
+        let cores_promoted = match self.promote_to_cold().await {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::warn!("promoción a core fallida en este ciclo: {e}");
+                0
+            }
+        };
 
         // Stage 3b: el modelo de usuario aprende de los hechos, **si está encendido**.
         // Antes solo lo hacía quien ejecutara `mnemos model learn` a mano, así que un
@@ -153,19 +344,18 @@ impl<S: Synthesizer> Consolidator<S> {
             }
         }
 
-        let episodes_purged = self.store.hot().purge_ids(&distilled).await?;
-        self.store.hot().mark_attempted(&kept).await?;
-        let episodes_kept = kept.len();
         if episodes_kept > 0 {
             let backlog = self.store.hot().undistilled_count().await?;
             tracing::warn!(
                 kept = episodes_kept,
                 backlog,
-                "episodios expirados que el sintetizador no pudo destilar: se conservan \
-                 para un ciclo posterior. Si el número no baja, no hay sintetizador capaz \
-                 configurado (`consolidation_model`) y la memoria no está aprendiendo nada."
+                engine_down,
+                "episodios expirados sin destilar: se conservan para un ciclo posterior. \
+                 Si el número no baja, no hay sintetizador capaz configurado \
+                 (`consolidation_model`) y la memoria no está aprendiendo nada."
             );
         }
+        let episodes_parked = self.store.hot().parked_count(max_attempts).await?;
         // Stage 4: cerrar el ciclo enfriando (ver la nota de cabecera sobre el orden) y
         // olvidando las lápidas caducadas, que es la otra mitad de la jardinería.
         let heat = self.store.heat().decay().await?;
@@ -173,12 +363,139 @@ impl<S: Synthesizer> Consolidator<S> {
         Ok(ConsolidationReport {
             episodes_processed: expired.len(),
             facts_created,
-            episodes_purged,
+            episodes_archived,
             episodes_kept,
+            episodes_parked,
             cores_promoted,
+            facts_superseded,
+            documents_distilled: 0,
+            document_facts: 0,
             heat,
             tombstones_pruned,
         })
+    }
+
+    /// Destila en hechos hasta `max_docs` documentos del segundo cerebro (ver
+    /// [`Mnemos::documents_pending_distillation`]): lo escrito pasa a ser memoria y no
+    /// solo algo que se busca. Cada hecho cita el documento (`source_session` =
+    /// `file://<ruta>`), y lo nuevo puede dejar obsoleto lo viejo como cualquier otro
+    /// hecho.
+    pub async fn distill_documents(&self, max_docs: usize) -> Result<DocumentReport> {
+        let mut report = DocumentReport::default();
+        if max_docs == 0 || !self.synthesizer.reads_documents() {
+            return Ok(report);
+        }
+        for doc in self.store.documents_pending_distillation(max_docs).await? {
+            let path = doc
+                .subject
+                .strip_prefix(crate::graph::DOCUMENT_PREFIX)
+                .unwrap_or(&doc.subject);
+            let text: String = doc.object.chars().take(DOCUMENT_DISTILL_CHARS).collect();
+            let facts = match self.synthesizer.extract_document_facts(path, &text).await {
+                Ok(f) => f,
+                Err(e) => {
+                    // Sin marcar: se reintenta en otro ciclo.
+                    tracing::warn!("no se pudo destilar {path}: {e}");
+                    continue;
+                }
+            };
+            let project = {
+                let p = path.to_string();
+                tokio::task::spawn_blocking(move || project_name_of(&p))
+                    .await
+                    .ok()
+                    .flatten()
+            };
+            let mut created = Vec::with_capacity(facts.len());
+            for mut f in facts {
+                if let Some(name) = &project {
+                    if PLACEHOLDER_SUBJECTS.contains(&f.subject.trim().to_lowercase().as_str()) {
+                        f.subject = name.clone();
+                    }
+                }
+                f.source_agent = "second-brain".into();
+                f.source_session = Some(doc.subject.clone());
+                created.push(self.store.upsert_fact(f).await?);
+            }
+            report.superseded += self.resolve_supersessions(&created).await?;
+            report.facts += created.len();
+            report.documents += 1;
+            self.store
+                .mark_document_distilled(&doc, created.len())
+                .await?;
+        }
+        Ok(report)
+    }
+
+    /// Cierra —o propone cerrar, según `supersession`— los hechos vigentes que los recién
+    /// creados dejan obsoletos. Devuelve cuántos cerró o propuso. Un fallo del juez no tumba el ciclo: en el peor caso, un dato caducado
+    /// sigue vivo una hora más, que es lo que pasaba siempre.
+    async fn resolve_supersessions(&self, created: &[Fact]) -> Result<usize> {
+        let mode = self.store.config().supersession;
+        if mode == crate::config::SupersessionMode::Off {
+            return Ok(0);
+        }
+        let fresh: std::collections::HashSet<&str> =
+            created.iter().map(|f| f.id.as_str()).collect();
+        let mut cases: Vec<SupersessionCase> = Vec::new();
+        for f in created {
+            if f.subject.starts_with(crate::graph::DOCUMENT_PREFIX) {
+                continue;
+            }
+            // Solo lo anterior puede quedar obsoleto: dos hechos del mismo ciclo los dijo
+            // la misma conversación, y si se contradicen no hay forma de saber cuál manda.
+            let candidates: Vec<Fact> = self
+                .store
+                .supersession_candidates(f, SUPERSESSION_CANDIDATES)
+                .await?
+                .into_iter()
+                .filter(|c| !fresh.contains(c.id.as_str()) && c.updated_at <= f.updated_at)
+                .collect();
+            tracing::debug!(
+                nuevo = %format!("{} {} {}", f.subject, f.predicate, f.object),
+                candidatos = ?candidates
+                    .iter()
+                    .map(|c| format!("{} {} {}", c.subject, c.predicate, c.object))
+                    .collect::<Vec<_>>(),
+                "¿lo deja obsoleto?"
+            );
+            if !candidates.is_empty() {
+                cases.push((f.clone(), candidates));
+            }
+        }
+        let mut closed = 0usize;
+        for batch in cases.chunks(SUPERSESSION_BATCH) {
+            let verdicts = match self.synthesizer.superseded(batch).await {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::warn!("no se pudo juzgar qué quedó obsoleto: {e}");
+                    continue;
+                }
+            };
+            for (i, old_id) in verdicts {
+                // Solo se cierra lo que se le enseñó al juez para ese caso: un id inventado
+                // o de otro caso no puede borrar nada.
+                let Some((new, candidates)) = batch.get(i) else {
+                    continue;
+                };
+                if !candidates.iter().any(|c| c.id == old_id) {
+                    continue;
+                }
+                if mode == crate::config::SupersessionMode::Review {
+                    if self.store.suggest_supersession(&old_id, &new.id).await? {
+                        closed += 1;
+                    }
+                } else if let Some(old) = self.store.supersede_fact(&old_id, &new.id).await? {
+                    tracing::info!(
+                        viejo = %format!("{} {} {}", old.subject, old.predicate, old.object),
+                        nuevo = %format!("{} {} {}", new.subject, new.predicate, new.object),
+                        "hecho obsoleto: pasa a la historia"
+                    );
+                    closed += 1;
+                }
+            }
+        }
+        Ok(closed)
     }
 
     /// Promote high-confidence Warm facts to Cold core memories.
@@ -213,6 +530,11 @@ impl<S: Synthesizer> Consolidator<S> {
                 continue;
             }
             let content = format!("{} {} {}", f.subject, f.predicate, f.object);
+            // Ya promocionado en un ciclo anterior: nada que hacer. Antes se volvía a
+            // escribir y a vectorizar cada hora, y el informe lo contaba como nuevo.
+            if self.store.cold().has_content(&content).await? {
+                continue;
+            }
             self.store
                 .put_core_with_source(
                     "consolidated",
@@ -233,12 +555,29 @@ impl<S: Synthesizer> Consolidator<S> {
 pub struct ConsolidationReport {
     pub episodes_processed: usize,
     pub facts_created: usize,
-    pub episodes_purged: u64,
+    /// Episodios destilados en este ciclo. Se archivan, no se borran (ver
+    /// `HotStore::archive_ids`). El alias lee informes guardados con el nombre viejo.
+    #[serde(alias = "episodes_purged")]
+    pub episodes_archived: u64,
     /// Episodios expirados que no se destilaron y por tanto NO se borraron.
     #[serde(default)]
     pub episodes_kept: usize,
+    /// Episodios apartados: el modelo falló con ellos `consolidation_max_attempts`
+    /// veces y ya no se reintentan solos. Siguen guardados.
+    #[serde(default)]
+    pub episodes_parked: i64,
     /// Warm facts promoted to Cold core memories in this cycle.
     pub cores_promoted: usize,
+    /// Hechos vigentes que un hecho nuevo dejó obsoletos: cerrados (modo `auto`) o
+    /// propuestos a la persona (modo `review`).
+    #[serde(default)]
+    pub facts_superseded: usize,
+    /// Documentos del segundo cerebro destilados en hechos en este ciclo.
+    #[serde(default)]
+    pub documents_distilled: usize,
+    /// Hechos que salieron de esos documentos (aparte de `facts_created`).
+    #[serde(default)]
+    pub document_facts: usize,
     /// Enfriamiento del calor de uso aplicado en este ciclo.
     #[serde(default)]
     pub heat: HeatDecayReport,

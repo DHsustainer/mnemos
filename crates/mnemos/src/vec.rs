@@ -42,9 +42,33 @@ pub struct VecStore {
     pool: SqlitePool,
     #[allow(dead_code)]
     dim: usize,
+    /// Con cifrado, `text` y `payload` se guardan cifrados. Antes iban en claro siempre, y
+    /// `text` es el hecho entero (`sujeto predicado objeto`): con la base cifrada, el
+    /// objeto estaba protegido en `facts` y a la vista aquí.
+    cipher: Option<crate::cipher::Cipher>,
 }
 
 impl VecStore {
+    /// Cifra `text` y `payload` con `cipher` (ver el campo).
+    pub fn with_cipher(mut self, cipher: Option<crate::cipher::Cipher>) -> Self {
+        self.cipher = cipher;
+        self
+    }
+
+    fn enc(&self, s: &str) -> String {
+        match &self.cipher {
+            Some(c) => c.encrypt(s),
+            None => s.to_string(),
+        }
+    }
+
+    fn dec(&self, s: String) -> String {
+        match &self.cipher {
+            Some(c) => c.decrypt_maybe(&s),
+            None => s,
+        }
+    }
+
     /// Comparte el pool SQLite del resto del motor (un solo archivo, transaccional).
     pub async fn open(pool: SqlitePool, dim: usize) -> Result<Self> {
         sqlx::query(
@@ -74,7 +98,11 @@ impl VecStore {
         .execute(&pool)
         .await?;
 
-        let store = Self { pool, dim };
+        let store = Self {
+            pool,
+            dim,
+            cipher: None,
+        };
         store.backfill_norms().await?;
         Ok(store)
     }
@@ -116,7 +144,8 @@ impl VecStore {
         for (id, text, payload, vec) in items {
             // `text` va en claro en esta tabla —incluso con cifrado activado—, así que es
             // la última puerta: si algo llegó hasta aquí sin redactar, se para aquí.
-            let text = crate::redact::redact_owned(&text);
+            let text = self.enc(&crate::redact::redact_owned(&text));
+            let payload = payload.map(|p| self.enc(&p));
             let norm = l2_norm(&vec);
             let blob = f32_vec_to_bytes(&vec);
             sqlx::query(
@@ -202,8 +231,8 @@ impl VecStore {
             if let Some(row) = row {
                 hits.push(SearchHit {
                     id,
-                    text: row.get("text"),
-                    payload: row.get("payload"),
+                    text: self.dec(row.get("text")),
+                    payload: row.get::<Option<String>, _>("payload").map(|p| self.dec(p)),
                     score,
                 });
             }
@@ -237,6 +266,38 @@ impl VecStore {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.is_some())
+    }
+
+    /// El texto guardado del vector `id` si se calculó con `model_id`. Sirve para no
+    /// recalcular un vector cuyo texto no ha cambiado.
+    pub async fn text_of(
+        &self,
+        collection: &str,
+        id: &str,
+        model_id: &str,
+    ) -> Result<Option<String>> {
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT text FROM vec_items WHERE collection = ?1 AND id = ?2 AND model_id = ?3",
+        )
+        .bind(collection)
+        .bind(id)
+        .bind(model_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| self.dec(r.0)))
+    }
+
+    /// Ids que empiezan por `prefix` (los trozos de un documento).
+    pub async fn ids_with_prefix(&self, collection: &str, prefix: &str) -> Result<Vec<String>> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT id FROM vec_items WHERE collection = ?1 AND substr(id, 1, ?2) = ?3",
+        )
+        .bind(collection)
+        .bind(prefix.chars().count() as i64)
+        .bind(prefix)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| r.0).collect())
     }
 
     /// Borra un item (para `forget`).

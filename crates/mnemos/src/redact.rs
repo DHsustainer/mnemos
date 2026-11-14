@@ -176,12 +176,10 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
 fn is_placeholder(v: &str) -> bool {
     let v = v.trim_matches(|c| c == '"' || c == '\'' || c == '`' || c == ')' || c == '.');
     let l = v.to_lowercase();
-    if v.is_empty() || v.starts_with('[') {
+    if v.is_empty() || v.starts_with("[REDACT") {
         return true; // vacío, o ya redactado
     }
-    if v.starts_with(['$', '{', '<', '%', '('])
-        || v.chars().all(|c| c == '*' || c == 'x' || c == 'X')
-    {
+    if is_reference(v) || v.chars().all(|c| c == '*' || c == 'x' || c == 'X') {
         return true;
     }
     const PREFIXES: &[&str] = &[
@@ -246,7 +244,55 @@ fn is_placeholder(v: &str) -> bool {
         "<",
         "...",
     ];
-    MARKERS.iter().any(|m| l.contains(m))
+    // Una contraseña de verdad puede contener «example» o un `<`: `MyExample#2024` no
+    // es un marcador. Lo es si además no lleva dígitos (`your-api-key`), o si es una
+    // máscara (`sk-xxxx…`), o si es un hueco entre ángulos (`<tu-clave>`).
+    let has_digit = v.chars().any(|c| c.is_ascii_digit());
+    MARKERS.iter().any(|m| match *m {
+        "xxxx" | "..." => l.contains(m),
+        "<" => l.contains('<') && l.contains('>'),
+        _ => l.contains(m) && !has_digit,
+    })
+}
+
+/// Una referencia a un valor que vive en otro sitio, no el valor: `$VAR`, `${VAR}`,
+/// `$(cmd)`, `{{var}}`, `{var}`, `<hueco>`, `%VAR%`, `(expr)`, `["a", "b"]`.
+///
+/// Antes bastaba con **empezar** por `$`, `{`, `<`, `%`, `(` o `[`, y las contraseñas
+/// empiezan por esos caracteres: `$uper$ecret9`, `[Hunter2xyz]` y `<Tr0ub4dor&3` se
+/// guardaban tal cual.
+fn is_reference(v: &str) -> bool {
+    let ident = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | ':' | ' '))
+            && s.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    };
+    if let Some(rest) = v.strip_prefix('$') {
+        let inner = rest
+            .strip_prefix('{')
+            .map_or(rest, |r| r.trim_end_matches('}'));
+        return rest.starts_with('(') || ident(inner);
+    }
+    if let Some(rest) = v.strip_prefix("{{") {
+        return rest.ends_with("}}") || ident(rest.trim_end_matches('}').trim());
+    }
+    if let Some(rest) = v.strip_prefix('{') {
+        return rest.strip_suffix('}').is_some_and(|i| ident(i.trim()));
+    }
+    if let Some(rest) = v.strip_prefix('<') {
+        return rest.ends_with('>');
+    }
+    if let Some(rest) = v.strip_prefix('%') {
+        return rest.strip_suffix('%').is_some_and(ident);
+    }
+    if v.starts_with('(') {
+        return true;
+    }
+    // Una lista literal o un índice, no un valor: `["a", "b"]`, `[0]`, `[]`.
+    v.starts_with("[\"") || v.starts_with("['") || v == "[" || v == "[]"
 }
 
 /// «clave» y «key» necesitan que el valor parezca una credencial: con dígitos o
@@ -433,7 +479,7 @@ mod tests {
             "Decidimos usar SQLite embebido por el coste",
             "commit 3f2886b4e9a1c7d0e5b8f2a6c9d1e4b7a0c3f5e8",
             "id 76ef5a1c-8cc3-404f-8404-ad8ace924ba0",
-            "la PWA de TrustCare solo en develop",
+            "la PWA de Acme solo en develop",
             "el token es importante para la sesión",
             "la clave del diseño es la simplicidad",
             "fn build_embedder_local() y test_indexer_restart",
@@ -466,5 +512,46 @@ mod tests {
             redact("DB_PASSWORD=[REDACTADO: credencial]"),
             Cow::Borrowed(_)
         ));
+    }
+
+    /// Contraseñas que se guardaban tal cual porque empiezan como un marcador o
+    /// contienen una palabra de relleno.
+    #[test]
+    fn las_contrasenas_que_parecen_marcadores_se_redactan() {
+        for secreto in [
+            "$uper$ecret9",
+            "[Hunter2xyz]",
+            "<Tr0ub4dor&3",
+            "MyExample#2024",
+            "{abc123!x",
+            "%percent9!",
+            "your2ndSecret!9",
+        ] {
+            let texto = format!("password: {secreto}");
+            let out = redact(&texto);
+            assert!(
+                !out.contains(secreto),
+                "{secreto} se guardó tal cual: {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn las_referencias_a_un_valor_siguen_sin_redactarse() {
+        for referencia in [
+            "$DB_PASSWORD",
+            "${DB_PASSWORD}",
+            "$(cat secreto.txt)",
+            "{{ secrets.token }}",
+            "{password}",
+            "<tu-contraseña>",
+            "%PASSWORD%",
+            "your-api-key",
+            "sk-xxxxxxxx",
+            "[REDACTADO: contraseña]",
+        ] {
+            let texto = format!("password: {referencia}");
+            assert_eq!(redact(&texto), texto, "{referencia}");
+        }
     }
 }
