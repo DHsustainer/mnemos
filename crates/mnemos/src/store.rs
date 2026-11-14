@@ -38,6 +38,7 @@ const MIGRATION_SQL_9: &str = include_str!("../migrations/009_entity_aliases.sql
 const MIGRATION_SQL_11: &str = include_str!("../migrations/011_fact_history.sql");
 const MIGRATION_SQL_12: &str = include_str!("../migrations/012_document_distillation.sql");
 const MIGRATION_SQL_14: &str = include_str!("../migrations/014_supersession_suggestions.sql");
+const MIGRATION_SQL_16: &str = include_str!("../migrations/016_facts_fts.sql");
 
 /// Nombre de la colección de vectores (y de calor) de los Warm facts.
 pub const FACTS_COLLECTION: &str = "facts";
@@ -45,7 +46,7 @@ pub const FACTS_COLLECTION: &str = "facts";
 pub const CORE_COLLECTION: &str = "core";
 
 /// Versión del esquema que deja [`migrate`]. Se sube con cada migración nueva.
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// Lleva una base de cualquier versión anterior al esquema actual. Cada paso es
 /// idempotente: repetirlo sobre una base ya migrada no cambia nada.
@@ -81,6 +82,24 @@ async fn migrate(pool: &SqlitePool) -> Result<()> {
     apply_base_confidence_migration(pool).await?;
     // Migración 14: contradicciones propuestas a la persona (tabla nueva, vacía).
     sqlx::raw_sql(MIGRATION_SQL_14).execute(pool).await?;
+    // Migración 16: índice de texto completo de los hechos.
+    apply_facts_fts_migration(pool).await?;
+    Ok(())
+}
+
+/// Migración 16: crea `facts_fts` con sus disparadores y lo llena con los hechos que ya
+/// existían. El relleno solo ocurre con el índice vacío, así que repetirlo no duplica.
+async fn apply_facts_fts_migration(pool: &SqlitePool) -> Result<()> {
+    sqlx::raw_sql(MIGRATION_SQL_16).execute(pool).await?;
+    sqlx::query(
+        "INSERT INTO facts_fts (id, subject, predicate, object)
+         SELECT id, subject, predicate,
+                CASE WHEN object LIKE 'enc:%' THEN '' ELSE object END
+         FROM facts
+         WHERE NOT EXISTS (SELECT 1 FROM facts_fts LIMIT 1)",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -1798,6 +1817,15 @@ impl Mnemos {
             }
         }
         tx.commit().await?;
+        // Los disparadores ya vaciaron del índice el objeto de cada hecho cifrado, pero
+        // FTS5 deja lo borrado en sus segmentos hasta que los fusiona. Reconstruirlo los
+        // descarta, y con `secure_delete` las páginas liberadas se sobrescriben.
+        sqlx::query("INSERT INTO facts_fts (facts_fts) VALUES ('rebuild')")
+            .execute(&self.pool)
+            .await?;
+        let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&self.pool)
+            .await;
         Ok(report)
     }
 

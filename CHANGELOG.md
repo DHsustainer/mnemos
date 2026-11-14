@@ -36,13 +36,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `MNEMOS_ALLOW_UNVERIFIED=1` para una release antigua sin checksum.
 
 ### Changed
-- **El esquema lleva versión** (`PRAGMA user_version`, hoy 15): las migraciones corren una
+- **El esquema lleva versión** (`PRAGMA user_version`, hoy 16): las migraciones corren una
   vez, no en cada apertura, y un binario no abre una base de una versión posterior. Hay
   prueba de actualización desde el esquema de la primera versión.
 - La pregunta de una búsqueda se embebe una sola vez entre capas. Sin efecto medible en
   la latencia (222–262 ms antes y después).
-- Probado y **revertido**: buscar por palabras en todos los hechos en vez de en los 5 000
-  más recientes bajó el examen de 7/16 a 5/16. Queda como limitación conocida.
+- **La búsqueda por palabras usa un índice de texto completo** (FTS5, ranking BM25) y ve
+  todos los hechos, no solo los 5 000 más recientes. Medido con el examen sobre la base
+  real: mismos 7/16 aciertos, pero mejor colocados (MRR 0,14 → 0,30), ~384 tokens por
+  búsqueda (antes ~581) y p50 125 ms (antes 267). A cambio, las respuestas que solo
+  aparecían dentro de un documento entero bajan de 4 a 2. Con cifrado activo el objeto
+  de los hechos no entra en el índice y la búsqueda descifra en memoria, como antes.
+- Probado y **descartado**: leer todos los hechos contando coincidencias (5/16), y
+  ordenar documentos y hechos en listas separadas (0 respuestas en documentos).
 
 ### Added
 - `mnemos memory repair-confidence [--dry-run | --undo <fichero>]`: estima la confianza

@@ -2711,3 +2711,193 @@ async fn one_question_is_embedded_once_across_layers() {
         .unwrap();
     assert_eq!(embedder.1.load(Ordering::SeqCst) - before, 2);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Índice de texto completo de los hechos
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn words(q: &str) -> Vec<String> {
+    q.split_whitespace().map(String::from).collect()
+}
+
+/// Con más de 5 000 hechos, el más antiguo se sigue encontrando por palabras. Antes la
+/// búsqueda solo leía los 5 000 más recientes.
+#[tokio::test]
+async fn keyword_search_reaches_facts_older_than_the_newest_five_thousand() {
+    let (_d, store) = fresh().await;
+    let mut old = Fact::new("facturación", "usa", "pasarela Wompi");
+    old.updated_at = chrono::Utc::now() - chrono::Duration::days(400);
+    store.warm().upsert(old).await.unwrap();
+    let mut tx = store.pool().begin().await.unwrap();
+    for i in 0..5_100 {
+        sqlx::query(
+            "INSERT INTO facts (id, subject, predicate, object, updated_at)
+             VALUES (?1, ?2, 'es', 'relleno', ?3)",
+        )
+        .bind(format!("relleno-{i}"))
+        .bind(format!("cosa{i}"))
+        .bind(chrono::Utc::now())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    let found = store.warm().search(&words("wompi"), 5).await.unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].subject, "facturación");
+}
+
+/// El orden es BM25: la palabra rara manda sobre la común, el plural encuentra el
+/// singular y los acentos no estorban.
+#[tokio::test]
+async fn keyword_search_ranks_rare_words_first_and_matches_plurals_and_accents() {
+    let (_d, store) = fresh().await;
+    for i in 0..30 {
+        store
+            .upsert_fact(Fact::new(format!("servicio{i}"), "corre en", "producción"))
+            .await
+            .unwrap();
+    }
+    store
+        .upsert_fact(Fact::new(
+            "el servidor",
+            "corre en",
+            "Hetzner de producción",
+        ))
+        .await
+        .unwrap();
+    let found = store
+        .warm()
+        .search(&words("producción hetzner"), 3)
+        .await
+        .unwrap();
+    assert_eq!(found[0].subject, "el servidor", "{found:?}");
+
+    let found = store.warm().search(&words("servidores"), 3).await.unwrap();
+    assert!(found.is_empty(), "un plural no es prefijo de su singular");
+    let found = store.warm().search(&words("servid"), 3).await.unwrap();
+    assert_eq!(found[0].subject, "el servidor");
+    let found = store.warm().search(&words("produccion"), 40).await.unwrap();
+    assert_eq!(found.len(), 31, "sin acento encuentra lo acentuado");
+}
+
+/// El índice sigue a la tabla: lo que cambia se reindexa y lo olvidado desaparece.
+#[tokio::test]
+async fn the_text_index_follows_updates_and_deletions() {
+    let (_d, store) = fresh().await;
+    let f = store
+        .upsert_fact(Fact::new("api", "usa", "Postgres"))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .warm()
+            .search(&words("postgres"), 5)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let f2 = store
+        .upsert_fact(Fact::new("api", "usa", "SQLite"))
+        .await
+        .unwrap();
+    assert!(store
+        .warm()
+        .search(&words("postgres"), 5)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store
+            .warm()
+            .search(&words("sqlite"), 5)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    store.forget_fact(&f2.id).await.unwrap();
+    let _ = f;
+    assert!(store
+        .warm()
+        .search(&words("sqlite"), 5)
+        .await
+        .unwrap()
+        .is_empty());
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM facts_fts")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+/// Con cifrado, el índice no guarda el objeto: ni al escribir, ni después de cifrar una
+/// base que estaba en claro. La búsqueda sigue encontrando, descifrando en memoria.
+#[tokio::test]
+async fn the_text_index_never_holds_an_encrypted_object_in_clear() {
+    let dir = TempDir::new().unwrap();
+    let plain = MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 64,
+        ..Default::default()
+    };
+    {
+        let store = Mnemos::open(plain.clone()).await.unwrap();
+        store
+            .upsert_fact(Fact::new("clínica", "está en", "Zanahoria9Medellín"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .warm()
+                .search(&words("zanahoria9medellín"), 5)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    let store = Mnemos::open(MnemosConfig {
+        encryption_key: Some(mnemos::Cipher::generate_key()),
+        ..plain
+    })
+    .await
+    .unwrap();
+    store.encrypt_existing().await.unwrap();
+    store
+        .upsert_fact(Fact::new("clínica", "atiende", "Pepinillo7Consultas"))
+        .await
+        .unwrap();
+
+    let indexed: Vec<(String,)> = sqlx::query_as("SELECT object FROM facts_fts")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(indexed.len(), 2);
+    assert!(indexed.iter().all(|(o,)| o.is_empty()), "{indexed:?}");
+    for word in ["zanahoria9medellín", "pepinillo7consultas"] {
+        let (n,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM facts_fts WHERE facts_fts MATCH ?1")
+                .bind(format!("\"{word}\""))
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(n, 0, "{word} sigue en el índice");
+        assert_eq!(store.warm().search(&words(word), 5).await.unwrap().len(), 1);
+    }
+
+    // Tampoco en los bytes del fichero: los segmentos viejos del índice se descartaron.
+    store.pool().close().await;
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes).to_lowercase();
+            assert!(!text.contains("zanahoria9"), "en claro en {path:?}");
+        }
+    }
+}

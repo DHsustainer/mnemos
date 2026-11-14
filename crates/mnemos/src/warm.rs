@@ -325,9 +325,12 @@ impl WarmStore {
         Ok(row.0)
     }
 
-    /// Keyword search across subject + predicate + object.
-    /// When encryption is active, subject and predicate are always searchable;
-    /// object content is decrypted in-memory before matching.
+    /// Búsqueda por palabras sobre sujeto + predicado + objeto.
+    ///
+    /// Sin cifrado usa el índice de texto completo (`facts_fts`, ranking BM25), que ve
+    /// todos los hechos. Con cifrado el objeto no está en el índice —guardaría el texto
+    /// en claro—, así que se descifra en memoria y se cuenta coincidencias sobre los
+    /// 5 000 hechos más recientes, como antes.
     pub async fn search(&self, keywords: &[String], limit: i64) -> Result<Vec<Fact>> {
         if keywords.is_empty() {
             return Ok(Vec::new());
@@ -340,12 +343,55 @@ impl WarmStore {
         if lowered.is_empty() {
             return Ok(Vec::new());
         }
-        // Solo los 5 000 más recientes, y es una limitación conocida: con más hechos que
-        // eso, los antiguos no se encuentran por palabras (sí por significado). Quitar el
-        // tope se probó y **empeoró** el examen de memoria (de 7/16 a 5/16): este
-        // ordenador solo cuenta cuántas palabras aparecen, así que más candidatos son más
-        // ruido que desplaza a los buenos. El arreglo es un índice con ranking de verdad
-        // (FTS5/BM25), no leer más filas.
+        if self.cipher.is_none() {
+            match self.search_indexed(&lowered, limit).await {
+                Ok(found) => return Ok(found),
+                // Un índice roto no puede dejar a nadie sin búsqueda: se avisa y se
+                // recorre la tabla.
+                Err(e) => {
+                    tracing::warn!("búsqueda: el índice de texto falló ({e}); recorro la tabla")
+                }
+            }
+        }
+        self.search_scanning(&lowered, limit).await
+    }
+
+    /// Consulta el índice de texto completo. Las palabras se unen con OR y BM25 ordena:
+    /// una palabra rara pesa más que una común, y un hecho corto que la contiene más que
+    /// un documento largo que la menciona de pasada. El sujeto pesa más que el resto
+    /// porque es de lo que trata el hecho.
+    async fn search_indexed(&self, lowered: &[String], limit: i64) -> Result<Vec<Fact>> {
+        let Some(expr) = match_expression(lowered) else {
+            return Ok(Vec::new());
+        };
+        // Hechos y documentos en una sola lista. Se probó a ordenarlos por separado
+        // —BM25 penaliza al documento largo frente al hecho de una línea— y fue peor:
+        // en el examen los documentos pasaron de 2 respuestas a 0.
+        let rows = sqlx::query_as::<_, FactRow>(
+            "SELECT f.id, f.subject, f.predicate, f.object, f.confidence, f.source_episodes,
+                    f.source_session, f.source_agent, f.trust_level, f.needs_review,
+                    f.created_at, f.updated_at
+             FROM facts_fts JOIN facts f ON f.id = facts_fts.id
+             WHERE facts_fts MATCH ?1
+             ORDER BY bm25(facts_fts, 0.0, ?2, ?3, ?4)
+             LIMIT ?5",
+        )
+        .bind(expr)
+        .bind(FTS_WEIGHT_SUBJECT)
+        .bind(FTS_WEIGHT_PREDICATE)
+        .bind(FTS_WEIGHT_OBJECT)
+        .bind(limit.max(1))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| self.decrypt_fact(r)).collect())
+    }
+
+    /// Recorre los hechos más recientes contando coincidencias. Es el camino con cifrado.
+    async fn search_scanning(&self, lowered: &[String], limit: i64) -> Result<Vec<Fact>> {
+        // Solo los 5 000 más recientes: con más hechos que eso, los antiguos no se
+        // encuentran por palabras (sí por significado). Quitar el tope se probó y
+        // **empeoró** el examen de memoria (de 7/16 a 5/16): contar coincidencias no
+        // distingue una palabra rara de una común, así que más candidatos son más ruido.
         let rows = sqlx::query_as::<_, FactRow>(
             "SELECT id, subject, predicate, object, confidence, source_episodes,
                     source_session, source_agent, trust_level, needs_review,
@@ -371,6 +417,30 @@ impl WarmStore {
             .map(|(_, r)| self.decrypt_fact(r))
             .collect())
     }
+}
+
+/// Pesos BM25 por columna del índice de texto.
+const FTS_WEIGHT_SUBJECT: f64 = 3.0;
+const FTS_WEIGHT_PREDICATE: f64 = 1.0;
+const FTS_WEIGHT_OBJECT: f64 = 1.0;
+
+/// Expresión `MATCH` para unas palabras: cada una entre comillas —así ningún carácter
+/// se interpreta como sintaxis de FTS5— y unidas con OR. Las de cuatro letras o más
+/// buscan por prefijo, para que «servicio» encuentre «servicios».
+fn match_expression(lowered: &[String]) -> Option<String> {
+    let terms: Vec<String> = lowered
+        .iter()
+        .map(|k| k.replace('"', ""))
+        .filter(|k| !k.is_empty())
+        .map(|k| {
+            if k.chars().count() >= 4 {
+                format!("\"{k}\"*")
+            } else {
+                format!("\"{k}\"")
+            }
+        })
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" OR "))
 }
 
 // ── decay ─────────────────────────────────────────────────────────────────────
