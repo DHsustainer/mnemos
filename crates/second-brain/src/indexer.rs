@@ -51,6 +51,14 @@ pub fn default_ignored_dirs() -> Vec<String> {
         ".gradle",
         ".idea",
         ".vscode",
+        // Donde viven las credenciales: nunca se indexan, estén donde estén.
+        ".ssh",
+        ".gnupg",
+        ".aws",
+        ".kube",
+        ".docker",
+        ".password-store",
+        "secrets",
         ".fastembed_cache",
     ]
     .iter()
@@ -97,6 +105,17 @@ fn is_ignored(entries: &[String], p: &Path) -> bool {
     })
 }
 
+/// Si `dir` es la raíz de un worktree de git: su `.git` es un fichero que apunta a
+/// `…/.git/worktrees/<nombre>`. Sus documentos son copias de los del repo principal (en
+/// una instalación real, el 39 % de todo lo indexado): se indexan una vez, desde el repo.
+fn is_worktree_root(dir: &Path) -> bool {
+    let git = dir.join(".git");
+    git.is_file()
+        && std::fs::read_to_string(&git)
+            .map(|s| s.contains("/worktrees/"))
+            .unwrap_or(false)
+}
+
 #[derive(Debug, Clone)]
 pub enum IndexerEvent {
     Added(PathBuf),
@@ -136,6 +155,45 @@ impl Indexer {
         is_ignored(&self.config.ignored_dirs, p)
     }
 
+    /// Si no hay que bajar a este directorio: ignorado, o raíz de un worktree.
+    pub fn skips_dir(&self, dir: &Path) -> bool {
+        self.ignored(dir) || is_worktree_root(dir)
+    }
+
+    /// Si `p` cae dentro de lo que se pidió indexar. Una raíz puede ser una carpeta o un
+    /// fichero suelto (`~/.claude/CLAUDE.md`): para vigilar un fichero suelto se vigila
+    /// su carpeta, y esto impide que el resto de esa carpeta —el home entero, por
+    /// ejemplo— entre de rebote.
+    pub fn in_scope(&self, p: &Path) -> bool {
+        self.config.roots.iter().any(|r| {
+            if r.is_file() {
+                p == r
+            } else {
+                p.starts_with(r)
+            }
+        })
+    }
+
+    /// `false` si `p` es —o pasa por— un enlace simbólico que lleva fuera de lo que se
+    /// pidió indexar.
+    ///
+    /// El escaneo inicial no sigue enlaces, pero el vigilante sí leía lo que apuntaran:
+    /// un `notas.md -> ~/.ssh/id_ed25519` dentro de un repo clonado en una carpeta
+    /// vigilada acababa en la memoria. Un enlace que apunta a otro sitio **dentro** de
+    /// las raíces sigue valiendo.
+    fn stays_in_scope(&self, p: &Path) -> bool {
+        let Ok(real) = std::fs::canonicalize(p) else {
+            return true; // no existe: quien lo lea fallará por su cuenta
+        };
+        if real == p {
+            return true;
+        }
+        self.config.roots.iter().any(|r| {
+            let root = std::fs::canonicalize(r).unwrap_or_else(|_| r.clone());
+            real == root || real.starts_with(&root)
+        })
+    }
+
     pub fn allows(&self, p: &Path) -> bool {
         if self.ignored(p) {
             return false;
@@ -152,6 +210,7 @@ impl Indexer {
     }
 
     pub async fn initial_scan(&self) -> Result<usize> {
+        self.forget_worktree_copies().await;
         let mut count = 0;
         for root in &self.config.roots {
             if !root.exists() {
@@ -164,7 +223,10 @@ impl Indexer {
             let walker = WalkDir::new(root)
                 .follow_links(false)
                 .into_iter()
-                .filter_entry(move |e| !(e.file_type().is_dir() && is_ignored(&ignored, e.path())));
+                .filter_entry(move |e| {
+                    !(e.file_type().is_dir()
+                        && (is_ignored(&ignored, e.path()) || is_worktree_root(e.path())))
+                });
             for entry in walker.flatten() {
                 if !entry.file_type().is_file() {
                     continue;
@@ -189,6 +251,13 @@ impl Indexer {
     /// guardado en una carpeta vigilada se leía entero a memoria sin que nadie mirara el
     /// tamaño. Poniéndolo aquí lo respetan los dos caminos.
     pub async fn index_file(&self, path: &Path) -> Result<bool> {
+        if !self.stays_in_scope(path) {
+            tracing::debug!(
+                "second-brain: {} ignorado (enlace que sale de las carpetas indexadas)",
+                path.display()
+            );
+            return Ok(false);
+        }
         if let Ok(m) = tokio::fs::metadata(path).await {
             if m.len() > self.config.max_file_bytes {
                 tracing::debug!(
@@ -238,9 +307,66 @@ impl Indexer {
         Ok(true)
     }
 
+    /// Quita del índice los documentos que se indexaron desde worktrees antes de que se
+    /// excluyeran, o desde worktrees que ya no existen. Son copias de ficheros que siguen en disco y en el repo principal: no
+    /// es memoria de la persona, es un índice duplicado.
+    async fn forget_worktree_copies(&self) {
+        let Ok(facts) = self.store.warm().all().await else {
+            return;
+        };
+        let docs: Vec<(String, PathBuf)> = facts
+            .into_iter()
+            .filter_map(|f| {
+                let path = PathBuf::from(f.subject.strip_prefix("file://")?);
+                Some((f.id, path))
+            })
+            .collect();
+        let copies = tokio::task::spawn_blocking(move || {
+            docs.into_iter()
+                // Un worktree vivo se reconoce por su `.git`; uno ya borrado no lo tiene,
+                // pero sus copias seguían en el índice. Solo esos, por la convención `.wt-`:
+                // un documento propio que se borra sigue siendo memoria.
+                .filter(|(_, p)| {
+                    mnemos::graph::is_worktree(p)
+                        || (p.to_string_lossy().contains("/.wt-") && !p.exists())
+                })
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        if copies.is_empty() {
+            return;
+        }
+        let mut removed = 0usize;
+        for id in &copies {
+            if self.store.forget_fact(id).await.is_ok() {
+                removed += 1;
+            }
+        }
+        tracing::info!(
+            documentos = removed,
+            "second-brain: copias de worktrees fuera del índice"
+        );
+    }
+
+    /// El fichero ya no está: su contenido deja de servirse como si siguiera vigente.
+    ///
+    /// Antes solo se olvidaba el hash en memoria y el documento se quedaba en la memoria
+    /// para siempre: borrar un fichero —por ejemplo uno con algo que no debía estar
+    /// ahí— no lo sacaba de las búsquedas. Lo que ya se **destiló** de él en hechos
+    /// se conserva: eso es lo aprendido, y tiene su propia historia.
+    ///
+    /// Un guardado atómico borra y vuelve a crear: si el fichero existe, no se toca.
     pub async fn remove_file(&self, path: &Path) -> Result<()> {
         self.hashes.write().await.remove(path);
-        // (we keep the Warm fact as a tombstone — could be deleted via SQL too)
+        if path.exists() {
+            return Ok(());
+        }
+        let subject = format!("file://{}", path.display());
+        for fact in self.store.warm().by_subject(&subject).await? {
+            self.store.forget_fact(&fact.id).await?;
+        }
         Ok(())
     }
 }
