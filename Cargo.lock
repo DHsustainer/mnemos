@@ -1653,6 +1653,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "judge"
+version = "0.2.0"
+dependencies = [
+ "async-trait",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "kqueue"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1929,6 +1942,7 @@ dependencies = [
 name = "mnemos"
 version = "0.2.0"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "async-trait",
  "chacha20poly1305",
@@ -1958,6 +1972,7 @@ version = "0.2.0"
 dependencies = [
  "agent-core",
  "anyhow",
+ "chrono",
  "clap",
  "crossterm",
  "dirs 5.0.1",

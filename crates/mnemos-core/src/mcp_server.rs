@@ -368,6 +368,7 @@ const STANDARD_TOOLS: &[&str] = &[
     "mnemos_core",
     "mnemos_facts",
     "brain_search",
+    "mnemos_history",
     "mnemos_identity",
     "mnemos_active_skills",
     "memory_forget",
@@ -381,6 +382,52 @@ const STANDARD_TOOLS: &[&str] = &[
     "brain_backlinks",
     "brain_graph",
 ];
+
+/// La búsqueda que recibe un agente con `mnemos_search`: híbrida sobre hechos y memorias
+/// core, con fragmentos en vez de documentos enteros y `limit` resultados **en total**.
+///
+/// Antes volvían `limit` hechos **y** `limit` memorias core, el doble de lo pedido. Las
+/// dos colecciones puntúan con la misma RRF, así que se corta por la puntuación
+/// combinada. Pública para que `mnemos exam` mida exactamente esto y no una aproximación.
+/// `touch: false` para medir sin sumar calor.
+pub async fn agent_search(
+    store: &Mnemos,
+    query: &str,
+    limit: usize,
+    touch: bool,
+) -> anyhow::Result<(Vec<mnemos::SemHit>, Vec<mnemos::SemHit>)> {
+    let opts = mnemos::RecallOptions {
+        k: limit,
+        touch,
+        ..Default::default()
+    };
+    let facts = store.recall_facts(query, &opts).await?.hits;
+    let core = store.recall_core(query, &opts).await?.hits;
+    let mut merged: Vec<(bool, mnemos::SemHit)> = facts
+        .into_iter()
+        .map(|h| (true, h))
+        .chain(core.into_iter().map(|h| (false, h)))
+        .collect();
+    merged.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+    // Los documentos, como mucho un tercio. Un trozo de documento es corto y concreto, y
+    // puntúa alto: sin tope desplazaba hechos destilados que respondían mejor (medido con
+    // `mnemos exam`). Lo que la memoria sabe va primero; el documento, de apoyo.
+    let max_documents = (limit / 3).max(1);
+    let mut documents = 0usize;
+    merged.retain(|(_, h)| {
+        if !h.text.starts_with(mnemos::graph::DOCUMENT_PREFIX) {
+            return true;
+        }
+        documents += 1;
+        documents <= max_documents
+    });
+    merged.truncate(limit);
+    let (facts, core): (Vec<_>, Vec<_>) = merged.into_iter().partition(|(f, _)| *f);
+    Ok((
+        facts.into_iter().map(|(_, h)| h).collect(),
+        core.into_iter().map(|(_, h)| h).collect(),
+    ))
+}
 
 async fn call_tool(store: &Mnemos, name: &str, args: Value) -> anyhow::Result<String> {
     if name.starts_with("brain_") {
@@ -471,6 +518,17 @@ mod memory {
                     "properties": {
                         "query": { "type": "string" },
                         "limit": { "type": "integer", "default": 10 }
+                    }
+                }
+            }),
+            json!({
+                "name": "mnemos_history",
+                "description": "Lo que la memoria creyó y dejó de creer: versiones pasadas de hechos, con el intervalo en que fueron verdad (valid_from/valid_to), por qué se cerraron (replaced = cambió de valor, superseded = otro hecho lo dejó obsoleto) y qué las sustituyó. mnemos_search solo devuelve lo vigente; usa esto para saber qué había antes y desde cuándo cambió.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "subject": { "type": "string", "description": "Filtra por sujeto (contiene, sin mayúsculas)" },
+                        "limit": { "type": "integer", "default": 20 }
                     }
                 }
             }),
@@ -598,7 +656,7 @@ mod memory {
             }),
             json!({
                 "name": "memory_prune",
-                "description": "Purge expired Hot episodes. Returns count of removed rows.",
+                "description": "Deprecated no-op kept for compatibility: conversations are never purged, they are archived once distilled. Always returns 0.",
                 "inputSchema": { "type": "object", "properties": {} }
             }),
             json!({
@@ -701,19 +759,25 @@ mod memory {
                 // esto es lo que un agente usa de verdad para recuperar memoria, así que
                 // tiene que registrar calor (ver crates/mnemos/src/recall.rs) — antes
                 // ningún cliente MCP lo hacía, solo la GUI de Tauri.
-                let opts = mnemos::RecallOptions {
-                    k: limit,
-                    touch: true,
-                    ..Default::default()
-                };
-                let facts = store.recall_facts(query, &opts).await?.hits;
-                let core = store.recall_core(query, &opts).await?.hits;
+                let (facts, core) =
+                    crate::mcp_server::agent_search(store, query, limit, true).await?;
                 #[derive(Serialize)]
                 struct Out {
                     facts: Vec<mnemos::SemHit>,
                     core: Vec<mnemos::SemHit>,
                 }
                 Ok(serde_json::to_string(&Out { facts, core })?)
+            }
+            "mnemos_history" => {
+                let subject = args.get("subject").and_then(|v| v.as_str());
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(20)
+                    .clamp(1, 200);
+                Ok(serde_json::to_string(
+                    &store.fact_history(subject, limit).await?,
+                )?)
             }
             "mnemos_remember" => {
                 let cat = args

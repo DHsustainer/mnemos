@@ -632,3 +632,131 @@ async fn mcp_get_is_405_and_delete_is_204() {
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Sin clave, el servidor solo responde a esta máquina y nunca a una web ajena
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn with_headers(uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
+    let mut b = Request::builder().method(Method::GET).uri(uri);
+    for (k, v) in headers {
+        b = b.header(*k, *v);
+    }
+    b.body(Body::empty()).unwrap()
+}
+
+async fn status_of(key: Option<&str>, req: Request<Body>) -> StatusCode {
+    let dir = TempDir::new().unwrap();
+    let store = fresh_store(&dir).await;
+    let state = mnemos_core::http_server::build_state(store, key.map(String::from), None);
+    mnemos_core::http_server::build_router(state)
+        .oneshot(req)
+        .await
+        .unwrap()
+        .status()
+}
+
+/// El ataque que estaba abierto: una página cualquiera pidiendo la memoria entera.
+#[tokio::test]
+async fn a_web_page_cannot_read_an_unkeyed_server() {
+    let req = with_headers(
+        "/v1/export",
+        &[
+            ("host", "127.0.0.1:3001"),
+            ("origin", "https://evil.example"),
+        ],
+    );
+    assert_eq!(status_of(None, req).await, StatusCode::FORBIDDEN);
+
+    let req = with_headers(
+        "/v1/export",
+        &[("host", "127.0.0.1:3001"), ("sec-fetch-site", "cross-site")],
+    );
+    assert_eq!(status_of(None, req).await, StatusCode::FORBIDDEN);
+}
+
+/// DNS rebinding: sin `Origin`, pero el `Host` no es esta máquina.
+#[tokio::test]
+async fn a_foreign_host_header_is_refused_on_an_unkeyed_server() {
+    let req = with_headers("/v1/export", &[("host", "evil.example:3001")]);
+    assert_eq!(status_of(None, req).await, StatusCode::FORBIDDEN);
+    let req = with_headers("/v1/stats", &[("host", "127.0.0.1.evil.example")]);
+    assert_eq!(status_of(None, req).await, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn local_clients_still_use_an_unkeyed_server() {
+    for headers in [
+        &[("host", "127.0.0.1:3001")][..],
+        &[("host", "localhost:3001")][..],
+        &[("host", "[::1]:3001")][..],
+        &[
+            ("host", "localhost:3001"),
+            ("origin", "http://localhost:5173"),
+        ][..],
+        &[][..],
+    ] {
+        let req = with_headers("/v1/stats", headers);
+        assert_eq!(status_of(None, req).await, StatusCode::OK, "{headers:?}");
+    }
+}
+
+/// Con clave, quien la tiene entra desde donde sea; quien no, no entra.
+#[tokio::test]
+async fn a_keyed_server_answers_any_origin_that_has_the_key() {
+    let remote = [
+        ("host", "mnemos.example"),
+        ("origin", "https://chat.example"),
+    ];
+    let mut with_key = remote.to_vec();
+    with_key.push(("authorization", "Bearer secreta"));
+    assert_eq!(
+        status_of(Some("secreta"), with_headers("/v1/stats", &with_key)).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status_of(Some("secreta"), with_headers("/v1/stats", &remote)).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let mut wrong = remote.to_vec();
+    wrong.push(("x-api-key", "secret"));
+    assert_eq!(
+        status_of(Some("secreta"), with_headers("/v1/stats", &wrong)).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+/// Probar claves se agota, y no le gasta el cupo a quien sí tiene la buena.
+#[tokio::test]
+async fn failed_keys_are_rate_limited_apart_from_the_real_one() {
+    let dir = TempDir::new().unwrap();
+    let store = fresh_store(&dir).await;
+    let state = mnemos_core::http_server::build_state(store, Some("secreta".into()), Some(2));
+    let router = mnemos_core::http_server::build_router(state);
+    let call = |key: String| {
+        let router = router.clone();
+        async move {
+            router
+                .oneshot(get_auth("/v1/stats", &key))
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    // Cada intento con una clave distinta: antes cada una abría su propio cupo.
+    assert_eq!(call("a".into()).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(call("b".into()).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(call("c".into()).await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(call("secreta".into()).await, StatusCode::OK);
+}
+
+#[test]
+fn serving_off_loopback_requires_a_key() {
+    use mnemos_core::http_server::require_key_off_loopback as check;
+    assert!(check("127.0.0.1", None).is_ok());
+    assert!(check("localhost", None).is_ok());
+    assert!(check("0.0.0.0", None).is_err());
+    assert!(check("0.0.0.0", Some("  ")).is_err());
+    assert!(check("0.0.0.0", Some("secreta")).is_ok());
+    assert!(check("192.168.1.10", None).is_err());
+}

@@ -124,6 +124,23 @@ pub struct AppConfig {
     /// ninguna API externa para destilar memorias: ver `llm_router::local_engine`.
     #[serde(default)]
     pub local_llm: llm_router::LocalEngineConfig,
+    /// Consolidar también con el portátil en batería. Por defecto no: un ciclo pone el
+    /// LLM en la GPU a ~70 W durante minutos, y aplazarlo no pierde nada (los episodios
+    /// esperan sin caducar). Al volver el cargador se pone al día. Ver `crate::power`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub consolidate_on_battery: bool,
+    /// Caracteres de conversación por llamada al LLM de consolidación. Tiene que caber en
+    /// el contexto del modelo junto a las instrucciones y ~2 048 tokens de salida: 6 000
+    /// cabe en los 4 096 que Ollama da por defecto. Más grande **no** ahorra: medido con
+    /// `qwen3:8b` sobre los mismos 60 episodios, 12 000 gastó un 23 % más de energía que
+    /// 6 000 (2,73 frente a 2,22 Wh): el prompt largo cuesta más de lo que ahorran las
+    /// llamadas de menos.
+    #[serde(default = "default_chunk_chars")]
+    pub consolidation_chunk_chars: usize,
+}
+
+fn default_chunk_chars() -> usize {
+    agent_core::DEFAULT_CHUNK_CHARS
 }
 
 impl Default for AppConfig {
@@ -147,6 +164,8 @@ impl Default for AppConfig {
             webhooks: Vec::new(),
             consolidation_model: None,
             local_llm: llm_router::LocalEngineConfig::default(),
+            consolidate_on_battery: false,
+            consolidation_chunk_chars: default_chunk_chars(),
         }
     }
 }
@@ -180,12 +199,22 @@ impl AppConfig {
                         Self::default_path().display()
                     )));
                 }
+                mnemos::fsperm::private_file(explicit);
                 let text = std::fs::read_to_string(explicit)?;
                 Ok(serde_yaml::from_str(&text)?)
             }
             None => {
                 let path = Self::default_path();
                 if path.exists() {
+                    // El directorio de Mnemos y su config (que puede llevar claves) son
+                    // del usuario y de nadie más. Solo en la ruta por defecto: con
+                    // `--config`, la carpeta es de quien la eligió.
+                    if let Some(home) = path.parent() {
+                        mnemos::fsperm::private_dir(home);
+                        mnemos::fsperm::private_dir(&home.join("backups"));
+                        mnemos::fsperm::private_dir(&home.join("logs"));
+                    }
+                    mnemos::fsperm::private_file(&path);
                     let text = std::fs::read_to_string(&path)?;
                     Ok(serde_yaml::from_str(&text)?)
                 } else {
@@ -209,7 +238,8 @@ impl AppConfig {
             std::fs::create_dir_all(parent)?;
         }
         let text = serde_yaml::to_string(self)?;
-        std::fs::write(&path, text)?;
+        // El config puede llevar la clave de cifrado y la de la API: privado y atómico.
+        mnemos::fsperm::write_private(&path, text.as_bytes())?;
         Ok(path)
     }
 }
@@ -250,7 +280,8 @@ mnemos:
   # consolidation_interval_secs: 3600  # How often background consolidation runs
   # consolidation_batch: 200        # Max episodes to process per cycle
   # decay_half_life_days: 30.0      # Confidence halves every N days of inactivity (0 = disabled)
-  # decay_min_confidence: 0.05      # Facts below this are deleted during decay
+  # decay_min_confidence: 0.0       # Facts below this move to the history (0 = never)
+  # consolidation_max_attempts: 5   # Tries before an unreadable episode is set aside
   # encryption_key: ""              # 64 hex chars — generate with `mnemos key generate`
   #                                 # Or set via MNEMOS_KEY env variable
 
@@ -300,6 +331,13 @@ mnemos:
 # Mnemos usa el modelo que el motor tenga cargado. Ponlo solo para elegir uno
 # concreto (`local/qwen3:8b`, `ollama/llama3.1`).
 # consolidation_model: "local/qwen3:8b"
+#
+# En batería no se consolida (la GPU es casi todo el gasto); se pone al día al
+# volver el cargador. `true` para consolidar igual.
+# consolidate_on_battery: false
+# Caracteres por llamada al LLM: 6000 cabe en el contexto por defecto de Ollama
+# (4096 tokens). Subirlo no ahorra energía: con 12000 se midió un 23 % más.
+# consolidation_chunk_chars: 6000
 
 # HTTP server: REST API (/v1/*) + MCP over HTTP (/mcp) for remote AI clients
 # (ChatGPT, claude.ai, Gemini, n8n…). Local clients use `mnemos mcp install`.

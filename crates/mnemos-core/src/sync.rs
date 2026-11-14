@@ -29,7 +29,16 @@ pub fn init(sync_dir: &Path, remote_url: Option<&str>) -> Result<()> {
                 sync_dir.display()
             )));
         }
-        git(&["clone", url, &sync_dir.to_string_lossy()])?;
+        // `--` para que una URL que empiece por `-` no se lea como opción, y sin el
+        // transporte `ext::`, que ejecuta el comando que diga la URL.
+        git(&[
+            "-c",
+            "protocol.ext.allow=never",
+            "clone",
+            "--",
+            url,
+            &sync_dir.to_string_lossy(),
+        ])?;
     } else {
         std::fs::create_dir_all(sync_dir)?;
         // Only init if not already a repo.
@@ -94,8 +103,13 @@ pub async fn push(
         message: String::new(),
     };
 
+    // El export lleva el contenido **descifrado**. Con la base cifrada se escribía así,
+    // en claro, y se subía al remoto: la memoria que en disco estaba protegida quedaba
+    // legible para siempre en el historial de git. Ahora viaja sellado con la misma
+    // clave; quien haga `pull` necesita esa clave, y un fichero manipulado no abre.
     let json = serde_json::to_string_pretty(&export)?;
-    std::fs::write(sync_dir.join(EXPORT_FILE), &json)?;
+    let payload = store.seal(&json).unwrap_or(json);
+    mnemos::fsperm::write_private(&sync_dir.join(EXPORT_FILE), payload.as_bytes())?;
 
     git_in(sync_dir, &["add", EXPORT_FILE])?;
 
@@ -198,7 +212,9 @@ pub async fn pull(store: &mnemos::Mnemos, sync_dir: &Path) -> Result<SyncReport>
         });
     }
 
-    let json = std::fs::read_to_string(&export_path)?;
+    let json = store
+        .unseal(&std::fs::read_to_string(&export_path)?)
+        .map_err(|e| Error::Other(format!("no se pudo abrir el export: {e}")))?;
     let export: mnemos::MnemosExport = serde_json::from_str(&json)?;
     let report = store
         .import(export)

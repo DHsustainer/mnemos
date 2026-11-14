@@ -5,10 +5,13 @@ pub mod app;
 pub mod background;
 pub mod config;
 pub mod error;
+pub mod exam;
 pub mod health;
 pub mod http_server;
 pub mod mcp_clients;
 pub mod mcp_server;
+pub mod power;
+pub mod spool;
 pub mod sync;
 pub mod webhook;
 

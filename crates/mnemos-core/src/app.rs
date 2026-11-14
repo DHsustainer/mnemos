@@ -59,22 +59,7 @@ impl App {
             }
         };
 
-        // Con motor local, el proveedor `local` se registra solo apuntando al endpoint que
-        // resultó: activar `local_llm` basta, sin duplicar la URL en `llm.providers`. Si el
-        // usuario ya declaró un `local` a mano, manda el suyo.
-        let mut llm_cfg = config.llm.clone();
-        if let Some(engine) = &local_engine {
-            llm_cfg
-                .providers
-                .entry("local".to_string())
-                .or_insert_with(|| ProviderConfig {
-                    api_key: None,
-                    api_key_env: None,
-                    base_url: Some(engine.base_url().to_string()),
-                    extra: Default::default(),
-                });
-        }
-        let router = Arc::new(Router::from_config(llm_cfg)?);
+        let router = Arc::new(router_for(&config, local_engine.as_deref())?);
 
         let consolidation_model =
             resolve_consolidation_model(&config, local_engine.as_deref()).await;
@@ -148,6 +133,7 @@ impl App {
             SynthesizerKind::Llm {
                 router: self.router.clone(),
                 model,
+                chunk_chars: self.config.consolidation_chunk_chars,
             }
         } else {
             SynthesizerKind::Heuristic
@@ -196,14 +182,57 @@ impl App {
         }))
     }
 
+    /// Vectoriza por trozos los documentos que aún no los tienen (ver
+    /// `mnemos::chunks`), en lotes pequeños y **solo con el cargador puesto**: son miles
+    /// de vectores la primera vez. Los documentos nuevos o cambiados ya se trocean al
+    /// indexarse; esto recoge lo anterior y lo que quedó con otro modelo.
+    pub fn spawn_chunk_backfill(&self) -> Option<JoinHandle<()>> {
+        if !self.config.mnemos.document_chunks {
+            return None;
+        }
+        self.store.embedder()?;
+        let store = self.store.clone();
+        let on_battery_too = self.config.consolidate_on_battery;
+        Some(tokio::spawn(async move {
+            use std::time::Duration;
+            let mut total = 0usize;
+            loop {
+                if !on_battery_too && crate::power::on_battery() {
+                    tokio::time::sleep(Duration::from_secs(300)).await;
+                    continue;
+                }
+                match store.backfill_document_chunks(10).await {
+                    Ok(0) => {
+                        if total > 0 {
+                            tracing::info!(documentos = total, "trozos de documentos al día");
+                            total = 0;
+                        }
+                        tokio::time::sleep(Duration::from_secs(3600)).await;
+                    }
+                    Ok(n) => {
+                        total += n;
+                        // Respiro entre lotes: es trabajo de fondo y no debe notarse.
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    Err(e) => {
+                        tracing::warn!("trozos de documentos: {e}");
+                        tokio::time::sleep(Duration::from_secs(600)).await;
+                    }
+                }
+            }
+        }))
+    }
+
     pub fn spawn_consolidator(&self) -> JoinHandle<()> {
         let kind = self.synthesizer_kind();
-        background::spawn(
-            self.store.clone(),
-            kind,
-            self.config.mnemos.consolidation_interval_secs,
-            self.config.webhooks.clone(),
-        )
+        // Motor local activado pero no encontrado al arrancar: puede llegar tarde. Al
+        // encender el equipo, el daemon y Ollama arrancan a la vez y el daemon sondeaba
+        // antes de que Ollama escuchara. Sin `consolidation_model` se quedaba con el
+        // heurístico; con `local/<modelo>` fijado, peor: el router no tenía proveedor
+        // `local` y cada ciclo fallaba con `unknown provider: local`, acumulando episodios
+        // sin destilar hasta el siguiente reinicio.
+        let retry_local = self.local_engine.is_none() && self.config.local_llm.enabled;
+        background::spawn(self.store.clone(), kind, &self.config, retry_local)
     }
 
     /// ¿Hay un daemon de Mnemos vivo en esta máquina? Se sabe porque sirve el embedder
@@ -470,6 +499,61 @@ pub async fn build_embedder_local(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedd
     }
 }
 
+/// El router de la app. Con motor local, el proveedor `local` se registra solo apuntando
+/// al endpoint que resultó: activar `local_llm` basta, sin duplicar la URL en
+/// `llm.providers`. Si el usuario ya declaró un `local` a mano, manda el suyo.
+fn router_for(config: &AppConfig, engine: Option<&LocalEngine>) -> Result<Router> {
+    let mut llm_cfg = config.llm.clone();
+    if let Some(engine) = engine {
+        llm_cfg
+            .providers
+            .entry("local".to_string())
+            .or_insert_with(|| ProviderConfig {
+                api_key: None,
+                api_key_env: None,
+                base_url: Some(engine.base_url().to_string()),
+                extra: Default::default(),
+            });
+    }
+    Ok(Router::from_config(llm_cfg)?)
+}
+
+/// Vuelve a buscar el motor local cuando el arranque no lo encontró. Devuelve el
+/// sintetizador LLM y el motor, que quien llama debe mantener vivo: si lo arrancó Mnemos,
+/// soltarlo lo mata.
+pub(crate) async fn late_local_synthesizer(
+    config: &AppConfig,
+) -> Option<(SynthesizerKind, Arc<LocalEngine>)> {
+    if !config.local_llm.enabled {
+        return None;
+    }
+    let engine = match LocalEngine::ensure(&config.local_llm).await {
+        Ok(Some(e)) => Arc::new(e),
+        Ok(None) => return None,
+        Err(e) => {
+            tracing::warn!("llm local sigue sin estar disponible: {e}");
+            return None;
+        }
+    };
+    let model = resolve_consolidation_model(config, Some(&engine)).await?;
+    let router = match router_for(config, Some(&engine)) {
+        Ok(r) => Arc::new(r),
+        Err(e) => {
+            tracing::warn!("no se pudo montar el router con el motor local: {e}");
+            return None;
+        }
+    };
+    tracing::info!("llm local: el motor apareció; la consolidación pasa a usar `{model}`");
+    Some((
+        SynthesizerKind::Llm {
+            router,
+            model: Some(model),
+            chunk_chars: config.consolidation_chunk_chars,
+        },
+        engine,
+    ))
+}
+
 /// Con qué modelo consolidar.
 ///
 /// Lo configurado manda siempre. Si no hay nada configurado pero sí motor local, se le
@@ -520,5 +604,103 @@ fn build_policy(cfg: &ToolPolicyConfig) -> Arc<dyn ToolPolicy> {
         Arc::new(AllowListPolicy {
             allowed: cfg.allow_list.iter().cloned().collect(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use llm_router::LocalEngineConfig;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// Motor local de mentira: a todo contesta con una lista de un modelo.
+    async fn engine_with_model(id: &str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = format!(r#"{{"data":[{{"id":"{id}"}}]}}"#);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let body = body.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let _ = socket.read(&mut buf).await;
+                    let res = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(res.as_bytes()).await;
+                    let _ = socket.flush().await;
+                });
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    fn config_with_local(base_url: &str) -> AppConfig {
+        AppConfig {
+            local_llm: LocalEngineConfig {
+                enabled: true,
+                base_url: Some(base_url.to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// El caso del arranque del equipo: el motor no estaba cuando arrancó el daemon y
+    /// aparece después. El reintento lo adopta y consolida con lo que tiene cargado.
+    #[tokio::test]
+    async fn a_late_engine_is_adopted() {
+        let url = engine_with_model("qwen3:8b").await;
+        let (kind, engine) = late_local_synthesizer(&config_with_local(&url))
+            .await
+            .expect("el motor está escuchando: debe adoptarse");
+        assert_eq!(engine.base_url(), url);
+        match kind {
+            SynthesizerKind::Llm { router, model, .. } => {
+                assert_eq!(model.as_deref(), Some("local/qwen3:8b"));
+                assert!(router.config().providers.contains_key("local"));
+            }
+            SynthesizerKind::Heuristic => panic!("debía pasar al sintetizador LLM"),
+        }
+    }
+
+    /// El caso de producción: `consolidation_model: local/<modelo>` fijado. Se respeta el
+    /// modelo configurado y, sobre todo, el router gana el proveedor `local` que le
+    /// faltaba —sin él, cada ciclo fallaba con `unknown provider: local`—.
+    #[tokio::test]
+    async fn a_late_engine_keeps_the_configured_model() {
+        let url = engine_with_model("otro-modelo").await;
+        let mut cfg = config_with_local(&url);
+        cfg.consolidation_model = Some("local/qwen3:8b".into());
+        let (kind, _engine) = late_local_synthesizer(&cfg).await.unwrap();
+        match kind {
+            SynthesizerKind::Llm { router, model, .. } => {
+                assert_eq!(model.as_deref(), Some("local/qwen3:8b"));
+                assert!(router.config().providers.contains_key("local"));
+            }
+            SynthesizerKind::Heuristic => panic!("debía pasar al sintetizador LLM"),
+        }
+    }
+
+    /// Sigue sin motor: no es un error, se reintenta en el ciclo siguiente.
+    #[tokio::test]
+    async fn still_no_engine_keeps_waiting() {
+        assert!(
+            late_local_synthesizer(&config_with_local("http://127.0.0.1:1/v1"))
+                .await
+                .is_none()
+        );
+    }
+
+    /// Con el motor local apagado no se busca nada, aunque haya uno escuchando.
+    #[tokio::test]
+    async fn disabled_engine_is_never_probed() {
+        let url = engine_with_model("qwen3:8b").await;
+        let mut cfg = config_with_local(&url);
+        cfg.local_llm.enabled = false;
+        assert!(late_local_synthesizer(&cfg).await.is_none());
     }
 }
