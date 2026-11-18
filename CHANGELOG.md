@@ -51,6 +51,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ordenar documentos y hechos en listas separadas (0 respuestas en documentos).
 
 ### Added
+- **Los ficheros de instrucciones (`CLAUDE.md`, `AGENTS.md`) se destilan regla a regla y
+  enteros.** Antes se leían solo sus primeros 6 000 caracteres y salían como mucho 8
+  hechos, casi todos títulos de sección; las reglas de trabajo del final no llegaban a la
+  memoria. Ahora van por secciones, con un prompt propio, y las reglas que comparten
+  sujeto y predicado se unen en vez de pisarse. Examen sobre la base real: **de 7/16 a
+  10/16** (MRR 0,30 → 0,38).
+- Al volver a destilar un documento, los hechos de la vez anterior que ya no salen pasan
+  a la historia (`redistilled`) en lugar de quedarse vigentes para siempre.
+- `mnemos memory distill --match <ruta> [--limit N] [--apply]`: destila a petición. Sin
+  `--apply` solo enseña qué hechos saldrían y cuáles se retirarían.
 - `mnemos memory repair-confidence [--dry-run | --undo <fichero>]`: estima la confianza
   que destruyó el decaimiento compuesto (documentos a 1.0; hechos desde una base de 0.9
   según su antigüedad) y retira las marcas «revisar» que solo él había puesto.

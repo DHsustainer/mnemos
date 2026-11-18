@@ -186,6 +186,56 @@ impl WarmStore {
         Ok(Some(old))
     }
 
+    /// Saca `id` de los hechos vigentes y lo deja en la historia con motivo `reason`.
+    /// Devuelve el hecho retirado, o `None` si ya no existía.
+    pub async fn retire(&self, id: &str, reason: &str) -> Result<Option<Fact>> {
+        let Some(old) = self.get(id).await? else {
+            return Ok(None);
+        };
+        let mut tx = self.pool.begin().await?;
+        Self::copy_to_history_on(&mut tx, id, reason, None).await?;
+        sqlx::query("DELETE FROM facts WHERE id = ?1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Some(old))
+    }
+
+    /// Hechos vigentes que salieron de destilar el documento `source` (`file://<ruta>`).
+    /// No incluye el propio documento.
+    pub async fn distilled_from(&self, source: &str) -> Result<Vec<Fact>> {
+        let rows = sqlx::query_as::<_, FactRow>(
+            "SELECT id, subject, predicate, object, confidence, source_episodes,
+                    source_session, source_agent, trust_level, needs_review,
+                    created_at, updated_at
+             FROM facts
+             WHERE source_session = ?1 AND source_agent = 'second-brain'
+               AND subject NOT LIKE 'file://%'",
+        )
+        .bind(source)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| self.decrypt_fact(r)).collect())
+    }
+
+    /// Documentos indexados cuya ruta contiene `needle`, los más recientes primero.
+    pub async fn documents_matching(&self, needle: &str, limit: i64) -> Result<Vec<Fact>> {
+        let rows = sqlx::query_as::<_, FactRow>(
+            "SELECT id, subject, predicate, object, confidence, source_episodes,
+                    source_session, source_agent, trust_level, needs_review,
+                    created_at, updated_at
+             FROM facts
+             WHERE subject LIKE 'file://%' AND instr(subject, ?1) > 0
+             ORDER BY updated_at DESC LIMIT ?2",
+        )
+        .bind(needle)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| self.decrypt_fact(r)).collect())
+    }
+
     /// Versiones pasadas, de la más reciente a la más antigua. Con `subject`, solo las de
     /// sujetos que lo contengan (sin distinguir mayúsculas).
     pub async fn history(&self, subject: Option<&str>, limit: i64) -> Result<Vec<HistoricFact>> {

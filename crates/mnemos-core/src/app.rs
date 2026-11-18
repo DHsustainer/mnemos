@@ -317,6 +317,20 @@ impl App {
         Ok(report)
     }
 
+    /// Destila a petición los documentos cuya ruta contiene `needle`. Sin `apply` no
+    /// escribe nada.
+    pub async fn distill_matching(
+        &self,
+        needle: &str,
+        limit: usize,
+        apply: bool,
+    ) -> Result<Vec<mnemos::consolidator::DistilledDocument>> {
+        let kind = self.synthesizer_kind();
+        background::distill_matching(&self.store, &kind, needle, limit, apply)
+            .await
+            .map_err(|e| crate::error::Error::Other(e.to_string()))
+    }
+
     pub async fn bootstrap_identity(
         &self,
         soul_path: Option<&Path>,

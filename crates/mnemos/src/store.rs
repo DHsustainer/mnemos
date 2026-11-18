@@ -1080,6 +1080,25 @@ impl Mnemos {
         Ok(Some(old))
     }
 
+    /// Retira un hecho que ya no sale de su documento: pasa a la historia con motivo
+    /// `reason` y deja de servirse, igual que uno contradicho (ver `supersede_fact`).
+    pub async fn retire_fact(&self, id: &str, reason: &str) -> Result<Option<Fact>> {
+        let Some(old) = self.warm.retire(id, reason).await? else {
+            return Ok(None);
+        };
+        self.drop_suggestions(id).await?;
+        let _ = self.vectors.delete(FACTS_COLLECTION, id).await;
+        let _ = self.heat.forget(FACTS_COLLECTION, id).await;
+        let content = format!("{} {} {}", old.subject, old.predicate, old.object);
+        if let Some(core_id) = self.cold.id_for_content(&content).await? {
+            self.cold.delete_core(&core_id).await?;
+            let _ = self.vectors.delete(CORE_COLLECTION, &core_id).await;
+            let _ = self.heat.forget(CORE_COLLECTION, &core_id).await;
+        }
+        crate::tombstone::record(&self.pool, crate::tombstone::Kind::Fact, id).await?;
+        Ok(Some(old))
+    }
+
     /// Documentos del segundo cerebro que aún no se han destilado en hechos con su
     /// contenido actual, los más valiosos primero (ver [`document_priority`]). Se saltan
     /// las copias en worktrees (`/.wt-`) y los contenidos ya destilados bajo otra ruta:
@@ -1940,11 +1959,19 @@ pub struct SemHit {
 /// cientos de Wh para notas sueltas que la búsqueda ya encuentra por fragmentos.
 pub const DISTILL_MAX_PRIORITY: u8 = 2;
 
+/// ¿Es un fichero de instrucciones para agentes (`CLAUDE.md`, `AGENTS.md`)? No describen
+/// un proyecto: son reglas, una detrás de otra, y se destilan de otra manera (regla a
+/// regla y enteros, no solo el principio).
+pub fn is_instruction_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_uppercase();
+    name == "CLAUDE.MD" || name == "AGENTS.MD"
+}
+
 /// Cuánto vale destilar un documento: menor es antes. Las instrucciones y la
 /// arquitectura de un proyecto dicen más de él que una nota suelta.
 pub fn document_priority(path: &str) -> u8 {
     let name = path.rsplit('/').next().unwrap_or(path).to_uppercase();
-    if name == "CLAUDE.MD" || name == "AGENTS.MD" {
+    if is_instruction_file(path) {
         0
     } else if name.starts_with("README") {
         1

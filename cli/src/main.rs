@@ -391,6 +391,19 @@ enum MemoryOp {
     },
     /// Devuelve a la cola de destilado los episodios apartados tras agotar los intentos
     Retry,
+    /// Destila en hechos los documentos cuya ruta contiene el texto dado, aunque ya se
+    /// hubieran destilado. Sin `--apply` solo enseña lo que saldría.
+    Distill {
+        /// Texto que debe aparecer en la ruta (p. ej. `.claude/CLAUDE.md`).
+        #[arg(long = "match")]
+        needle: String,
+        /// Máximo de documentos.
+        #[arg(long, default_value_t = 5)]
+        limit: usize,
+        /// Guarda los hechos y retira los de la destilación anterior que ya no salen.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Repara la confianza que destruyó el decaimiento compuesto de versiones anteriores.
     /// Es una estimación (documentos a 1.0; hechos desde una base de 0.9 según su
     /// antigüedad). Guarda lo que había para poder deshacerlo con `--undo`.
@@ -1005,6 +1018,36 @@ async fn main() -> Result<()> {
                     println!(
                         "{restored} hechos restaurados; {skipped} omitidos (ya hay otro vigente con el mismo sujeto y predicado)"
                     );
+                }
+                MemoryOp::Distill {
+                    needle,
+                    limit,
+                    apply,
+                } => {
+                    let app = App::boot(config.clone()).await?;
+                    let docs = app.distill_matching(&needle, limit, apply).await?;
+                    if docs.is_empty() {
+                        println!("ningún documento indexado contiene «{needle}» en su ruta");
+                    }
+                    for d in &docs {
+                        println!("\n{}", d.path);
+                        for f in &d.facts {
+                            println!("  + {} | {} | {}", f.subject, f.predicate, f.object);
+                        }
+                        for f in &d.retired {
+                            println!("  − {} | {} | {}", f.subject, f.predicate, f.object);
+                        }
+                    }
+                    let (facts, retired): (usize, usize) = docs
+                        .iter()
+                        .fold((0, 0), |a, d| (a.0 + d.facts.len(), a.1 + d.retired.len()));
+                    if apply {
+                        println!("\n{facts} hechos guardados; {retired} pasan a la historia");
+                    } else {
+                        println!(
+                            "\n{facts} hechos saldrían; {retired} pasarían a la historia. Nada escrito: repite con --apply"
+                        );
+                    }
                 }
                 MemoryOp::RepairConfidence { dry_run, undo } => {
                     if let Some(file) = undo {

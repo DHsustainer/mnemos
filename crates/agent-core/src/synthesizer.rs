@@ -270,6 +270,91 @@ const DOCUMENT_MAX_FACTS: usize = 8;
 /// Instrucciones para destilar un documento. Distintas de las de una conversación: un
 /// README o un CLAUDE.md no hablan «del usuario», hablan de un proyecto, y cada hecho
 /// tiene que entenderse sin el documento delante.
+/// Reglas por trozo de un fichero de instrucciones, y tamaño del trozo.
+const INSTRUCTION_MAX_FACTS: usize = 12;
+// Trozos pequeños, casi una sección cada uno: en 3 000 caracteres el modelo gastaba
+// el cupo en las primeras reglas, y con 1 200 se saltaba secciones cortas enteras.
+const INSTRUCTION_PIECE_CHARS: usize = 700;
+/// Tope de un objeto que reúne varias reglas con el mismo sujeto y predicado.
+const MERGED_OBJECT_CHARS: usize = 600;
+
+/// Une los hechos que comparten sujeto y predicado. Un hecho es único por ese par, así
+/// que guardados tal cual cada regla pisaría a la anterior: «tarea | aplicar» llegó a
+/// salir cinco veces del mismo fichero. Se conserva el orden de aparición.
+fn merge_same_key(facts: Vec<Fact>) -> Vec<Fact> {
+    let mut out: Vec<Fact> = Vec::new();
+    for f in facts {
+        let same = out.iter_mut().find(|o| {
+            o.subject.eq_ignore_ascii_case(&f.subject)
+                && o.predicate.eq_ignore_ascii_case(&f.predicate)
+        });
+        match same {
+            Some(o) => {
+                let fits =
+                    o.object.chars().count() + f.object.chars().count() + 2 <= MERGED_OBJECT_CHARS;
+                if fits && !o.object.contains(&f.object) {
+                    o.object = format!("{}; {}", o.object, f.object);
+                }
+            }
+            None => out.push(f),
+        }
+    }
+    out
+}
+
+/// Parte un Markdown por sus títulos y agrupa secciones hasta `limit` caracteres. Una
+/// sección más larga que eso se corta por líneas. Los títulos dentro de un bloque de
+/// código no cuentan.
+fn split_sections(text: &str, limit: usize) -> Vec<String> {
+    let mut sections: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut in_code = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+        }
+        let heading = !in_code && line.starts_with('#');
+        let too_long = current.chars().count() + line.chars().count() > limit;
+        if (heading || too_long) && !current.trim().is_empty() {
+            sections.push(std::mem::take(&mut current));
+        }
+        current.push_str(line);
+        current.push('\n');
+    }
+    if !current.trim().is_empty() {
+        sections.push(current);
+    }
+    let mut pieces: Vec<String> = Vec::new();
+    for section in sections {
+        match pieces.last_mut() {
+            Some(last) if last.chars().count() + section.chars().count() <= limit => {
+                last.push_str(&section)
+            }
+            _ => pieces.push(section),
+        }
+    }
+    pieces
+}
+
+fn instruction_prompt(path: &str, text: &str, max_facts: usize) -> String {
+    format!(
+        "This is part of a file of standing instructions the user wrote for AI assistants. \
+Extract every rule, preference and convention as its own fact, so that an assistant \
+that never saw the file would still follow it. Extract a fact about the user only when \
+the text states it; never write that something is not specified or unknown. \
+subject: the specific thing the rule is about (for example \"commits\", \"deploys\", \
+\"sudo\", \"idioma de las respuestas\", a tool or a project name). Never a section \
+title, never \"rule\", \"user\" or \"assistant\" unless the fact is about that person. \
+predicate: a short verb phrase. object: the complete rule in one sentence, with its \
+condition, order or exception. Two facts must not share the same subject and predicate. \
+Keep the file's language. Skip examples, code, shell aliases and pointers to other files. \
+Output ONLY valid JSON matching \
+{{\"facts\":[{{\"subject\":\"...\",\"predicate\":\"...\",\"object\":\"...\",\"confidence\":0.0-1.0}}]}}. \
+Return at most {max_facts} facts, each object under 200 characters. If there are no \
+rules, return {{\"facts\":[]}}.\n\nFile: {path}\n\n{text}"
+    )
+}
+
 fn document_prompt(path: &str, text: &str, max_facts: usize) -> String {
     let project = std::path::Path::new(path)
         .parent()
@@ -481,15 +566,48 @@ impl Synthesizer for LlmSynthesizer {
 
     async fn extract_document_facts(&self, path: &str, text: &str) -> mnemos::Result<Vec<Fact>> {
         let mut out = Vec::new();
-        // Mismo troceo que una conversación: cada llamada cabe en el contexto.
-        let chars: Vec<char> = text.chars().collect();
-        for piece in chars.chunks(self.chunk_chars) {
-            let piece: String = piece.iter().collect();
-            let prompt = document_prompt(path, &piece, DOCUMENT_MAX_FACTS);
-            let Some(facts) = self
-                .extract_from_prompt_schema(prompt, facts_schema(DOCUMENT_MAX_FACTS, false))
-                .await
-            else {
+        // Un fichero de instrucciones va por secciones y con su propio prompt: son
+        // reglas sueltas, y pedidas de golpe el modelo devolvía ocho títulos de sección.
+        let rules = mnemos::store::is_instruction_file(path);
+        let pieces: Vec<String> = if rules {
+            split_sections(text, INSTRUCTION_PIECE_CHARS)
+        } else {
+            // Mismo troceo que una conversación: cada llamada cabe en el contexto.
+            let chars: Vec<char> = text.chars().collect();
+            chars
+                .chunks(self.chunk_chars)
+                .map(|c| c.iter().collect())
+                .collect()
+        };
+        let total = pieces.len();
+        let mut skipped = 0usize;
+        for piece in pieces {
+            let (prompt, max) = if rules {
+                (
+                    instruction_prompt(path, &piece, INSTRUCTION_MAX_FACTS),
+                    INSTRUCTION_MAX_FACTS,
+                )
+            } else {
+                (
+                    document_prompt(path, &piece, DOCUMENT_MAX_FACTS),
+                    DOCUMENT_MAX_FACTS,
+                )
+            };
+            let schema = facts_schema(max, false);
+            let mut facts = self
+                .extract_from_prompt_schema(prompt.clone(), schema.clone())
+                .await;
+            if facts.is_none() && rules {
+                // Un fichero de reglas son una docena de llamadas: que una falle no
+                // puede tirar las demás. Se reintenta una vez y, si no, se sigue.
+                facts = self.extract_from_prompt_schema(prompt, schema).await;
+                if facts.is_none() {
+                    tracing::warn!("destilación: un trozo de {path} no se pudo leer; se omite");
+                    skipped += 1;
+                    continue;
+                }
+            }
+            let Some(facts) = facts else {
                 return Err(mnemos::Error::Other(format!(
                     "el LLM no devolvió hechos válidos para {path}"
                 )));
@@ -500,7 +618,12 @@ impl Synthesizer for LlmSynthesizer {
                 fact
             }));
         }
-        Ok(out)
+        if skipped == total && total > 0 {
+            return Err(mnemos::Error::Other(format!(
+                "el LLM no devolvió hechos válidos para {path}"
+            )));
+        }
+        Ok(if rules { merge_same_key(out) } else { out })
     }
 
     async fn superseded(
@@ -779,5 +902,32 @@ mod tests {
         let doc = req(facts_schema(8, false));
         assert!(conv.as_array().unwrap().iter().any(|v| v == "sources"));
         assert!(!doc.as_array().unwrap().iter().any(|v| v == "sources"));
+    }
+
+    #[test]
+    fn instruction_files_are_split_at_headings_and_keep_every_line() {
+        let text = "# Uno\nregla a\n\n## Dos\nregla b\n```\n# no es título\n```\n# Tres\n"
+            .to_string()
+            + &"x".repeat(50);
+        let pieces = split_sections(&text, 60);
+        assert_eq!(pieces.len(), 2, "{pieces:?}");
+        assert!(pieces[0].contains("# no es título"), "el código no parte");
+        assert!(pieces[1].starts_with("# Tres"));
+        assert_eq!(pieces.concat().replace('\n', ""), text.replace('\n', ""));
+        // Lo que cabe junto va junto: menos llamadas al modelo.
+        assert_eq!(split_sections(&text, 10_000).len(), 1);
+    }
+
+    #[test]
+    fn rules_sharing_subject_and_predicate_are_merged_not_overwritten() {
+        let merged = merge_same_key(vec![
+            Fact::new("tarea", "aplicar", "grep → Sonnet"),
+            Fact::new("commits", "van en", "inglés"),
+            Fact::new("Tarea", "aplicar", "diseño → Opus"),
+            Fact::new("tarea", "aplicar", "grep → Sonnet"),
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].object, "grep → Sonnet; diseño → Opus");
+        assert_eq!(merged[1].subject, "commits");
     }
 }

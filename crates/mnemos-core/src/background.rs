@@ -122,6 +122,33 @@ pub fn spawn(
     })
 }
 
+/// Destila a petición los documentos cuya ruta contiene `needle` (ver
+/// `Consolidator::distill_matching`). Necesita un modelo: con el destilador heurístico
+/// no hay nada que hacer.
+pub async fn distill_matching(
+    store: &Mnemos,
+    kind: &SynthesizerKind,
+    needle: &str,
+    limit: usize,
+    apply: bool,
+) -> anyhow::Result<Vec<mnemos::consolidator::DistilledDocument>> {
+    match kind {
+        SynthesizerKind::Heuristic => {
+            anyhow::bail!("no hay modelo configurado para destilar (consolidation_model)")
+        }
+        SynthesizerKind::Llm {
+            router,
+            model,
+            chunk_chars,
+        } => {
+            let s =
+                LlmSynthesizer::new(router.clone(), model.clone()).with_chunk_chars(*chunk_chars);
+            let c = Consolidator::new(store.clone(), s);
+            Ok(c.distill_matching(needle, limit, apply).await?)
+        }
+    }
+}
+
 pub async fn run_once(
     store: &Mnemos,
     kind: &SynthesizerKind,

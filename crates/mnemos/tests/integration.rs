@@ -2901,3 +2901,80 @@ async fn the_text_index_never_holds_an_encrypted_object_in_clear() {
         }
     }
 }
+
+/// Un lector que saca una regla por línea: sujeto = primera palabra.
+struct RuleReader;
+
+#[async_trait::async_trait]
+impl mnemos::consolidator::Synthesizer for RuleReader {
+    async fn extract_facts(&self, _episodes: &[Episode]) -> mnemos::Result<Vec<Fact>> {
+        Ok(Vec::new())
+    }
+    fn reads_documents(&self) -> bool {
+        true
+    }
+    async fn extract_document_facts(&self, _path: &str, text: &str) -> mnemos::Result<Vec<Fact>> {
+        Ok(text
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(subject, rule)| Fact::new(subject, "regla", rule))
+            .collect())
+    }
+}
+
+/// Destilar a petición: sin aplicar no escribe nada; al aplicar, las reglas que el
+/// fichero ya no trae pasan a la historia en vez de quedarse vigentes para siempre. Y un
+/// fichero de instrucciones se lee entero, no solo sus primeros 6 000 caracteres.
+#[tokio::test]
+async fn redistilling_a_document_retires_what_it_no_longer_says() {
+    let (_d, store) = fresh().await;
+    let doc = "file:///home/u/CLAUDE.md";
+    store
+        .upsert_fact(Fact::new(doc, "content", "commits en inglés\nsudo no hay"))
+        .await
+        .unwrap();
+    let c = Consolidator::new(store.clone(), RuleReader);
+
+    let preview = c.distill_matching("CLAUDE.md", 5, false).await.unwrap();
+    assert_eq!(preview[0].facts.len(), 2);
+    assert!(store.warm().distilled_from(doc).await.unwrap().is_empty());
+
+    c.distill_matching("CLAUDE.md", 5, true).await.unwrap();
+    assert_eq!(store.warm().distilled_from(doc).await.unwrap().len(), 2);
+
+    let padding = "x".repeat(7_000);
+    store
+        .upsert_fact(Fact::new(
+            doc,
+            "content",
+            format!("commits en inglés siempre\n{padding}\ndeploys stage primero"),
+        ))
+        .await
+        .unwrap();
+    let again = c.distill_matching("CLAUDE.md", 5, true).await.unwrap();
+    assert_eq!(again[0].retired.len(), 1);
+    assert_eq!(again[0].retired[0].subject, "sudo");
+
+    let mut now: Vec<String> = store
+        .warm()
+        .distilled_from(doc)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|f| f.subject)
+        .collect();
+    now.sort();
+    assert_eq!(
+        now,
+        ["commits", "deploys"],
+        "la regla del final también se leyó"
+    );
+    let history = store.fact_history(Some("sudo"), 5).await.unwrap();
+    assert_eq!(history[0].reason, "redistilled");
+    assert!(store
+        .warm()
+        .search(&words("sudo"), 5)
+        .await
+        .unwrap()
+        .is_empty());
+}

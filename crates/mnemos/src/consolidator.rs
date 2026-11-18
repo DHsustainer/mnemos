@@ -104,6 +104,21 @@ pub struct Extraction {
 /// por documento: con 12 000 (dos llamadas) costaba ~0,48 Wh cada uno.
 pub const DOCUMENT_DISTILL_CHARS: usize = 6_000;
 
+/// Un fichero de instrucciones se lee entero (hasta aquí): sus reglas no están al
+/// principio. El `CLAUDE.md` global real medía 7 500 caracteres y con el tope general se
+/// quedaba fuera justo la sección de cómo trabajar.
+pub const INSTRUCTION_DISTILL_CHARS: usize = 24_000;
+
+/// Lo que salió de destilar un documento a petición (ver `Consolidator::distill_matching`).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DistilledDocument {
+    pub path: String,
+    /// Hechos extraídos (guardados solo si se pidió aplicar).
+    pub facts: Vec<Fact>,
+    /// Hechos de una destilación anterior que ya no salen y pasan a la historia.
+    pub retired: Vec<Fact>,
+}
+
 /// Sujetos que el modelo pone en vez del nombre del proyecto aunque se le pida. Sin el
 /// documento delante, «project usa Vitest» no dice de qué proyecto.
 const PLACEHOLDER_SUBJECTS: &[&str] = &[
@@ -386,28 +401,85 @@ impl<S: Synthesizer> Consolidator<S> {
             return Ok(report);
         }
         for doc in self.store.documents_pending_distillation(max_docs).await? {
-            let path = doc
-                .subject
-                .strip_prefix(crate::graph::DOCUMENT_PREFIX)
-                .unwrap_or(&doc.subject);
-            let text: String = doc.object.chars().take(DOCUMENT_DISTILL_CHARS).collect();
-            let facts = match self.synthesizer.extract_document_facts(path, &text).await {
+            let extracted = match self.extract_document(&doc).await {
                 Ok(f) => f,
                 Err(e) => {
                     // Sin marcar: se reintenta en otro ciclo.
-                    tracing::warn!("no se pudo destilar {path}: {e}");
+                    tracing::warn!("no se pudo destilar {}: {e}", doc.subject);
                     continue;
                 }
             };
-            let project = {
-                let p = path.to_string();
-                tokio::task::spawn_blocking(move || project_name_of(&p))
-                    .await
-                    .ok()
-                    .flatten()
-            };
-            let mut created = Vec::with_capacity(facts.len());
-            for mut f in facts {
+            let (created, _) = self.store_document_facts(&doc, extracted).await?;
+            report.superseded += self.resolve_supersessions(&created).await?;
+            report.facts += created.len();
+            report.documents += 1;
+        }
+        Ok(report)
+    }
+
+    /// Destila a petición los documentos cuya ruta contiene `needle`, estén o no ya
+    /// destilados. Sin `apply` no escribe nada: devuelve lo que saldría y lo que se
+    /// retiraría, para leerlo antes.
+    pub async fn distill_matching(
+        &self,
+        needle: &str,
+        limit: usize,
+        apply: bool,
+    ) -> Result<Vec<DistilledDocument>> {
+        let mut out = Vec::new();
+        if !self.synthesizer.reads_documents() {
+            return Ok(out);
+        }
+        for doc in self
+            .store
+            .warm()
+            .documents_matching(needle, limit as i64)
+            .await?
+        {
+            let extracted = self.extract_document(&doc).await?;
+            let path = doc.subject.clone();
+            if apply {
+                let (facts, retired) = self.store_document_facts(&doc, extracted).await?;
+                out.push(DistilledDocument {
+                    path,
+                    facts,
+                    retired,
+                });
+            } else {
+                let retired = self.stale_document_facts(&doc, &extracted).await?;
+                out.push(DistilledDocument {
+                    path,
+                    facts: extracted,
+                    retired,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Pide al modelo los hechos de un documento, ya con sujeto y procedencia puestos.
+    async fn extract_document(&self, doc: &Fact) -> Result<Vec<Fact>> {
+        let path = doc
+            .subject
+            .strip_prefix(crate::graph::DOCUMENT_PREFIX)
+            .unwrap_or(&doc.subject);
+        let budget = if crate::store::is_instruction_file(path) {
+            INSTRUCTION_DISTILL_CHARS
+        } else {
+            DOCUMENT_DISTILL_CHARS
+        };
+        let text: String = doc.object.chars().take(budget).collect();
+        let facts = self.synthesizer.extract_document_facts(path, &text).await?;
+        let project = {
+            let p = path.to_string();
+            tokio::task::spawn_blocking(move || project_name_of(&p))
+                .await
+                .ok()
+                .flatten()
+        };
+        Ok(facts
+            .into_iter()
+            .map(|mut f| {
                 if let Some(name) = &project {
                     if PLACEHOLDER_SUBJECTS.contains(&f.subject.trim().to_lowercase().as_str()) {
                         f.subject = name.clone();
@@ -415,16 +487,52 @@ impl<S: Synthesizer> Consolidator<S> {
                 }
                 f.source_agent = "second-brain".into();
                 f.source_session = Some(doc.subject.clone());
-                created.push(self.store.upsert_fact(f).await?);
-            }
-            report.superseded += self.resolve_supersessions(&created).await?;
-            report.facts += created.len();
-            report.documents += 1;
-            self.store
-                .mark_document_distilled(&doc, created.len())
-                .await?;
+                f
+            })
+            .collect())
+    }
+
+    /// Hechos vigentes de una destilación anterior de `doc` que la nueva ya no produce.
+    /// Si la nueva no trae nada, no se retira nada: un modelo que falla no borra memoria.
+    async fn stale_document_facts(&self, doc: &Fact, fresh: &[Fact]) -> Result<Vec<Fact>> {
+        if fresh.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(report)
+        let key = |f: &Fact| (f.subject.to_lowercase(), f.predicate.to_lowercase());
+        let kept: std::collections::HashSet<_> = fresh.iter().map(key).collect();
+        Ok(self
+            .store
+            .warm()
+            .distilled_from(&doc.subject)
+            .await?
+            .into_iter()
+            .filter(|f| !kept.contains(&key(f)))
+            .collect())
+    }
+
+    /// Guarda los hechos de un documento, retira los de su destilación anterior que ya
+    /// no salen —antes se quedaban para siempre aunque el documento cambiara— y lo marca
+    /// como destilado. Devuelve (guardados, retirados).
+    async fn store_document_facts(
+        &self,
+        doc: &Fact,
+        extracted: Vec<Fact>,
+    ) -> Result<(Vec<Fact>, Vec<Fact>)> {
+        let stale = self.stale_document_facts(doc, &extracted).await?;
+        let mut created = Vec::with_capacity(extracted.len());
+        for f in extracted {
+            created.push(self.store.upsert_fact(f).await?);
+        }
+        let mut retired = Vec::with_capacity(stale.len());
+        for f in stale {
+            if let Some(old) = self.store.retire_fact(&f.id, "redistilled").await? {
+                retired.push(old);
+            }
+        }
+        self.store
+            .mark_document_distilled(doc, created.len())
+            .await?;
+        Ok((created, retired))
     }
 
     /// Cierra —o propone cerrar, según `supersession`— los hechos vigentes que los recién
