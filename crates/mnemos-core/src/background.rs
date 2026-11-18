@@ -208,6 +208,7 @@ pub async fn run_once(
         tracing::info!(
             episodes_processed = report.episodes_processed,
             facts_created = report.facts_created,
+            facts_rejected = report.facts_rejected,
             cores_promoted = report.cores_promoted,
             facts_superseded = report.facts_superseded,
             documents_distilled = report.documents_distilled,

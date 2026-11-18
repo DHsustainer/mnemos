@@ -31,6 +31,7 @@ pub mod types;
 #[cfg(feature = "fastembed")]
 pub mod unigram;
 pub mod user_model;
+pub mod validity;
 pub mod warm;
 
 pub mod vec;
@@ -43,8 +44,8 @@ pub use error::{Error, Result};
 pub use recall::{Recall, RecallOptions, RecallStats};
 pub use sessions::SessionStore;
 pub use store::{
-    ImportReport, Mnemos, MnemosExport, MnemosStats, RedactReport, ReindexReport, SemHit,
-    CORE_COLLECTION, FACTS_COLLECTION, SCHEMA_VERSION,
+    CleanAction, CleanOutcome, ImportReport, Mnemos, MnemosExport, MnemosStats, RedactReport,
+    ReindexReport, SemHit, CORE_COLLECTION, FACTS_COLLECTION, SCHEMA_VERSION,
 };
 pub use tier::{Heat, HeatDecayReport, HeatStore};
 pub use tombstone::Tombstone;

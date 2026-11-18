@@ -202,6 +202,46 @@ impl WarmStore {
         Ok(Some(old))
     }
 
+    /// Reescribe el predicado y el objeto de `id` sin cambiarle el id: la versión anterior
+    /// queda en la historia con motivo `reason`. `None` si ya no existía. Quien llama
+    /// comprueba antes que `(sujeto, predicado nuevo)` está libre.
+    pub async fn rewrite(
+        &self,
+        id: &str,
+        predicate: &str,
+        object: &str,
+        reason: &str,
+    ) -> Result<Option<Fact>> {
+        let Some(mut fact) = self.get(id).await? else {
+            return Ok(None);
+        };
+        let mut tx = self.pool.begin().await?;
+        Self::copy_to_history_on(&mut tx, id, reason, Some(id)).await?;
+        // `updated_at` no se toca: el hecho no es más reciente por estar mejor escrito, y
+        // el decaimiento lo trataría como recién confirmado.
+        sqlx::query("UPDATE facts SET predicate = ?2, object = ?3 WHERE id = ?1")
+            .bind(id)
+            .bind(predicate)
+            .bind(self.enc(object))
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        fact.predicate = predicate.to_string();
+        fact.object = object.to_string();
+        Ok(Some(fact))
+    }
+
+    /// Si hay un hecho vigente con exactamente ese sujeto y predicado.
+    pub async fn key_taken(&self, subject: &str, predicate: &str) -> Result<bool> {
+        let n: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM facts WHERE subject = ?1 AND predicate = ?2")
+                .bind(subject)
+                .bind(predicate)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(n > 0)
+    }
+
     /// Hechos vigentes que salieron de destilar el documento `source` (`file://<ruta>`).
     /// No incluye el propio documento.
     pub async fn distilled_from(&self, source: &str) -> Result<Vec<Fact>> {

@@ -163,9 +163,34 @@ pub struct DocumentReport {
 /// Lo que quedó de destilar una sesión.
 struct SessionOutcome {
     created: Vec<Fact>,
+    rejected: usize,
     distilled: Vec<String>,
     kept: Vec<String>,
     engine_down: bool,
+}
+
+/// Pasa un hecho recién destilado por el filtro de validez: lo devuelve tal cual,
+/// reparado, o `None` si no se debe guardar.
+fn admit(mut f: Fact) -> Option<Fact> {
+    use crate::validity::{check, Verdict};
+    match check(&f.subject, &f.predicate, &f.object) {
+        Verdict::Keep => Some(f),
+        Verdict::Repair {
+            predicate, object, ..
+        } => {
+            f.predicate = predicate;
+            f.object = object;
+            Some(f)
+        }
+        Verdict::Reject(defect) => {
+            tracing::debug!(
+                hecho = %format!("{} | {} | {}", f.subject, f.predicate, f.object),
+                motivo = defect.as_str(),
+                "hecho descartado por el filtro de validez"
+            );
+            None
+        }
+    }
 }
 
 pub struct Consolidator<S: Synthesizer> {
@@ -196,6 +221,7 @@ impl<S: Synthesizer> Consolidator<S> {
         // uno producía algo se llevaba por delante lo que no se había sabido resumir.
         let mut cited: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut created = Vec::new();
+        let mut rejected = 0usize;
         for mut f in extraction.facts {
             f.source_agent = "consolidator".into();
             if f.source_session.is_none() {
@@ -209,8 +235,13 @@ impl<S: Synthesizer> Consolidator<S> {
                     .map(|e| e.id.clone())
                     .collect();
             }
+            // Lo citado cuenta como leído aunque el hecho no pase el filtro: si no, el
+            // episodio se reintentaría cada hora para volver a dar la misma tripleta.
             cited.extend(f.source_episodes.iter().cloned());
-            created.push(self.store.upsert_fact(f).await?);
+            match admit(f) {
+                Some(f) => created.push(self.store.upsert_fact(f).await?),
+                None => rejected += 1,
+            }
         }
 
         let mut distilled = Vec::new();
@@ -236,6 +267,7 @@ impl<S: Synthesizer> Consolidator<S> {
         }
         Ok(SessionOutcome {
             created,
+            rejected,
             distilled,
             kept,
             engine_down: extraction.unavailable,
@@ -277,6 +309,7 @@ impl<S: Synthesizer> Consolidator<S> {
         // kept for a later cycle, so a missing or incapable synthesizer can no longer
         // eat the input silently.
         let mut facts_created = 0usize;
+        let mut facts_rejected = 0usize;
         let mut created: Vec<Fact> = Vec::new();
         let mut episodes_archived = 0u64;
         let mut episodes_kept = 0usize;
@@ -301,6 +334,7 @@ impl<S: Synthesizer> Consolidator<S> {
                 }
             };
             facts_created += outcome.created.len();
+            facts_rejected += outcome.rejected;
             created.extend(outcome.created);
             episodes_archived += self.store.hot().archive_ids(&outcome.distilled).await?;
             // Un motor que no contesta no es culpa del episodio: no gasta un intento.
@@ -378,6 +412,7 @@ impl<S: Synthesizer> Consolidator<S> {
         Ok(ConsolidationReport {
             episodes_processed: expired.len(),
             facts_created,
+            facts_rejected,
             episodes_archived,
             episodes_kept,
             episodes_parked,
@@ -489,6 +524,9 @@ impl<S: Synthesizer> Consolidator<S> {
                 f.source_session = Some(doc.subject.clone());
                 f
             })
+            // Aquí y no al guardar: lo que se compara con la destilación anterior tiene
+            // que ser ya lo que se va a escribir.
+            .filter_map(admit)
             .collect())
     }
 
@@ -663,6 +701,10 @@ impl<S: Synthesizer> Consolidator<S> {
 pub struct ConsolidationReport {
     pub episodes_processed: usize,
     pub facts_created: usize,
+    /// Hechos que devolvió el destilador y no pasaron el filtro de validez (ver
+    /// [`crate::validity`]). No se guardan.
+    #[serde(default)]
+    pub facts_rejected: usize,
     /// Episodios destilados en este ciclo. Se archivan, no se borran (ver
     /// `HotStore::archive_ids`). El alias lee informes guardados con el nombre viejo.
     #[serde(alias = "episodes_purged")]

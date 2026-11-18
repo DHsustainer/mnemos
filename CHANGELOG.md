@@ -7,6 +7,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added — filtro de validez de hechos
+- **Lo mal formado ya no entra en la memoria.** El destilador devuelve tripletas que pasan
+  el esquema y no dicen nada; ahora se comprueban por código antes de guardarlas
+  (`mnemos::validity`): se descartan las que tienen el objeto igual al predicado, un
+  nombre de campo como predicado (`subject`), alguna parte vacía o al asistente como
+  sujeto (el diario de la sesión no es memoria), y se **reparan** las que dejaron la frase
+  entera en el predicado con el sujeto repetido como objeto. El informe del ciclo cuenta
+  los descartados (`facts_rejected`).
+- **`mnemos memory clean [--apply] [--all]`** pasa el mismo filtro a lo ya guardado. Sin
+  `--apply` solo enseña lo que haría. Lo retirado queda en la historia con el defecto
+  como motivo; lo reparado conserva su id, y nunca se repara hacia una clave que ya es de
+  otro hecho.
+- Medido sobre una copia de una instalación real (12 058 hechos): 504 retirados, 218
+  reparados, 69 sin tocar. El examen **no cambia** (9/16, MRR 0.34); los tokens por
+  búsqueda bajan de ~375 a ~355. Quita ruido, no recupera respuestas.
+
 ### Security — auditoría de seguridad
 - **La API HTTP sin clave ya no responde a páginas web.** Con CORS abierto del todo y sin
   autenticación por defecto, cualquier página abierta en el navegador podía leer

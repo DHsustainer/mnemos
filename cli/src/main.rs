@@ -404,6 +404,18 @@ enum MemoryOp {
         #[arg(long)]
         apply: bool,
     },
+    /// Repasa los hechos con el filtro de validez: retira los que no dicen nada (el
+    /// objeto repite el predicado, el predicado es un nombre de campo, narran lo que
+    /// hizo el asistente) y repara los que tienen la frase entera en el predicado. Sin
+    /// `--apply` solo enseña lo que haría.
+    Clean {
+        /// Retira y repara de verdad. Lo retirado queda en la historia.
+        #[arg(long)]
+        apply: bool,
+        /// Enseña todos los hechos afectados, no solo una muestra por motivo.
+        #[arg(long)]
+        all: bool,
+    },
     /// Repara la confianza que destruyó el decaimiento compuesto de versiones anteriores.
     /// Es una estimación (documentos a 1.0; hechos desde una base de 0.9 según su
     /// antigüedad). Guarda lo que había para poder deshacerlo con `--undo`.
@@ -1046,6 +1058,53 @@ async fn main() -> Result<()> {
                     } else {
                         println!(
                             "\n{facts} hechos saldrían; {retired} pasarían a la historia. Nada escrito: repite con --apply"
+                        );
+                    }
+                }
+                MemoryOp::Clean { apply, all } => {
+                    use mnemos::CleanOutcome;
+                    let actions = store.clean_facts(apply).await?;
+                    let mut by_defect: std::collections::BTreeMap<_, Vec<_>> = Default::default();
+                    for a in &actions {
+                        by_defect.entry(a.defect).or_default().push(a);
+                    }
+                    let (mut retired, mut repaired, mut left) = (0, 0, 0);
+                    for (defect, group) in &by_defect {
+                        println!("\n{} — {}", defect.describe(), group.len());
+                        let shown = if all { group.len() } else { group.len().min(8) };
+                        for a in &group[..shown] {
+                            let f = &a.fact;
+                            match &a.outcome {
+                                CleanOutcome::Retired => {
+                                    println!("  − {} | {} | {}", f.subject, f.predicate, f.object)
+                                }
+                                CleanOutcome::Repaired { predicate, object } => {
+                                    println!("  ~ {} | {} | {}", f.subject, predicate, object)
+                                }
+                                CleanOutcome::LeftAlone => println!(
+                                    "  = {} | {} | {}  (clave ocupada: se deja)",
+                                    f.subject, f.predicate, f.object
+                                ),
+                            }
+                        }
+                        if shown < group.len() {
+                            println!("  … y {} más (--all para verlos)", group.len() - shown);
+                        }
+                        for a in group {
+                            match a.outcome {
+                                CleanOutcome::Retired => retired += 1,
+                                CleanOutcome::Repaired { .. } => repaired += 1,
+                                CleanOutcome::LeftAlone => left += 1,
+                            }
+                        }
+                    }
+                    if apply {
+                        println!(
+                            "\n{retired} hechos pasan a la historia; {repaired} reparados; {left} sin tocar"
+                        );
+                    } else {
+                        println!(
+                            "\n{retired} pasarían a la historia; {repaired} se repararían; {left} se dejarían. Nada escrito: repite con --apply"
                         );
                     }
                 }

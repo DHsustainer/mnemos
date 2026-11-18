@@ -2978,3 +2978,107 @@ async fn redistilling_a_document_retires_what_it_no_longer_says() {
         .unwrap()
         .is_empty());
 }
+
+/// Destilador que devuelve lo que `qwen3:8b` devolvía de verdad: tripletas que pasan el
+/// esquema y no dicen nada, mezcladas con una buena.
+struct SloppySynthesizer;
+
+#[async_trait::async_trait]
+impl mnemos::consolidator::Synthesizer for SloppySynthesizer {
+    async fn extract_facts(&self, _episodes: &[Episode]) -> mnemos::Result<Vec<Fact>> {
+        Ok(vec![
+            Fact::new("Daniel", "prefiere", "SQLite"),
+            Fact::new("Samuel", "tiene correo del simulador", "Samuel"),
+            Fact::new("pwa", "producción", "producción"),
+            Fact::new("user", "subject", "Sí, sigue con la Fase B"),
+            Fact::new("assistant", "subió ramas", "GitHub"),
+        ])
+    }
+}
+
+/// Lo mal formado no entra: de cinco tripletas se guardan la buena y la reparable, y el
+/// informe cuenta las tres descartadas. El episodio se da por leído igualmente, o se
+/// reintentaría cada hora para volver a dar las mismas.
+#[tokio::test]
+async fn defective_facts_from_the_distiller_are_not_stored() {
+    let (_d, store) = fresh().await;
+    append_expired(&store, "s1", "una conversación cualquiera").await;
+
+    let report = Consolidator::new(store.clone(), SloppySynthesizer)
+        .run_once()
+        .await
+        .unwrap();
+
+    assert_eq!(report.facts_created, 2);
+    assert_eq!(report.facts_rejected, 3);
+    assert_eq!(report.episodes_kept, 0, "el episodio se leyó");
+
+    let samuel = store.warm().by_subject("Samuel").await.unwrap();
+    assert_eq!(samuel.len(), 1);
+    assert_eq!(samuel[0].predicate, "tiene");
+    assert_eq!(samuel[0].object, "correo del simulador");
+    assert!(store
+        .warm()
+        .by_subject("assistant")
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store.warm().by_subject("pwa").await.unwrap().is_empty());
+}
+
+/// La limpieza de lo ya guardado: sin `apply` no escribe; con `apply` retira a la
+/// historia con el defecto como motivo, repara en el sitio conservando el id, y no
+/// repara si la clave nueva ya es de otro hecho.
+#[tokio::test]
+async fn cleaning_retires_repairs_and_never_overwrites_another_fact() {
+    use mnemos::CleanOutcome;
+    let (_d, store) = fresh().await;
+    let good = store
+        .upsert_fact(Fact::new("Daniel", "prefiere", "SQLite"))
+        .await
+        .unwrap();
+    let narrated = store
+        .upsert_fact(Fact::new("assistant", "fusionado", "PR #51"))
+        .await
+        .unwrap();
+    let stuck = store
+        .upsert_fact(Fact::new("Aurora", "corre en el clúster nuevo", "Aurora"))
+        .await
+        .unwrap();
+    // `(Lucía, usa)` ya existe: reparar el segundo lo pisaría.
+    store
+        .upsert_fact(Fact::new("Lucía", "usa", "Linux"))
+        .await
+        .unwrap();
+    let blocked = store
+        .upsert_fact(Fact::new("Lucía", "usa un portátil prestado", "Lucía"))
+        .await
+        .unwrap();
+
+    let preview = store.clean_facts(false).await.unwrap();
+    assert_eq!(preview.len(), 3);
+    assert_eq!(store.warm().all().await.unwrap().len(), 5, "nada escrito");
+
+    let done = store.clean_facts(true).await.unwrap();
+    let outcome = |id: &str| done.iter().find(|a| a.fact.id == id).map(|a| &a.outcome);
+    assert_eq!(outcome(&narrated.id), Some(&CleanOutcome::Retired));
+    assert_eq!(outcome(&blocked.id), Some(&CleanOutcome::LeftAlone));
+    assert!(outcome(&good.id).is_none());
+
+    assert!(store.warm().get(&narrated.id).await.unwrap().is_none());
+    let history = store.warm().history(Some("assistant"), 10).await.unwrap();
+    assert_eq!(history[0].reason, "narrates_assistant");
+
+    let fixed = store.warm().get(&stuck.id).await.unwrap().unwrap();
+    assert_eq!(
+        (fixed.predicate.as_str(), fixed.object.as_str()),
+        ("corre", "en el clúster nuevo")
+    );
+    let untouched = store.warm().get(&blocked.id).await.unwrap().unwrap();
+    assert_eq!(untouched.object, "Lucía");
+    assert_eq!(store.warm().by_subject("Lucía").await.unwrap().len(), 2);
+
+    // Pasarla otra vez no encuentra nada nuevo que hacer salvo el que se dejó.
+    let again = store.clean_facts(true).await.unwrap();
+    assert_eq!(again.len(), 1);
+}

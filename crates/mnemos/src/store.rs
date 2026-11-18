@@ -1080,6 +1080,77 @@ impl Mnemos {
         Ok(Some(old))
     }
 
+    /// Repasa los hechos vigentes con el filtro de validez (ver [`crate::validity`]) y
+    /// devuelve qué haría con cada uno defectuoso. Con `apply` lo hace: los rechazados
+    /// pasan a la historia con el defecto como motivo y los reparables se reescriben en
+    /// el sitio. Sin `apply` no escribe nada.
+    ///
+    /// Una reparación cuyo `(sujeto, predicado)` nuevo ya está ocupado se deja como está:
+    /// reescribirla pisaría otro hecho.
+    pub async fn clean_facts(&self, apply: bool) -> Result<Vec<CleanAction>> {
+        use crate::validity::{check, Verdict};
+        let mut actions = Vec::new();
+        // Predicados que este mismo repaso ya ha asignado, para no reparar dos hechos
+        // hacia la misma clave.
+        let mut claimed: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        for fact in self.warm.all().await? {
+            match check(&fact.subject, &fact.predicate, &fact.object) {
+                Verdict::Keep => {}
+                Verdict::Reject(defect) => {
+                    if apply {
+                        self.retire_fact(&fact.id, defect.as_str()).await?;
+                    }
+                    actions.push(CleanAction {
+                        fact,
+                        defect,
+                        outcome: CleanOutcome::Retired,
+                    });
+                }
+                Verdict::Repair {
+                    defect,
+                    predicate,
+                    object,
+                } => {
+                    let key = (fact.subject.clone(), predicate.clone());
+                    if claimed.contains(&key)
+                        || self.warm.key_taken(&fact.subject, &predicate).await?
+                    {
+                        actions.push(CleanAction {
+                            fact,
+                            defect,
+                            outcome: CleanOutcome::LeftAlone,
+                        });
+                        continue;
+                    }
+                    claimed.insert(key);
+                    if apply {
+                        let old = format!("{} {} {}", fact.subject, fact.predicate, fact.object);
+                        if let Some(new) = self
+                            .warm
+                            .rewrite(&fact.id, &predicate, &object, defect.as_str())
+                            .await?
+                        {
+                            self.maybe_embed_fact(&new).await;
+                        }
+                        // La copia en core guardaba el texto mal formado.
+                        if let Some(core_id) = self.cold.id_for_content(&old).await? {
+                            self.cold.delete_core(&core_id).await?;
+                            let _ = self.vectors.delete(CORE_COLLECTION, &core_id).await;
+                            let _ = self.heat.forget(CORE_COLLECTION, &core_id).await;
+                        }
+                    }
+                    actions.push(CleanAction {
+                        fact,
+                        defect,
+                        outcome: CleanOutcome::Repaired { predicate, object },
+                    });
+                }
+            }
+        }
+        Ok(actions)
+    }
+
     /// Retira un hecho que ya no sale de su documento: pasa a la historia con motivo
     /// `reason` y deja de servirse, igual que uno contradicho (ver `supersede_fact`).
     pub async fn retire_fact(&self, id: &str, reason: &str) -> Result<Option<Fact>> {
@@ -1921,6 +1992,26 @@ fn rrf_fuse(semantic: Vec<SemHit>, keyword: Vec<(String, String)>, k: usize) -> 
     });
     out.truncate(k);
     out
+}
+
+/// Qué hace (o haría) la limpieza con un hecho defectuoso.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CleanAction {
+    /// El hecho tal como estaba.
+    pub fact: Fact,
+    pub defect: crate::validity::Defect,
+    pub outcome: CleanOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanOutcome {
+    /// Pasa a la historia.
+    Retired,
+    /// Se reescribe con este predicado y objeto.
+    Repaired { predicate: String, object: String },
+    /// Reparable, pero la clave nueva ya la tiene otro hecho: no se toca.
+    LeftAlone,
 }
 
 /// Report returned by `import()`.
