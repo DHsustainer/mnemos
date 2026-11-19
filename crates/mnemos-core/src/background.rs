@@ -27,6 +27,32 @@ pub enum SynthesizerKind {
     },
 }
 
+/// Hace la copia de seguridad de hoy si falta y aplica la retención. Barato cuando ya
+/// existe (mirar un fichero), así que se llama en cada vuelta del bucle. Un fallo se
+/// avisa y no para nada: la siguiente vuelta lo reintenta.
+async fn auto_backup(
+    store: &Mnemos,
+    backups: &Option<(std::path::PathBuf, crate::config::BackupConfig)>,
+) {
+    let Some((dir, cfg)) = backups else {
+        return;
+    };
+    let db = store.config().sqlite_path();
+    let today = chrono::Local::now().date_naive();
+    match mnemos::backup::rotate(&db, dir, today, cfg.keep_daily, cfg.keep_weekly).await {
+        Ok(r) => {
+            if let Some(path) = r.created {
+                tracing::info!(
+                    copia = %path.display(),
+                    borradas = r.removed.len(),
+                    "copia de seguridad automática hecha y verificada"
+                );
+            }
+        }
+        Err(e) => tracing::warn!("copia de seguridad automática fallida: {e}"),
+    }
+}
+
 /// Lanza el bucle de consolidación. Con `retry_local`, el motor local no estaba al
 /// arrancar y se vuelve a buscar antes de cada ciclo (ver `App::spawn_consolidator`).
 pub fn spawn(
@@ -39,6 +65,10 @@ pub fn spawn(
     let webhooks: Vec<WebhookConfig> = config.webhooks.clone();
     let on_battery_too = config.consolidate_on_battery;
     let mut retry_local = retry_local.then(|| config.clone());
+    let backups = config
+        .backup
+        .auto
+        .then(|| (config.backup_dir(), config.backup.clone()));
     tokio::spawn(async move {
         let mut kind = kind;
         // El motor que adoptó un reintento tardío. Solo se guarda: si lo arrancó Mnemos,
@@ -53,9 +83,14 @@ pub fn spawn(
         let data_dir = store.config().data_dir.clone();
         crate::spool::drain(&store, &data_dir).await;
 
+        // La copia del día, también al arrancar: un equipo que se enciende un rato cada
+        // día no tiene por qué llegar al primer ciclo.
+        auto_backup(&store, &backups).await;
+
         loop {
             tokio::time::sleep(wait).await;
             wait = interval;
+            auto_backup(&store, &backups).await;
 
             // También en batería: grabar un mensaje pendiente no cuesta nada.
             crate::spool::drain(&store, &data_dir).await;
