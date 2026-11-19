@@ -699,8 +699,19 @@ async fn build_session_context(
     let mut lines: Vec<String> = Vec::new();
 
     // Lo que se sabe del usuario, con su confianza: es lo más barato y lo más útil.
+    //
+    // Las entidades no entran: dicen con qué trabaja («api = API», «app = app»), no
+    // cómo es, y al ir ordenadas por confianza llenaban las ocho líneas de todas las
+    // sesiones con los ocho primeros nombres del alfabeto. Y una preferencia vista una
+    // sola vez es una frase suelta de una conversación, no un rasgo: solo cuentan las
+    // repetidas o las que puso el usuario.
     let traits = store.user_model().list(None).await?;
-    for t in traits.iter().filter(|t| t.confidence >= 0.5).take(8) {
+    let worth_showing = |t: &&mnemos::user_model::UserTrait| {
+        t.kind != mnemos::user_model::TraitKind::Entity
+            && t.confidence >= 0.5
+            && (t.observations >= 2 || t.source_agent == "user")
+    };
+    for t in traits.iter().filter(worth_showing).take(8) {
         lines.push(format!(
             "- [{}] {} = {} ({:.0}%)",
             t.kind.as_str(),
@@ -730,11 +741,26 @@ async fn build_session_context(
                 format!("- {short}")
             }
         };
+        // Un hecho promocionado a core está guardado dos veces con el mismo texto: sin
+        // esto salía en las dos listas y gastaba dos de las doce líneas.
+        let bare = |t: &str| -> String {
+            let t = t.trim();
+            let t = match (t.starts_with('['), t.find("] ")) {
+                (true, Some(i)) => &t[i + 2..],
+                _ => t,
+            };
+            t.to_lowercase()
+        };
+        let mut seen = std::collections::HashSet::new();
         for h in store.recall_core(project, &opts).await?.hits {
-            lines.push(line(&h.text));
+            if seen.insert(bare(&h.text)) {
+                lines.push(line(&h.text));
+            }
         }
         for h in store.recall_facts(project, &opts).await?.hits {
-            lines.push(line(&h.text));
+            if seen.insert(bare(&h.text)) {
+                lines.push(line(&h.text));
+            }
         }
     }
 
@@ -2462,6 +2488,47 @@ mod tests {
     /// `--config` (global) y por `--category`, llevaba tiempo resolviéndose en silencio
     /// en producción y reventando solo si alguien probaba `mnemos memory remember` con un
     /// build de debug. Como test, el fallo sale en CI antes que en las manos de nadie.
+    /// El bloque de inicio de sesión no gasta sus líneas en entidades («api = API») ni
+    /// en preferencias vistas una sola vez; sí enseña lo que fijó el usuario.
+    #[tokio::test]
+    async fn session_context_skips_entities_and_one_off_preferences() {
+        use mnemos::user_model::TraitKind;
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = mnemos::Mnemos::open(mnemos::MnemosConfig {
+            data_dir: dir.path().to_path_buf(),
+            embedding_dim: 64,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let model = store.user_model();
+        model.set_learning_enabled(true).await.unwrap();
+        model
+            .set_value(TraitKind::Entity, "api", "API")
+            .await
+            .unwrap();
+        model
+            .set_value(TraitKind::Preference, "idioma", "español")
+            .await
+            .unwrap();
+        model
+            .observe(
+                TraitKind::Preference,
+                "suelta",
+                "borrar cuentas de prueba",
+                &["s1".to_string()],
+                "consolidator",
+                0.8,
+            )
+            .await
+            .unwrap();
+
+        let text = build_session_context(&store, "", 2000).await.unwrap();
+        assert!(text.contains("idioma = español"), "{text}");
+        assert!(!text.contains("api = API"), "{text}");
+        assert!(!text.contains("borrar cuentas"), "{text}");
+    }
+
     #[test]
     fn cli_definition_has_no_conflicts() {
         use clap::CommandFactory;

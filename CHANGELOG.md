@@ -23,6 +23,33 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reparados, 69 sin tocar. El examen **no cambia** (9/16, MRR 0.34); los tokens por
   búsqueda bajan de ~375 a ~355. Quita ruido, no recupera respuestas.
 
+### Added — copia de seguridad automática
+- **El daemon hace una copia al día**, al arrancar y en cada vuelta del ciclo si falta la
+  de hoy: `mnemos-auto-AAAA-MM-DD.db` en `backups/`, coherente (`VACUUM INTO`) y
+  verificada. Conserva 7 diarias y, de ahí hacia atrás, una por semana durante 4 semanas
+  (`backup.keep_daily`, `backup.keep_weekly`; `backup.auto: false` la apaga). Las copias
+  viejas solo se borran cuando la de hoy existe, y las hechas a mano no se tocan nunca.
+- **`mnemos doctor` avisa** si las copias están apagadas, si no hay ninguna o si la última
+  tiene más de dos días.
+- Simulacro sobre una copia de una instalación real: el daemon crea la copia al arrancar;
+  tras borrar todos los hechos y la memoria central, `mnemos restore` devuelve los 11 554
+  hechos y las 5 382 memorias, con `integrity_check` correcto y la búsqueda funcionando.
+
+### Fixed — bloque de inicio de sesión
+- **Las ocho primeras líneas ya no son entidades.** El bloque que recibe el agente al
+  empezar gastaba sus ocho líneas de «lo que se sabe del usuario» en `api = API`,
+  `app = app`… (las entidades con más confianza, por orden alfabético), iguales en todas
+  las sesiones de todos los proyectos. Ahora solo entran preferencias y patrones vistos
+  más de una vez o fijados por el usuario.
+- Un hecho promocionado a core ya no sale dos veces en el bloque.
+
+### Medido y descartado — vaciar la memoria central
+- De 5 381 memorias centrales, 5 106 son copias literales de hechos (`consolidated`).
+  Sobre una copia: borrarlas todas **empeora** el examen (9/16 → 8/16) y triplica los
+  tokens por búsqueda (~366 → ~1 074), porque su hueco lo ocupan memorias manuales
+  largas. Borrar solo las 1 632 cuyo hecho ya no existe no cambia los aciertos y baja el
+  MRR (0.34 → 0.30). No se ha tocado.
+
 ### Security — auditoría de seguridad
 - **La API HTTP sin clave ya no responde a páginas web.** Con CORS abierto del todo y sin
   autenticación por defecto, cualquier página abierta en el navegador podía leer
