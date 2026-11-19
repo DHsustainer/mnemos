@@ -251,6 +251,130 @@ fn summarize(k: usize, results: Vec<QuestionResult>) -> ExamReport {
     }
 }
 
+/// Dónde viven el examen y su historia para una instalación: junto al directorio de
+/// datos (`~/.mnemos/exam.yaml` y `~/.mnemos/exam-history.jsonl` en una normal).
+pub fn paths(data_dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let home = data_dir.parent().unwrap_or(data_dir);
+    (home.join("exam.yaml"), home.join("exam-history.jsonl"))
+}
+
+/// Añade un resultado a la historia.
+pub fn append_history(history: &std::path::Path, report: &ExamReport) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(history)?;
+    writeln!(f, "{}", serde_json::to_string(report)?)?;
+    Ok(())
+}
+
+/// Una pasada del examen tal como quedó en la historia: lo justo para comparar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PastRun {
+    pub at: chrono::DateTime<chrono::Utc>,
+    /// Ids de las preguntas, ordenados: dos pasadas solo son comparables si coinciden.
+    pub questions: Vec<String>,
+    /// Ids de las que acertó.
+    pub correct: Vec<String>,
+}
+
+/// Lee la historia. Las líneas que no se entienden se saltan: es un fichero que crece
+/// durante meses y una línea rota no puede dejar sin diagnóstico.
+pub fn read_history(history: &std::path::Path) -> Vec<PastRun> {
+    let Ok(raw) = std::fs::read_to_string(history) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter_map(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).ok()?;
+            let at = serde_json::from_value(v.get("at")?.clone()).ok()?;
+            let mut questions = Vec::new();
+            let mut correct = Vec::new();
+            for r in v.get("results")?.as_array()? {
+                let id = r.get("id")?.as_str()?.to_string();
+                if r.get("verdict").and_then(|x| x.as_str()) == Some("correct") {
+                    correct.push(id.clone());
+                }
+                questions.push(id);
+            }
+            questions.sort();
+            Some(PastRun {
+                at,
+                questions,
+                correct,
+            })
+        })
+        .collect()
+}
+
+/// Cuántas pasadas hacia atrás se mira para decidir si la memoria ha empeorado.
+const REGRESSION_WINDOW: usize = 30;
+
+/// Una caída del examen: la última pasada acierta menos que la mejor reciente con las
+/// mismas preguntas.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Regression {
+    pub now: usize,
+    pub best: usize,
+    pub total: usize,
+    pub best_at: chrono::DateTime<chrono::Utc>,
+    /// Preguntas que la mejor pasada acertaba y la última no.
+    pub lost: Vec<String>,
+}
+
+/// Compara la última pasada con la mejor de las [`REGRESSION_WINDOW`] anteriores que
+/// tengan exactamente las mismas preguntas. Cambiar el examen no es una regresión.
+pub fn regression(runs: &[PastRun]) -> Option<Regression> {
+    let (latest, earlier) = runs.split_last()?;
+    let best = earlier
+        .iter()
+        .rev()
+        .take(REGRESSION_WINDOW)
+        .filter(|r| r.questions == latest.questions)
+        .max_by_key(|r| r.correct.len())?;
+    if latest.correct.len() >= best.correct.len() {
+        return None;
+    }
+    Some(Regression {
+        now: latest.correct.len(),
+        best: best.correct.len(),
+        total: latest.questions.len(),
+        best_at: best.at,
+        lost: best
+            .correct
+            .iter()
+            .filter(|id| !latest.correct.contains(id))
+            .cloned()
+            .collect(),
+    })
+}
+
+/// Cada cuánto repite el daemon el examen.
+const SCHEDULE: chrono::Duration = chrono::Duration::hours(24);
+
+/// Pasa el examen si existe y hace más de un día de la última pasada, y lo deja en la
+/// historia. `None` si no tocaba o no hay examen. Buscar con `touch: false` no cambia
+/// la memoria, así que pasarlo solo es seguro.
+pub async fn run_if_due(store: &Mnemos) -> anyhow::Result<Option<ExamReport>> {
+    let (file, history) = paths(&store.config().data_dir);
+    let Ok(raw) = std::fs::read_to_string(&file) else {
+        return Ok(None);
+    };
+    if let Some(last) = read_history(&history).last() {
+        if chrono::Utc::now() - last.at < SCHEDULE {
+            return Ok(None);
+        }
+    }
+    let exam: Exam = serde_yaml::from_str(&raw)?;
+    if exam.questions.is_empty() {
+        return Ok(None);
+    }
+    let report = run(store, &exam).await?;
+    append_history(&history, &report)?;
+    Ok(Some(report))
+}
+
 /// Plantilla con datos inventados, para empezar un examen propio.
 pub const TEMPLATE: &str = r#"# Examen de memoria de Mnemos. Ejecuta: mnemos exam
 #
@@ -274,6 +398,47 @@ questions:
 
 #[cfg(test)]
 mod tests {
+
+    fn past(day: u32, questions: &[&str], correct: &[&str]) -> PastRun {
+        use chrono::TimeZone;
+        let mut questions: Vec<String> = questions.iter().map(|s| s.to_string()).collect();
+        questions.sort();
+        PastRun {
+            at: chrono::Utc
+                .with_ymd_and_hms(2026, 11, day, 0, 0, 0)
+                .unwrap(),
+            questions,
+            correct: correct.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    /// Acertar menos que la mejor pasada reciente es una regresión, y dice qué se perdió.
+    #[test]
+    fn a_lower_score_than_the_recent_best_is_a_regression() {
+        let q = ["a", "b", "c"];
+        let runs = [
+            past(1, &q, &["a", "b"]),
+            past(2, &q, &["a", "b", "c"]),
+            past(3, &q, &["a", "c"]),
+        ];
+        let r = regression(&runs).unwrap();
+        assert_eq!((r.now, r.best, r.total), (2, 3, 3));
+        assert_eq!(r.lost, ["b"]);
+    }
+
+    /// Igualar o mejorar no avisa, y un examen con otras preguntas no se compara.
+    #[test]
+    fn same_score_or_a_changed_exam_is_not_a_regression() {
+        let q = ["a", "b"];
+        assert!(regression(&[past(1, &q, &["a"]), past(2, &q, &["b"])]).is_none());
+        let runs = [
+            past(1, &["a", "b", "c"], &["a", "b", "c"]),
+            past(2, &q, &["a"]),
+        ];
+        assert!(regression(&runs).is_none());
+        assert!(regression(&[past(1, &q, &["a"])]).is_none());
+    }
+
     use super::*;
 
     fn hit(text: &str, score: f32) -> SemHit {

@@ -138,6 +138,31 @@ pub fn spawn(
                 Err(e) => tracing::warn!("consolidation iteration failed: {}", e),
             }
 
+            // El examen de memoria, una vez al día si el usuario tiene uno. Es lo único
+            // que avisa de que la memoria responde peor sin que nadie haya tocado nada.
+            match crate::exam::run_if_due(&store).await {
+                Ok(Some(r)) => {
+                    tracing::info!(
+                        aciertos = r.correct,
+                        preguntas = r.total,
+                        mrr = r.mrr,
+                        "examen de memoria programado"
+                    );
+                    let (_, history) = crate::exam::paths(&data_dir);
+                    if let Some(reg) = crate::exam::regression(&crate::exam::read_history(&history))
+                    {
+                        tracing::warn!(
+                            ahora = reg.now,
+                            mejor = reg.best,
+                            perdidas = %reg.lost.join(", "),
+                            "el examen de memoria ha bajado"
+                        );
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!("examen de memoria programado fallido: {e}"),
+            }
+
             // Decay — once per 24 h, only when decay is enabled in config
             if last_decay.elapsed() >= DECAY_INTERVAL && store.config().decay_half_life_days > 0.0 {
                 match store.decay_facts(false).await {

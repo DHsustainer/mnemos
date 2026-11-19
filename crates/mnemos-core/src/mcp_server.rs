@@ -383,6 +383,18 @@ const STANDARD_TOOLS: &[&str] = &[
     "brain_graph",
 ];
 
+/// El texto de un resultado sin la etiqueta de categoría que llevan las memorias
+/// centrales (`[consolidated] …`), en minúsculas: para reconocer el mismo recuerdo
+/// guardado como hecho y como core.
+pub fn bare_text(text: &str) -> String {
+    let t = text.trim();
+    let t = match (t.starts_with('['), t.find("] ")) {
+        (true, Some(i)) => &t[i + 2..],
+        _ => t,
+    };
+    t.to_lowercase()
+}
+
 /// La búsqueda que recibe un agente con `mnemos_search`: híbrida sobre hechos y memorias
 /// core, con fragmentos en vez de documentos enteros y `limit` resultados **en total**.
 ///
@@ -409,6 +421,11 @@ pub async fn agent_search(
         .chain(core.into_iter().map(|h| (false, h)))
         .collect();
     merged.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+    // Un hecho promocionado a core está guardado dos veces con el mismo texto, y los dos
+    // pueden salir los dos para la misma pregunta, ocupando dos de los `limit` puestos.
+    // Se queda el mejor puntuado.
+    let mut seen = std::collections::HashSet::new();
+    merged.retain(|(_, h)| seen.insert(bare_text(&h.text)));
     // Los documentos, como mucho un tercio. Un trozo de documento es corto y concreto, y
     // puntúa alto: sin tope desplazaba hechos destilados que respondían mejor (medido con
     // `mnemos exam`). Lo que la memoria sabe va primero; el documento, de apoyo.

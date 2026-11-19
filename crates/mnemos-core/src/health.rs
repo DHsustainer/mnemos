@@ -76,6 +76,8 @@ pub struct HealthInputs {
     /// Dónde van las copias automáticas y si están activadas. `None` = quien pregunta
     /// no conoce la configuración, y entonces no se opina.
     pub backups: Option<(std::path::PathBuf, bool)>,
+    /// La historia del examen de memoria, si quien pregunta sabe dónde está.
+    pub exam_history: Option<std::path::PathBuf>,
 }
 
 impl HealthInputs {
@@ -86,6 +88,7 @@ impl HealthInputs {
             local_llm_enabled: app.config.local_llm.enabled,
             local_engine_up: app.local_engine.is_some(),
             backups: Some((app.config.backup_dir(), app.config.backup.auto)),
+            exam_history: Some(crate::exam::paths(&app.config.mnemos.data_dir).1),
         }
     }
 }
@@ -185,6 +188,27 @@ pub async fn collect(store: &mnemos::Mnemos, inputs: &HealthInputs) -> Vec<Degra
             }
         }
         None => {}
+    }
+
+    // ── Examen de memoria ────────────────────────────────────────────────────
+    if let Some(history) = &inputs.exam_history {
+        if let Some(r) = crate::exam::regression(&crate::exam::read_history(history)) {
+            out.push(Degradation::new(
+                "memory.exam_regressed",
+                Severity::Degraded,
+                format!(
+                    "la memoria responde peor: el examen bajó de {}/{} a {}/{}",
+                    r.best, r.total, r.now, r.total
+                ),
+                format!(
+                    "acertaba {} el {} y ahora falla: {}",
+                    r.best,
+                    r.best_at.format("%Y-%m-%d"),
+                    r.lost.join(", ")
+                ),
+                "`mnemos exam` enseña qué devuelve ahora cada pregunta",
+            ));
+        }
     }
 
     // ── Búsqueda semántica ───────────────────────────────────────────────────

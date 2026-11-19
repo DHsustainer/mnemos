@@ -743,14 +743,7 @@ async fn build_session_context(
         };
         // Un hecho promocionado a core está guardado dos veces con el mismo texto: sin
         // esto salía en las dos listas y gastaba dos de las doce líneas.
-        let bare = |t: &str| -> String {
-            let t = t.trim();
-            let t = match (t.starts_with('['), t.find("] ")) {
-                (true, Some(i)) => &t[i + 2..],
-                _ => t,
-            };
-            t.to_lowercase()
-        };
+        let bare = mnemos_core::mcp_server::bare_text;
         let mut seen = std::collections::HashSet::new();
         for h in store.recall_core(project, &opts).await?.hits {
             if seen.insert(bare(&h.text)) {
@@ -1597,12 +1590,7 @@ async fn main() -> Result<()> {
                 .and_then(|h| h.lines().last().map(str::to_string))
                 .and_then(|l| serde_json::from_str::<serde_json::Value>(&l).ok());
             if !no_save {
-                use std::io::Write as _;
-                let mut f = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&history)?;
-                writeln!(f, "{}", serde_json::to_string(&report)?)?;
+                mnemos_core::exam::append_history(&history, &report)?;
             }
 
             if json {
