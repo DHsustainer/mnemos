@@ -367,12 +367,28 @@ impl App {
 /// Falls back to a local model when no daemon is listening, so nothing breaks when
 /// the daemon is down — it just costs the gigabyte again.
 pub async fn build_embedder(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
-    if matches!(cfg, EmbedderConfig::Fastembed) {
-        if let Some(shared) = connect_shared_embedder().await {
+    if matches!(cfg, EmbedderConfig::Fastembed { .. }) {
+        if let Some(shared) = connect_shared_embedder(cfg).await {
             return Some(shared);
         }
     }
     build_embedder_local(cfg).await
+}
+
+/// El modelo local que pide el config. `None` si no es local o si el nombre no existe:
+/// eso se avisa y la búsqueda queda solo por palabras, que `mnemos doctor` señala.
+#[cfg(feature = "fastembed")]
+fn local_model(cfg: &EmbedderConfig) -> Option<mnemos::embeddings::fastembed_local::ModelSpec> {
+    let EmbedderConfig::Fastembed { model } = cfg else {
+        return None;
+    };
+    match mnemos::embeddings::fastembed_local::ModelSpec::by_name(model.as_deref()) {
+        Ok(spec) => Some(spec),
+        Err(e) => {
+            tracing::warn!("{e}; embeddings disabled");
+            None
+        }
+    }
 }
 
 /// Segundos sin peticiones tras los que el daemon suelta el modelo de embeddings
@@ -391,16 +407,16 @@ fn release_when_idle(
 ) -> Option<Arc<dyn Embedder>> {
     use mnemos::embeddings::fastembed_local::LocalEmbedder;
     use mnemos::embeddings::idle::IdleEmbedder;
-    if !matches!(cfg, EmbedderConfig::Fastembed) {
+    let Some(spec) = local_model(cfg) else {
         return loaded;
-    }
+    };
     let loaded = loaded?;
     let idle = std::env::var("MNEMOS_EMBED_IDLE_SECS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_EMBED_IDLE_SECS);
     let loader: mnemos::embeddings::idle::Loader =
-        Arc::new(|| LocalEmbedder::new_default().map(|e| Arc::new(e) as Arc<dyn Embedder>));
+        Arc::new(move || LocalEmbedder::new(spec).map(|e| Arc::new(e) as Arc<dyn Embedder>));
     Some(IdleEmbedder::new(
         loaded.dim(),
         loaded.model_id(),
@@ -420,16 +436,20 @@ fn release_when_idle(
 
 /// Try the daemon's shared embedder. `None` on any failure — the caller falls back.
 #[cfg(unix)]
-async fn connect_shared_embedder() -> Option<Arc<dyn Embedder>> {
+async fn connect_shared_embedder(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
     // The expected model id guards vector compatibility: a daemon serving a different
     // model would silently produce vectors that are not comparable with what is already
     // stored. When this binary lacks the fastembed feature there is nothing to compare
     // against, and borrowing whatever the daemon serves is strictly better than no
-    // semantic search at all.
+    // semantic search at all. The expected id is the configured model's, so a daemon
+    // still serving the previous model is refused until it restarts with the new one.
     #[cfg(feature = "fastembed")]
-    let expected = Some(mnemos::embeddings::fastembed_local::LocalEmbedder::DEFAULT_MODEL_ID);
+    let expected = Some(local_model(cfg)?.model_id);
     #[cfg(not(feature = "fastembed"))]
-    let expected: Option<&str> = None;
+    let expected: Option<&str> = {
+        let _ = cfg;
+        None
+    };
 
     match mnemos::embed_ipc::DaemonEmbedder::connect(expected).await {
         Ok(e) => {
@@ -448,7 +468,7 @@ async fn connect_shared_embedder() -> Option<Arc<dyn Embedder>> {
 /// degradación que ya hace `embed_ipc::serve`, y sin este contrapunto `mnemos-core` ni
 /// siquiera compilaba en Windows — `DaemonEmbedder` está tras `#[cfg(unix)]`.
 #[cfg(not(unix))]
-async fn connect_shared_embedder() -> Option<Arc<dyn Embedder>> {
+async fn connect_shared_embedder(_cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
     None
 }
 
@@ -458,12 +478,13 @@ async fn connect_shared_embedder() -> Option<Arc<dyn Embedder>> {
 pub async fn build_embedder_local(cfg: &EmbedderConfig) -> Option<Arc<dyn Embedder>> {
     match cfg {
         EmbedderConfig::None => None,
-        EmbedderConfig::Fastembed => {
+        EmbedderConfig::Fastembed { .. } => {
             #[cfg(feature = "fastembed")]
             {
-                let result = tokio::task::spawn_blocking(
-                    mnemos::embeddings::fastembed_local::LocalEmbedder::new_default,
-                )
+                let spec = local_model(cfg)?;
+                let result = tokio::task::spawn_blocking(move || {
+                    mnemos::embeddings::fastembed_local::LocalEmbedder::new(spec)
+                })
                 .await;
                 match result {
                     Ok(Ok(e)) => Some(Arc::new(e)),

@@ -517,7 +517,9 @@ impl Mnemos {
                 return Ok(v.clone());
             }
         }
-        let v = embedder.embed(query).await?;
+        let v = embedder
+            .embed(&crate::embeddings::as_query(&model, query))
+            .await?;
         if let Ok(mut cache) = self.query_vectors.lock() {
             if cache.len() >= QUERY_VECTORS {
                 cache.pop_front();
@@ -797,7 +799,10 @@ impl Mnemos {
         }
         // Por lotes: el embedder local reparte un lote entre todas las CPUs.
         for batch in pending.chunks(16) {
-            let texts: Vec<String> = batch.iter().map(|(_, t)| t.clone()).collect();
+            let texts: Vec<String> = batch
+                .iter()
+                .map(|(_, t)| crate::embeddings::as_passage(&model, t))
+                .collect();
             let vectors = embedder.embed_batch(&texts).await?;
             let payload = serde_json::json!({
                 "fact_id": f.id,
@@ -875,7 +880,10 @@ impl Mnemos {
             }
         }
         let text = format!("{} {} {}", f.subject, f.predicate, f.object);
-        match embedder.embed(&text).await {
+        match embedder
+            .embed(&crate::embeddings::as_passage(&embedder.model_id(), &text))
+            .await
+        {
             Ok(v) => {
                 let payload = serde_json::json!({
                     "subject": f.subject,
@@ -919,7 +927,10 @@ impl Mnemos {
             Err(e) => tracing::debug!("no se pudo comprobar el vector de {}: {e}", c.id),
         }
         let text = format!("[{}] {}", c.category, c.content);
-        match embedder.embed(&text).await {
+        match embedder
+            .embed(&crate::embeddings::as_passage(&embedder.model_id(), &text))
+            .await
+        {
             Ok(v) => {
                 let payload = serde_json::json!({
                     "category": c.category,
@@ -1467,7 +1478,10 @@ impl Mnemos {
                 "source_session": fact.source_session,
                 "trust_level": fact.trust_level,
             });
-            match embedder.embed(&text).await {
+            match embedder
+                .embed(&crate::embeddings::as_passage(&embedder.model_id(), &text))
+                .await
+            {
                 Ok(v) => {
                     if let Err(e) = self
                         .vectors
@@ -1508,7 +1522,10 @@ impl Mnemos {
                 "source_session": core.source_session,
                 "trust_level": core.trust_level,
             });
-            match embedder.embed(&text).await {
+            match embedder
+                .embed(&crate::embeddings::as_passage(&embedder.model_id(), &text))
+                .await
+            {
                 Ok(v) => {
                     if let Err(e) = self
                         .vectors

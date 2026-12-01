@@ -426,10 +426,14 @@ pub async fn agent_search(
     // Se queda el mejor puntuado.
     let mut seen = std::collections::HashSet::new();
     merged.retain(|(_, h)| seen.insert(bare_text(&h.text)));
-    // Los documentos, como mucho un tercio. Un trozo de documento es corto y concreto, y
-    // puntúa alto: sin tope desplazaba hechos destilados que respondían mejor (medido con
-    // `mnemos exam`). Lo que la memoria sabe va primero; el documento, de apoyo.
-    let max_documents = (limit / 3).max(1);
+    // Los documentos, como mucho uno de cada cinco. Un trozo de documento es corto y
+    // concreto, y puntúa alto: sin tope desplazaba hechos destilados que respondían mejor
+    // (medido con `mnemos exam`). Lo que la memoria sabe va primero; el documento, de
+    // apoyo. Era un tercio; con `multilingual-e5-small` los documentos salían primeros en
+    // 44 de 122 preguntas (14 con MiniLM), y bajar a un quinto subió los aciertos de 59 a
+    // 61 y bajó los tokens de 707 a 621. Con MiniLM el cambio es neutro (50 → 49, 436 →
+    // 385 tokens).
+    let max_documents = (limit / 5).max(1);
     let mut documents = 0usize;
     merged.retain(|(_, h)| {
         if !h.text.starts_with(mnemos::graph::DOCUMENT_PREFIX) {

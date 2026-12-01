@@ -190,7 +190,7 @@ async fn unknown_method_errors() {
     assert!(resp.get("error").is_some());
 }
 
-/// `limit` es el total, y los documentos no pasan de un tercio: un documento que menciona
+/// `limit` es el total, y los documentos no pasan de un quinto: un documento que menciona
 /// de todo no puede expulsar a los hechos que responden.
 #[tokio::test]
 async fn agent_search_caps_total_and_documents() {
@@ -227,7 +227,7 @@ async fn agent_search_caps_total_and_documents() {
         .iter()
         .filter(|h| h.text.starts_with("file://"))
         .count();
-    assert!(docs <= 3, "como mucho un tercio de documentos: {docs}");
+    assert!(docs <= 1, "como mucho un quinto de documentos: {docs}");
     assert_eq!(
         facts
             .iter()

@@ -7,6 +7,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added — modelo de embeddings elegible: `multilingual-e5-small`
+- **`embedder: {kind: fastembed, model: e5-small}`** cambia el modelo local. Sin `model`
+  sigue `minilm`, el de siempre: nada cambia hasta que se pida. Al cambiarlo, el daemon
+  re-embebe la memoria al arrancar (en una copia real, 14 150 hechos y 5 502 memorias
+  centrales en 1 min de reloj) y los clientes no usan un daemon que sirva otro modelo.
+- **Prefijos `query: `/`passage: `** para la familia e5, que se entrenó con ellos. Van por
+  el id del modelo (`embeddings::as_query`/`as_passage`) y se ponen al embeber, no en el
+  texto guardado, así que valen igual con el embedder local, el del daemon o uno HTTP.
+- Medido con un examen de 122 preguntas sobre una copia de la memoria real: **de 50 a 61
+  aciertos** (MRR 0,25 → 0,30), mismo tamaño de modelo, misma dimensión (384), mismo
+  corte de 128 tokens. Fuera de Mnemos se compararon también e5-base, bge-m3 y
+  Qwen3-Embedding-0.6B: ninguno superó a e5-small y todos son más grandes.
+
+### Changed — menos documentos por búsqueda
+- **Los documentos ocupan como mucho un quinto de los resultados** (era un tercio). Con
+  e5-small salían primeros en 44 de 122 preguntas y desplazaban hechos que respondían:
+  con el tope nuevo, 59 → 61 aciertos y 707 → 621 tokens por búsqueda. Con MiniLM es
+  neutro (50 → 49 aciertos, 436 → 385 tokens).
+
 ### Added — filtro de validez de hechos
 - **Lo mal formado ya no entra en la memoria.** El destilador devuelve tripletas que pasan
   el esquema y no dicen nada; ahora se comprueban por código antes de guardarlas
@@ -64,6 +83,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   fiable: con 4 el examen sube a 10/16, con 0, 2 o 3 baja a 8/16. Las respuestas están
   entre los puestos 6 y 10 y cualquier corte las mueve; con 16 preguntas eso es ajustar
   al examen, no mejorar la búsqueda. No se ha dejado ningún tope.
+- **Lo que falla es el orden, no el destilado.** Con un examen ampliado a 64 preguntas
+  (40 aciertos), de las 17 que no acierta, 16 tienen la respuesta guardada como hecho o
+  memoria central; pidiendo 100 resultados aparecen 13. Ampliar los candidatos que se
+  fusionan (48 → 100, 200, 400, 1 000) no cambia nada: 38–40 aciertos en todos los
+  casos. Queda por probar un reordenado (reranker) sobre los candidatos.
 
 ### Security — auditoría de seguridad
 - **La API HTTP sin clave ya no responde a páginas web.** Con CORS abierto del todo y sin

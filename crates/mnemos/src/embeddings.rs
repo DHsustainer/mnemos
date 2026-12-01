@@ -32,6 +32,45 @@ pub trait Embedder: Send + Sync {
     }
 }
 
+/// Prefijo que el modelo `model_id` espera delante de una **pregunta**.
+///
+/// La familia `multilingual-e5` se entrenó con `query: ` y `passage: ` delante de cada
+/// texto, y sin ellos rinde por debajo de lo que puede. Va por el id del modelo y no por
+/// el embedder porque el vector puede calcularlo otro proceso (el daemon, por IPC): así
+/// el prefijo es el mismo venga de donde venga el embedder. Un modelo sin prefijos
+/// devuelve `""` y el texto llega intacto.
+pub fn query_prefix(model_id: &str) -> &'static str {
+    if is_e5(model_id) {
+        "query: "
+    } else {
+        ""
+    }
+}
+
+/// Prefijo que el modelo `model_id` espera delante de lo que se **guarda** (ver
+/// [`query_prefix`]).
+pub fn passage_prefix(model_id: &str) -> &'static str {
+    if is_e5(model_id) {
+        "passage: "
+    } else {
+        ""
+    }
+}
+
+/// `text` listo para embeberse como pregunta con `model_id`.
+pub fn as_query(model_id: &str, text: &str) -> String {
+    format!("{}{text}", query_prefix(model_id))
+}
+
+/// `text` listo para embeberse como texto guardado con `model_id`.
+pub fn as_passage(model_id: &str, text: &str) -> String {
+    format!("{}{text}", passage_prefix(model_id))
+}
+
+fn is_e5(model_id: &str) -> bool {
+    model_id.to_ascii_lowercase().contains("multilingual-e5")
+}
+
 /// Deterministic, no-network fallback: hashes the input into a dense vector.
 /// Useful for tests and as a temporary stand-in.
 pub struct HashEmbedder {
@@ -388,6 +427,64 @@ pub mod fastembed_local {
         Error::Other(format!("embedder local ({context}): {e}"))
     }
 
+    /// Un modelo local que Mnemos sabe cargar: dónde está y qué produce.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ModelSpec {
+        /// Nombre corto para el config (`embedder: {kind: fastembed, model: <name>}`).
+        pub name: &'static str,
+        /// Repositorio de HuggingFace con el ONNX y el `tokenizer.json`.
+        pub repo: &'static str,
+        /// Fichero ONNX dentro del repositorio.
+        pub onnx: &'static str,
+        /// Procedencia de cada vector. Vectores de ids distintos no se mezclan.
+        pub model_id: &'static str,
+        pub dim: usize,
+    }
+
+    impl ModelSpec {
+        /// El de siempre: `paraphrase-multilingual-MiniLM-L12-v2` en int8.
+        pub const MINILM: ModelSpec = ModelSpec {
+            name: "minilm",
+            repo: LocalEmbedder::DEFAULT_REPO,
+            onnx: LocalEmbedder::DEFAULT_ONNX,
+            model_id: LocalEmbedder::DEFAULT_MODEL_ID,
+            dim: LocalEmbedder::DEFAULT_DIM,
+        };
+
+        /// `multilingual-e5-small` en int8: mismo tamaño y dimensión que MiniLM, con
+        /// prefijos `query: `/`passage: ` (ver [`super::query_prefix`]). Medido el
+        /// 2026-11-26 sobre 122 preguntas del examen con la memoria real: la respuesta
+        /// entre los 10 primeros pasó de 57 a 71 (búsqueda híbrida), con el mismo corte
+        /// de 128 tokens.
+        pub const E5_SMALL: ModelSpec = ModelSpec {
+            name: "e5-small",
+            repo: "Xenova/multilingual-e5-small",
+            onnx: "onnx/model_quantized.onnx",
+            model_id: "Xenova/multilingual-e5-small:int8",
+            dim: 384,
+        };
+
+        pub const ALL: &'static [ModelSpec] = &[Self::MINILM, Self::E5_SMALL];
+
+        /// El modelo de ese nombre; `None` pide el de siempre.
+        pub fn by_name(name: Option<&str>) -> Result<ModelSpec> {
+            let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
+                return Ok(Self::MINILM);
+            };
+            Self::ALL
+                .iter()
+                .find(|m| m.name.eq_ignore_ascii_case(name))
+                .copied()
+                .ok_or_else(|| {
+                    let known: Vec<&str> = Self::ALL.iter().map(|m| m.name).collect();
+                    Error::Other(format!(
+                        "modelo de embeddings desconocido «{name}»; los que hay: {}",
+                        known.join(", ")
+                    ))
+                })
+        }
+    }
+
     impl LocalEmbedder {
         /// Repositorio HF del modelo por defecto.
         pub const DEFAULT_REPO: &'static str = "Xenova/paraphrase-multilingual-MiniLM-L12-v2";
@@ -446,6 +543,11 @@ pub mod fastembed_local {
         /// Carga el modelo por defecto desde la caché, descargándolo la primera vez.
         /// Bloqueante (ONNX Runtime): úsese vía `spawn_blocking`.
         pub fn new_default() -> Result<Self> {
+            Self::new(ModelSpec::MINILM)
+        }
+
+        /// Carga `spec` desde la caché, descargándolo la primera vez. Bloqueante.
+        pub fn new(spec: ModelSpec) -> Result<Self> {
             let endpoint = std::env::var("HF_ENDPOINT")
                 .unwrap_or_else(|_| "https://huggingface.co".to_string());
             let cache = Self::cache_dir();
@@ -455,19 +557,17 @@ pub mod fastembed_local {
                 .with_endpoint(endpoint)
                 .with_progress(false)
                 .build()
-                .map_err(|e| err(Self::DEFAULT_REPO, e))?
-                .model(Self::DEFAULT_REPO.to_string());
+                .map_err(|e| err(spec.repo, e))?
+                .model(spec.repo.to_string());
             // Con todo en caché, `get` no toca la red.
-            let onnx = repo
-                .get(Self::DEFAULT_ONNX)
-                .map_err(|e| err(Self::DEFAULT_ONNX, e))?;
+            let onnx = repo.get(spec.onnx).map_err(|e| err(spec.onnx, e))?;
             let tokenizer = repo
                 .get("tokenizer.json")
                 .map_err(|e| err("tokenizer.json", e))?;
             let dir = tokenizer
                 .parent()
-                .ok_or_else(|| err(Self::DEFAULT_REPO, "snapshot sin directorio"))?;
-            Self::from_onnx_file(&onnx, dir, Self::DEFAULT_MODEL_ID, Self::DEFAULT_DIM)
+                .ok_or_else(|| err(spec.repo, "snapshot sin directorio"))?;
+            Self::from_onnx_file(&onnx, dir, spec.model_id, spec.dim)
         }
 
         /// Carga un ONNX con el `tokenizer.json` de `tokenizer_dir` (el snapshot de
@@ -682,5 +782,48 @@ pub mod http {
                 .map_err(|e| crate::error::Error::Other(format!("embed parse: {e}")))?;
             Ok(parsed.data.into_iter().map(|e| e.embedding).collect())
         }
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+
+    #[test]
+    fn e5_lleva_prefijos_y_minilm_no() {
+        let e5 = "Xenova/multilingual-e5-small:int8";
+        assert_eq!(as_query(e5, "¿dónde?"), "query: ¿dónde?");
+        assert_eq!(
+            as_passage(e5, "Aurora corre en k3s"),
+            "passage: Aurora corre en k3s"
+        );
+        let minilm = "Xenova/paraphrase-multilingual-MiniLM-L12-v2:int8";
+        assert_eq!(as_query(minilm, "¿dónde?"), "¿dónde?");
+        assert_eq!(as_passage(minilm, "x"), "x");
+        // Un embedder sin id conocido (hash, HTTP) no recibe prefijos.
+        assert_eq!(as_query("unknown", "x"), "x");
+        assert_eq!(as_passage("text-embedding-3-small", "x"), "x");
+    }
+
+    #[cfg(feature = "fastembed")]
+    #[test]
+    fn el_config_elige_el_modelo_por_nombre() {
+        use fastembed_local::ModelSpec;
+        assert_eq!(ModelSpec::by_name(None).unwrap(), ModelSpec::MINILM);
+        assert_eq!(ModelSpec::by_name(Some("  ")).unwrap(), ModelSpec::MINILM);
+        assert_eq!(
+            ModelSpec::by_name(Some("E5-Small")).unwrap(),
+            ModelSpec::E5_SMALL
+        );
+        let e = ModelSpec::by_name(Some("bge")).unwrap_err().to_string();
+        assert!(e.contains("minilm") && e.contains("e5-small"), "{e}");
+        // Cada modelo con su id: si dos compartieran id, sus vectores se mezclarían.
+        let mut ids: Vec<&str> = ModelSpec::ALL.iter().map(|m| m.model_id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), ModelSpec::ALL.len());
+        assert!(ModelSpec::ALL
+            .iter()
+            .all(|m| is_e5(m.model_id) == m.name.starts_with("e5")));
     }
 }

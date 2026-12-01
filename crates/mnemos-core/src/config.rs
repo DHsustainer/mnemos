@@ -37,7 +37,12 @@ pub enum EmbedderConfig {
     #[default]
     None,
     /// Local ONNX via fastembed-rs (needs `fastembed` feature compiled in).
-    Fastembed,
+    Fastembed {
+        /// Qué modelo local (`minilm`, `e5-small`); sin él, el de siempre (`minilm`).
+        /// Cambiarlo re-embebe toda la memoria al arrancar el daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
     /// OpenAI-compatible embedding API (needs `http-embeddings` feature).
     Http {
         url: String,
@@ -339,6 +344,7 @@ mnemos:
 # Embedder for semantic search. Requires build with --features fastembed.
 # embedder:
 #   kind: fastembed                 # Local ONNX (multilingual, 384-dim)
+#   model: e5-small                 # minilm (default) | e5-small — changing it re-embeds everything
 # embedder:
 #   kind: http                      # OpenAI-compatible API
 #   url: "https://api.openai.com/v1/embeddings"

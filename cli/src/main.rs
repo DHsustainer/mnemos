@@ -2541,7 +2541,7 @@ mod tests {
             serde_yaml::from_str(&uncommented).expect("template with embedder must parse");
         assert!(matches!(
             cfg.embedder,
-            mnemos_core::config::EmbedderConfig::Fastembed
+            mnemos_core::config::EmbedderConfig::Fastembed { model: None }
         ));
     }
 

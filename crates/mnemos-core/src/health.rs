@@ -223,7 +223,7 @@ pub async fn collect(store: &mnemos::Mnemos, inputs: &HealthInputs) -> Vec<Degra
         )),
         // Pedido pero ausente. El caso más traicionero: el config dice una cosa y el
         // binario no puede cumplirla, y hasta ahora solo se sabía leyendo un log.
-        (EmbedderConfig::Fastembed, false) => out.push(Degradation::new(
+        (EmbedderConfig::Fastembed { .. }, false) => out.push(Degradation::new(
             "search.embedder_missing",
             Severity::Degraded,
             "la búsqueda es solo por palabras aunque el config pide embeddings",

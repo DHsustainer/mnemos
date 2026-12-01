@@ -5,20 +5,27 @@
 //! JSON con una lista de textos, por ejemplo los de una base real.
 #![cfg(feature = "fastembed")]
 
-use mnemos::embeddings::fastembed_local::LocalEmbedder;
+use mnemos::embeddings::fastembed_local::{LocalEmbedder, ModelSpec};
 
-fn tokenizer_json() -> Option<std::path::PathBuf> {
+/// El `tokenizer.json` en caché de cada modelo local conocido que ya se haya descargado.
+fn tokenizer_jsons() -> Vec<(&'static str, std::path::PathBuf)> {
     if std::env::var("MNEMOS_EVAL_REAL").as_deref() != Ok("1") {
-        return None;
+        return Vec::new();
     }
-    let snaps = LocalEmbedder::cache_dir()
-        .join("models--Xenova--paraphrase-multilingual-MiniLM-L12-v2")
-        .join("snapshots");
-    std::fs::read_dir(snaps)
-        .ok()?
-        .flatten()
-        .map(|e| e.path().join("tokenizer.json"))
-        .find(|p| p.exists())
+    ModelSpec::ALL
+        .iter()
+        .filter_map(|m| {
+            let snaps = LocalEmbedder::cache_dir()
+                .join(format!("models--{}", m.repo.replace('/', "--")))
+                .join("snapshots");
+            let path = std::fs::read_dir(snaps)
+                .ok()?
+                .flatten()
+                .map(|e| e.path().join("tokenizer.json"))
+                .find(|p| p.exists())?;
+            Some((m.name, path))
+        })
+        .collect()
 }
 
 fn corpus() -> Vec<String> {
@@ -40,6 +47,9 @@ fn corpus() -> Vec<String> {
         "\u{200b}\u{feff}zero\u{200d}width",
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "𐍈𐌰𐌽𓀀𓁐 scripts raros",
+        // Los prefijos de e5 (ver `embeddings::query_prefix`).
+        "query: ¿Dónde corre Aurora de producción?",
+        "passage: Aurora de producción corre en k3s",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -56,19 +66,26 @@ fn corpus() -> Vec<String> {
 
 #[test]
 fn tokeniza_igual_que_tokenizers() {
-    let Some(path) = tokenizer_json() else {
-        eprintln!("saltado: MNEMOS_EVAL_REAL=1 y el modelo en caché");
+    let models = tokenizer_jsons();
+    if models.is_empty() {
+        eprintln!("saltado: MNEMOS_EVAL_REAL=1 y algún modelo en caché");
         return;
-    };
-    let reference = tokenizers::Tokenizer::from_file(&path).unwrap();
-    let compact = mnemos::unigram::load(&path).unwrap();
-    let texts = corpus();
-    for text in &texts {
-        let a = reference.encode(text.as_str(), true).unwrap();
-        let b = compact.encode(text.as_str(), true).unwrap();
-        assert_eq!(a.get_ids(), b.get_ids(), "ids distintos para {text:?}");
-        assert_eq!(a.get_attention_mask(), b.get_attention_mask());
-        assert_eq!(a.get_type_ids(), b.get_type_ids());
     }
-    eprintln!("paridad exacta en {} textos", texts.len());
+    let texts = corpus();
+    for (name, path) in models {
+        let reference = tokenizers::Tokenizer::from_file(&path).unwrap();
+        let compact = mnemos::unigram::load(&path).unwrap();
+        for text in &texts {
+            let a = reference.encode(text.as_str(), true).unwrap();
+            let b = compact.encode(text.as_str(), true).unwrap();
+            assert_eq!(
+                a.get_ids(),
+                b.get_ids(),
+                "{name}: ids distintos para {text:?}"
+            );
+            assert_eq!(a.get_attention_mask(), b.get_attention_mask());
+            assert_eq!(a.get_type_ids(), b.get_type_ids());
+        }
+        eprintln!("{name}: paridad exacta en {} textos", texts.len());
+    }
 }
