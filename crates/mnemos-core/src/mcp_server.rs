@@ -408,8 +408,13 @@ pub async fn agent_search(
     limit: usize,
     touch: bool,
 ) -> anyhow::Result<(Vec<mnemos::SemHit>, Vec<mnemos::SemHit>)> {
+    let reranker = rerank::get().await;
+    let pool = match &reranker {
+        Some(_) => rerank::pool().max(limit),
+        None => limit,
+    };
     let opts = mnemos::RecallOptions {
-        k: limit,
+        k: pool,
         touch,
         ..Default::default()
     };
@@ -426,6 +431,10 @@ pub async fn agent_search(
     // Se queda el mejor puntuado.
     let mut seen = std::collections::HashSet::new();
     merged.retain(|(_, h)| seen.insert(bare_text(&h.text)));
+    if let Some(r) = reranker {
+        merged.truncate(pool);
+        merged = rerank::apply(&r, query, merged).await;
+    }
     // Los documentos, como mucho uno de cada cinco. Un trozo de documento es corto y
     // concreto, y puntúa alto: sin tope desplazaba hechos destilados que respondían mejor
     // (medido con `mnemos exam`). Lo que la memoria sabe va primero; el documento, de
@@ -448,6 +457,295 @@ pub async fn agent_search(
         facts.into_iter().map(|(_, h)| h).collect(),
         core.into_iter().map(|(_, h)| h).collect(),
     ))
+}
+
+/// Fija el reranker de `mnemos_search` desde el config (ver [`crate::config::RerankerConfig`]).
+pub fn configure_reranker(cfg: Option<crate::config::RerankerConfig>) {
+    rerank::configure(cfg);
+}
+
+/// Reordenado opcional de `agent_search` con un cross-encoder (ver `mnemos::rerank`).
+///
+/// Se configura con `reranker:` en el config; para medir sin tocarlo, las variables de
+/// entorno mandan:
+/// - `MNEMOS_RERANK_URL` (+ `MNEMOS_RERANK_MODEL`): un servidor local con la API
+///   `/v1/rerank` (llama.cpp, TEI, Infinity…), p. ej. con la GPU. Tiene prioridad.
+/// - `MNEMOS_RERANK=<nombre>`: el modelo en CPU dentro del proceso (`mmarco`, `bge-m3`).
+/// - `MNEMOS_RERANK_POOL`: cuántos candidatos se leen (50 por defecto).
+mod rerank {
+    use serde::Deserialize;
+
+    #[derive(Clone)]
+    pub enum Reranker {
+        #[cfg(feature = "fastembed")]
+        Local(mnemos::rerank::LocalReranker),
+        Http(Http),
+    }
+
+    #[derive(Clone)]
+    pub struct Http {
+        client: reqwest::Client,
+        url: String,
+        model: String,
+    }
+
+    #[derive(Deserialize)]
+    struct HttpResp {
+        results: Vec<HttpResult>,
+    }
+    #[derive(Deserialize)]
+    struct HttpResult {
+        index: usize,
+        #[serde(alias = "score")]
+        relevance_score: f32,
+    }
+
+    impl Http {
+        async fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<f32>> {
+            let body = serde_json::json!({
+                "model": self.model,
+                "query": query,
+                "documents": passages,
+                "top_n": passages.len(),
+            });
+            let res = self
+                .client
+                .post(&self.url)
+                .json(&body)
+                .send()
+                .await?
+                .error_for_status()?;
+            let parsed: HttpResp = res.json().await?;
+            let mut out = vec![f32::NEG_INFINITY; passages.len()];
+            for r in parsed.results {
+                if let Some(slot) = out.get_mut(r.index) {
+                    *slot = r.relevance_score;
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    impl Reranker {
+        async fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<f32>> {
+            match self {
+                #[cfg(feature = "fastembed")]
+                Reranker::Local(r) => Ok(r.score(query, passages).await?),
+                Reranker::Http(h) => h.score(query, passages).await,
+            }
+        }
+    }
+
+    /// Candidatos que lee el reranker por defecto. Con menos, bge-reranker-v2-m3 empeora
+    /// el examen (20 → 55/122, 30 → 63, 50 → 71; sin reranker, 62).
+    pub const DEFAULT_POOL: usize = 50;
+
+    static CONFIG: std::sync::OnceLock<Option<crate::config::RerankerConfig>> =
+        std::sync::OnceLock::new();
+
+    /// Fija el reranker del config. Lo llama el arranque de la App; la primera vez manda.
+    pub fn configure(cfg: Option<crate::config::RerankerConfig>) {
+        let _ = CONFIG.set(cfg);
+    }
+
+    fn config() -> Option<&'static crate::config::RerankerConfig> {
+        CONFIG.get().and_then(Option::as_ref)
+    }
+
+    fn env(key: &str) -> Option<String> {
+        std::env::var(key).ok().filter(|v| !v.trim().is_empty())
+    }
+
+    /// Candidatos que se reordenan: `MNEMOS_RERANK_POOL`, el config o [`DEFAULT_POOL`].
+    pub fn pool() -> usize {
+        env("MNEMOS_RERANK_POOL")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .or_else(|| config().and_then(|c| c.pool))
+            .filter(|&n| n > 0)
+            .unwrap_or(DEFAULT_POOL)
+    }
+
+    /// El reranker, preparado una vez por proceso; `None` si no se pidió o no carga.
+    pub async fn get() -> Option<Reranker> {
+        static CELL: tokio::sync::OnceCell<Option<Reranker>> = tokio::sync::OnceCell::const_new();
+        CELL.get_or_init(load).await.clone()
+    }
+
+    /// Las variables de entorno mandan sobre el config (para medir sin tocarlo).
+    async fn load() -> Option<Reranker> {
+        let env_url = env("MNEMOS_RERANK_URL");
+        let env_local = env("MNEMOS_RERANK");
+        let (url, model) = match (env_url, env_local) {
+            (Some(u), _) => (Some(u), env("MNEMOS_RERANK_MODEL")),
+            (None, Some(m)) => (None, Some(m)),
+            (None, None) => {
+                let c = config()?;
+                (
+                    c.url.clone().filter(|u| !u.trim().is_empty()),
+                    c.model.clone(),
+                )
+            }
+        };
+        if let Some(url) = url {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .ok()?;
+            tracing::info!(%url, "reranker por http");
+            return Some(Reranker::Http(Http {
+                client,
+                url,
+                model: model.unwrap_or_default(),
+            }));
+        }
+        local(model?).await
+    }
+
+    #[cfg(feature = "fastembed")]
+    async fn local(name: String) -> Option<Reranker> {
+        let spec = match mnemos::rerank::RerankerSpec::by_name(Some(&name)) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("{e}");
+                return None;
+            }
+        };
+        match tokio::task::spawn_blocking(move || mnemos::rerank::LocalReranker::new(spec)).await {
+            Ok(Ok(r)) => Some(Reranker::Local(r)),
+            Ok(Err(e)) => {
+                tracing::warn!("reranker no disponible: {e}");
+                None
+            }
+            Err(e) => {
+                tracing::warn!("reranker no disponible: {e}");
+                None
+            }
+        }
+    }
+    #[cfg(not(feature = "fastembed"))]
+    async fn local(name: String) -> Option<Reranker> {
+        tracing::warn!("reranker «{name}» en CPU: este binario no lleva ONNX");
+        None
+    }
+
+    /// Reordena `hits` por la nota del cross-encoder. Si falla, los deja como venían:
+    /// un reranker caído no debe dejar a nadie sin búsqueda.
+    pub async fn apply(
+        r: &Reranker,
+        query: &str,
+        hits: Vec<(bool, mnemos::SemHit)>,
+    ) -> Vec<(bool, mnemos::SemHit)> {
+        let texts: Vec<String> = hits.iter().map(|(_, h)| plain(&h.text)).collect();
+        match r.score(query, &texts).await {
+            Ok(scores) if scores.len() == hits.len() => {
+                let mut scored: Vec<(f32, (bool, mnemos::SemHit))> =
+                    scores.into_iter().zip(hits).collect();
+                scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+                scored.into_iter().map(|(_, h)| h).collect()
+            }
+            Ok(_) => {
+                tracing::warn!("reranker: notas incompletas; se queda el orden híbrido");
+                hits
+            }
+            Err(e) => {
+                tracing::warn!("reranker: {e}; se queda el orden híbrido");
+                hits
+            }
+        }
+    }
+
+    /// El texto sin la etiqueta `[tipo] ` del principio.
+    fn plain(text: &str) -> String {
+        let t = text.trim();
+        match (t.starts_with('['), t.find("] ")) {
+            (true, Some(i)) => t[i + 2..].to_string(),
+            _ => t.to_string(),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use axum::{routing::post, Json, Router};
+        use serde_json::{json, Value};
+
+        fn hit(text: &str) -> (bool, mnemos::SemHit) {
+            (
+                true,
+                mnemos::SemHit {
+                    id: text.into(),
+                    text: text.into(),
+                    payload: None,
+                    score: 0.0,
+                    source_agent: String::new(),
+                    source_session: None,
+                    trust_level: 1.0,
+                },
+            )
+        }
+
+        /// Un servidor `/v1/rerank` falso que puntúa por la longitud del documento y
+        /// devuelve los resultados desordenados, como hacen los de verdad (por nota).
+        async fn fake_server(fail: bool) -> String {
+            let app = Router::new().route(
+                "/v1/rerank",
+                post(move |Json(b): Json<Value>| async move {
+                    if fail {
+                        return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                    }
+                    assert_eq!(b["query"], "q");
+                    let docs = b["documents"].as_array().unwrap();
+                    let mut res: Vec<Value> = docs
+                        .iter()
+                        .enumerate()
+                        .map(|(i, d)| {
+                            json!({"index": i, "relevance_score": d.as_str().unwrap().len()})
+                        })
+                        .collect();
+                    res.reverse();
+                    Ok(Json(json!({ "results": res })))
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            format!("http://{addr}/v1/rerank")
+        }
+
+        fn http(url: String) -> Reranker {
+            Reranker::Http(Http {
+                client: reqwest::Client::new(),
+                url,
+                model: String::new(),
+            })
+        }
+
+        #[tokio::test]
+        async fn ordena_por_la_nota_del_servidor() {
+            let r = http(fake_server(false).await);
+            let hits = vec![hit("[fact] a"), hit("ccc"), hit("bb")];
+            let out = apply(&r, "q", hits).await;
+            let ids: Vec<&str> = out.iter().map(|(_, h)| h.id.as_str()).collect();
+            // «[fact] a» se puntúa sin la etiqueta: «a», la más corta.
+            assert_eq!(ids, ["ccc", "bb", "[fact] a"]);
+        }
+
+        #[tokio::test]
+        async fn si_el_servidor_falla_queda_el_orden_hibrido() {
+            let r = http(fake_server(true).await);
+            let out = apply(&r, "q", vec![hit("a"), hit("bbb")]).await;
+            let ids: Vec<&str> = out.iter().map(|(_, h)| h.id.as_str()).collect();
+            assert_eq!(ids, ["a", "bbb"]);
+        }
+
+        #[tokio::test]
+        async fn si_no_hay_servidor_queda_el_orden_hibrido() {
+            let r = http("http://127.0.0.1:9/v1/rerank".into());
+            let out = apply(&r, "q", vec![hit("a"), hit("bbb")]).await;
+            assert_eq!(out.len(), 2);
+            assert_eq!(out[0].1.id, "a");
+        }
+    }
 }
 
 async fn call_tool(store: &Mnemos, name: &str, args: Value) -> anyhow::Result<String> {

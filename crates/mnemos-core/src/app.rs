@@ -46,6 +46,7 @@ impl App {
         embedder: Option<Arc<dyn Embedder>>,
     ) -> Result<Self> {
         let store = Mnemos::open_with_embedder(config.mnemos.clone(), embedder).await?;
+        crate::mcp_server::configure_reranker(config.reranker.clone());
 
         // Motor local: engancharse a uno vivo o arrancarlo. Un fallo aquí **no** tumba el
         // arranque — Mnemos es un motor de memoria y funciona sin LLM: la consolidación

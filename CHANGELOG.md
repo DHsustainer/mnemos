@@ -7,6 +7,28 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added — reranker experimental para `mnemos_search` (apagado por defecto)
+- Tras la búsqueda híbrida, un *cross-encoder* lee la pregunta junto a cada uno de los
+  50 primeros candidatos y los reordena por si **responden**, no por si se parecen. Si
+  falla o no responde, queda el orden híbrido.
+- Se activa en el config: `reranker: {url: http://127.0.0.1:<puerto>/v1/rerank}` para un
+  servidor local con la API `/v1/rerank` (llama.cpp, TEI, Infinity…), o
+  `reranker: {model: bge-m3}` para el modelo en CPU dentro del proceso
+  (`mnemos::rerank`). `pool` cambia los candidatos. Para medir sin tocar el config,
+  `MNEMOS_RERANK_URL`, `MNEMOS_RERANK` y `MNEMOS_RERANK_POOL` mandan sobre él.
+- Probado con `llama-server --reranking` (llama.cpp b12388, CUDA 13.5) y
+  `bge-reranker-v2-m3-Q8_0.gguf`: 71 aciertos, 0,6 s por búsqueda, 1,2 GB de GPU con
+  `-c 1024 -b 512 -ub 512`. Con esos tamaños `qwen3:8b` sigue entero en una GPU de 8 GB;
+  con la FP16 y `-c 8192` se le iba un 20 % a la CPU.
+- Medido con el examen de 122 preguntas sobre una copia de la memoria real (e5-small,
+  sin reranker: 62 aciertos, MRR 0,31, 0,14 s por búsqueda):
+  - `bge-reranker-v2-m3`: **71 aciertos**, MRR 0,35. En CPU (int8) 3,6 s por búsqueda;
+    en la GPU (fp16, RTX 5050) 0,45 s, con la misma nota.
+  - `mmarco-mMiniLMv2-L12`: 64 aciertos, 0,6 s en CPU. Fusionar su orden con el híbrido
+    no lo arregla (64–66).
+  - Menos candidatos empeora: con bge, 20 → 55 y 30 → 63.
+  - Los trozos de documentos siguen sin compensar con reranker: 71 → 66.
+
 ### Added — modelo de embeddings elegible: `multilingual-e5-small`
 - **`embedder: {kind: fastembed, model: e5-small}`** cambia el modelo local. Sin `model`
   sigue `minilm`, el de siempre: nada cambia hasta que se pida. Al cambiarlo, el daemon

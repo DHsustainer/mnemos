@@ -23,6 +23,8 @@ pub mod keyguard;
 pub mod keystore;
 pub mod recall;
 pub mod redact;
+#[cfg(feature = "fastembed")]
+pub mod rerank;
 pub mod sessions;
 pub mod store;
 pub mod tier;

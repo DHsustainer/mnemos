@@ -103,6 +103,23 @@ fn default_true() -> bool {
     true
 }
 
+/// Reranker de `mnemos_search`: un cross-encoder que lee la pregunta junto a cada
+/// candidato de la búsqueda híbrida y los reordena. Con `url`, un servidor local con la
+/// API `/v1/rerank` (llama.cpp, TEI, Infinity…), p. ej. en la GPU; sin `url`, el modelo
+/// `model` en CPU dentro del proceso (`mmarco`, `bge-m3`). Si falla, la búsqueda sigue
+/// con el orden híbrido.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RerankerConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Con `url`, el `model` que se le manda al servidor; sin ella, el modelo local.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Candidatos que se reordenan (50 por defecto).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<usize>,
+}
+
 /// Configuración de la aplicación/agente (distinta de `mnemos::MnemosConfig`, que es la
 /// del motor de memoria y va anidada en el campo `mnemos`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,6 +149,9 @@ pub struct AppConfig {
     pub skills_registry: Option<String>,
     #[serde(default)]
     pub embedder: EmbedderConfig,
+    /// Reordenado de `mnemos_search` con un cross-encoder. Sin esto, apagado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reranker: Option<RerankerConfig>,
     #[serde(default)]
     pub tool_policy: ToolPolicyConfig,
     /// Optional API key for the HTTP REST server. When set, all /v1/* routes
@@ -198,6 +218,7 @@ impl Default for AppConfig {
             second_brain_ignore: Vec::new(),
             skills_registry: Some("https://github.com/mnemos/skills-registry".into()),
             embedder: EmbedderConfig::default(),
+            reranker: None,
             tool_policy: ToolPolicyConfig::default(),
             http_api_key: None,
             sync_dir: None,
@@ -351,6 +372,13 @@ mnemos:
 #   model: "text-embedding-3-small"
 #   api_key_env: OPENAI_API_KEY
 #   dim: 1536
+
+# Reranker for mnemos_search (off by default). Measured on the 122-question exam:
+# bge-reranker-v2-m3 over 50 candidates, 62 -> 71 correct; ~0.45 s on a GPU, ~3.6 s on CPU.
+# reranker:
+#   url: "http://127.0.0.1:8013/v1/rerank"   # local server with the /v1/rerank API
+#   # model: bge-m3                  # without url: in-process on CPU (mmarco | bge-m3)
+#   # pool: 50
 
 # LLM router — needed for chat, consolidation, and `mnemos ask`
 # llm:
