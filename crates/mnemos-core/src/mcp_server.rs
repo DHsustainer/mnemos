@@ -432,6 +432,18 @@ pub async fn agent_search(
     let mut seen = std::collections::HashSet::new();
     merged.retain(|(_, h)| seen.insert(bare_text(&h.text)));
     if let Some(r) = reranker {
+        // Al reranker solo le llegan documentos en la misma proporción que saldrán (un
+        // quinto). Si no, los documentos que el tope va a quitar igual ocupaban puestos
+        // del pool y dejaban fuera hechos y notas que respondían.
+        let pool_documents = (pool / 5).max(1);
+        let mut documents = 0usize;
+        merged.retain(|(_, h)| {
+            if !h.text.starts_with(mnemos::graph::DOCUMENT_PREFIX) {
+                return true;
+            }
+            documents += 1;
+            documents <= pool_documents
+        });
         merged.truncate(pool);
         merged = rerank::apply(&r, query, merged).await;
     }
@@ -536,9 +548,11 @@ mod rerank {
         }
     }
 
-    /// Candidatos que lee el reranker por defecto. Con menos, bge-reranker-v2-m3 empeora
-    /// el examen (20 → 55/122, 30 → 63, 50 → 71; sin reranker, 62).
-    pub const DEFAULT_POOL: usize = 50;
+    /// Candidatos que lee el reranker por defecto. Medido con bge-reranker-v2-m3 sobre el
+    /// examen de 122 preguntas (con los documentos del pool ya limitados a un quinto): 50 →
+    /// 67 aciertos (0,57 s), 80 → 72 (0,83 s), 120 → 73 (1,16 s). Con menos de 50 empeora
+    /// incluso respecto a no reordenar (20 → 55, sin reranker 62).
+    pub const DEFAULT_POOL: usize = 80;
 
     static CONFIG: std::sync::OnceLock<Option<crate::config::RerankerConfig>> =
         std::sync::OnceLock::new();

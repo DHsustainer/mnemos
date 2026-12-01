@@ -28,6 +28,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     no lo arregla (64–66).
   - Menos candidatos empeora: con bge, 20 → 55 y 30 → 63.
   - Los trozos de documentos siguen sin compensar con reranker: 71 → 66.
+- **Pool de 80 candidatos y con los documentos limitados a un quinto** antes de
+  reordenar. Antes se cortaba a 50 contando documentos que el tope iba a quitar igual,
+  y dejaban fuera hechos y notas que respondían. Sobre otra copia (base del día, 65 con
+  reranker): 80 → 70; con las notas de la memoria de Claude partidas en trozos, 72; con
+  120 candidatos, 73 pero 1,16 s por búsqueda.
 
 ### Added — modelo de embeddings elegible: `multilingual-e5-small`
 - **`embedder: {kind: fastembed, model: e5-small}`** cambia el modelo local. Sin `model`
