@@ -7,6 +7,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added — la memoria de ficheros de Claude Code, al día y por trozos
+- **`mnemos memory claude-sync`** pone las memorias core al día con
+  `~/.claude/projects/*/memory/*.md`: cada nota se parte en trozos de hasta 450
+  caracteres (lo que lee el modelo de embeddings) con `[claude-memory/<tipo>] <nombre>: `
+  delante, y se guarda con `source_agent = claude-memory` y la ruta del fichero. Añade
+  los trozos nuevos, retira los que ya no salen y los de ficheros borrados, y sustituye
+  la importación entera de agosto de la misma nota. Sin `--apply` solo enseña lo que
+  haría. Una carpeta vacía o que falta no retira nada.
+- `claude_memory: {enabled: true}` hace que el daemon lo sincronice al arrancar y cada
+  hora (apagado por defecto).
+- Sobre una copia de la memoria real: 298 notas (solo 132 se habían importado) → 2 496
+  trozos en 22 s; el examen de 122 preguntas pasa de 72 a **104** aciertos (MRR 0,31 →
+  0,39). Ojo al leerlo: 58 preguntas se escribieron a partir de esas mismas notas (22 →
+  53); en las otras 64, de 50 a 51.
+
 ### Added — reranker experimental para `mnemos_search` (apagado por defecto)
 - Tras la búsqueda híbrida, un *cross-encoder* lee la pregunta junto a cada uno de los
   50 primeros candidatos y los reordena por si **responden**, no por si se parecen. Si

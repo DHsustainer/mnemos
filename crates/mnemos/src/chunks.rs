@@ -38,6 +38,13 @@ pub fn parent_id(chunk_id: &str) -> &str {
 /// encabezado viaje con lo que encabeza. Una línea más larga que un trozo se corta por
 /// palabras. Los trozos sin letras ni números (separadores, líneas de `---`) se descartan.
 pub fn split(body: &str) -> Vec<String> {
+    split_to(body, CHUNK_CHARS)
+}
+
+/// Como [`split`], con trozos de hasta `max` caracteres: para quien antepone a cada trozo
+/// una cabecera y necesita que el conjunto siga cabiendo en lo que lee el modelo.
+pub fn split_to(body: &str, max: usize) -> Vec<String> {
+    let max = max.max(1);
     let mut out: Vec<String> = Vec::new();
     let mut current = String::new();
     let push = |out: &mut Vec<String>, s: &mut String| {
@@ -49,11 +56,11 @@ pub fn split(body: &str) -> Vec<String> {
     };
     for line in body.lines() {
         let line = line.trim_end();
-        if line.chars().count() > CHUNK_CHARS {
+        if line.chars().count() > max {
             push(&mut out, &mut current);
             let mut piece = String::new();
             for word in line.split_whitespace() {
-                if piece.chars().count() + word.chars().count() + 1 > CHUNK_CHARS {
+                if piece.chars().count() + word.chars().count() + 1 > max {
                     push(&mut out, &mut piece);
                 }
                 if !piece.is_empty() {
@@ -64,7 +71,7 @@ pub fn split(body: &str) -> Vec<String> {
             push(&mut out, &mut piece);
             continue;
         }
-        if current.chars().count() + line.chars().count() + 1 > CHUNK_CHARS {
+        if current.chars().count() + line.chars().count() + 1 > max {
             push(&mut out, &mut current);
         }
         if !current.is_empty() {

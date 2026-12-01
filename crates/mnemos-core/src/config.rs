@@ -200,6 +200,32 @@ pub struct AppConfig {
     pub consolidation_chunk_chars: usize,
     #[serde(default)]
     pub backup: BackupConfig,
+    /// La memoria de ficheros de Claude Code dentro de Mnemos (ver `mnemos::claude_memory`).
+    #[serde(default, skip_serializing_if = "ClaudeMemoryConfig::is_default")]
+    pub claude_memory: ClaudeMemoryConfig,
+}
+
+/// Sincronizar `~/.claude/projects/*/memory/*.md` con las memorias core, por trozos. El
+/// daemon lo hace al arrancar y cada hora. Apagado por defecto: `mnemos memory
+/// claude-sync` enseña antes qué haría.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClaudeMemoryConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Otra carpeta de proyectos; sin ella, `~/.claude/projects`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<PathBuf>,
+}
+
+impl ClaudeMemoryConfig {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// La carpeta que se lee, si hay alguna.
+    pub fn resolved_dir(&self) -> Option<PathBuf> {
+        self.dir.clone().or_else(mnemos::claude_memory::default_dir)
+    }
 }
 
 fn default_chunk_chars() -> usize {
@@ -231,6 +257,7 @@ impl Default for AppConfig {
             consolidate_on_battery: false,
             consolidation_chunk_chars: default_chunk_chars(),
             backup: BackupConfig::default(),
+            claude_memory: ClaudeMemoryConfig::default(),
         }
     }
 }
@@ -372,6 +399,11 @@ mnemos:
 #   model: "text-embedding-3-small"
 #   api_key_env: OPENAI_API_KEY
 #   dim: 1536
+
+# Keep Claude Code's file memory (~/.claude/projects/*/memory) in sync as core memories,
+# split into chunks the search reads whole. Preview first: `mnemos memory claude-sync`.
+# claude_memory:
+#   enabled: true
 
 # Reranker for mnemos_search (off by default). Measured on the 122-question exam:
 # bge-reranker-v2-m3 over 50 candidates, 62 -> 71 correct; ~0.45 s on a GPU, ~3.6 s on CPU.

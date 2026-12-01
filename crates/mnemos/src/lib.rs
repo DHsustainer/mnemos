@@ -10,6 +10,7 @@ pub mod backup;
 pub mod brain;
 pub mod chunks;
 pub mod cipher;
+pub mod claude_memory;
 pub mod cold;
 pub mod config;
 pub mod consolidator;

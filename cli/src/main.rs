@@ -404,6 +404,17 @@ enum MemoryOp {
         #[arg(long)]
         apply: bool,
     },
+    /// Pone al día las memorias core con la memoria de ficheros de Claude Code
+    /// (`~/.claude/projects/*/memory/*.md`), partida en trozos. Sin `--apply` solo enseña
+    /// lo que haría.
+    ClaudeSync {
+        /// Escribe de verdad.
+        #[arg(long)]
+        apply: bool,
+        /// Otra carpeta de proyectos (por defecto la del config o `~/.claude/projects`).
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+    },
     /// Repasa los hechos con el filtro de validez: retira los que no dicen nada (el
     /// objeto repite el predicado, el predicado es un nombre de campo, narran lo que
     /// hizo el asistente) y repara los que tienen la frase entera en el predicado. Sin
@@ -1080,6 +1091,32 @@ async fn main() -> Result<()> {
                         );
                     }
                 }
+                MemoryOp::ClaudeSync { apply, dir } => {
+                    let Some(dir) = dir.or_else(|| config.claude_memory.resolved_dir()) else {
+                        anyhow::bail!("no hay ~/.claude/projects; pasa --dir");
+                    };
+                    let r = mnemos::claude_memory::sync(&store, &dir, apply).await?;
+                    for (path, added, removed) in r.changed.iter().take(30) {
+                        println!("  +{added:<3} −{removed:<3} {path}");
+                    }
+                    if r.changed.len() > 30 {
+                        println!("  … y {} ficheros más", r.changed.len() - 30);
+                    }
+                    let verb = if apply {
+                        ""
+                    } else {
+                        " (nada escrito: repite con --apply)"
+                    };
+                    println!(
+                        "\n{} notas en {}: {} trozos nuevos, {} retirados, {} iguales; {} memorias de la importación antigua sustituidas{verb}",
+                        r.notes,
+                        dir.display(),
+                        r.added,
+                        r.removed,
+                        r.unchanged,
+                        r.legacy_removed
+                    );
+                }
                 MemoryOp::Clean { apply, all } => {
                     use mnemos::CleanOutcome;
                     let actions = store.clean_facts(apply).await?;
@@ -1218,6 +1255,7 @@ async fn main() -> Result<()> {
             let embed_server = app.spawn_embed_server().await;
             let _reindex = app.spawn_stale_reindex();
             let _chunks = app.spawn_chunk_backfill();
+            let _claude_memory = app.spawn_claude_memory_sync();
             println!("mnemos daemon running (consolidator + second-brain) — Ctrl-C to stop");
             if embed_server.is_some() {
                 println!(

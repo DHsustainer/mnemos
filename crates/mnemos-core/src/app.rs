@@ -183,6 +183,32 @@ impl App {
         }))
     }
 
+    /// Sincroniza la memoria de ficheros de Claude Code (ver `mnemos::claude_memory`) al
+    /// arrancar y cada hora, si el config lo pide.
+    pub fn spawn_claude_memory_sync(&self) -> Option<JoinHandle<()>> {
+        if !self.config.claude_memory.enabled {
+            return None;
+        }
+        let dir = self.config.claude_memory.resolved_dir()?;
+        let store = self.store.clone();
+        Some(tokio::spawn(async move {
+            loop {
+                match mnemos::claude_memory::sync(&store, &dir, true).await {
+                    Ok(r) if r.added + r.removed + r.legacy_removed > 0 => tracing::info!(
+                        notas = r.notes,
+                        añadidos = r.added,
+                        retirados = r.removed,
+                        importacion_antigua = r.legacy_removed,
+                        "memoria de claude sincronizada"
+                    ),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("memoria de claude: {e}"),
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        }))
+    }
+
     /// Vectoriza por trozos los documentos que aún no los tienen (ver
     /// `mnemos::chunks`), en lotes pequeños y **solo con el cargador puesto**: son miles
     /// de vectores la primera vez. Los documentos nuevos o cambiados ya se trocean al
