@@ -46,8 +46,11 @@ pub async fn watch(
         let mut watcher = watcher;
         while let Some(ev) = raw_rx.recv().await {
             for path in ev.paths {
+                if !indexer.in_scope(&path) {
+                    continue;
+                }
                 if matches!(ev.kind, EventKind::Create(_)) && path.is_dir() {
-                    if !indexer.ignored(&path) {
+                    if !indexer.skips_dir(&path) {
                         watch_tree(&mut watcher, &indexer, &path);
                         index_tree(&indexer, &path, &event_tx).await;
                     }
@@ -84,10 +87,19 @@ pub async fn watch(
 /// Directorios de un árbol que hay que vigilar: todos menos los ignorados y lo que
 /// cuelga de ellos. Separado para poder probarlo sin inotify.
 pub fn dirs_to_watch(indexer: &Indexer, root: &Path) -> Vec<PathBuf> {
+    // Un fichero suelto se vigila a través de su carpeta (sin bajar a ella): así se ven
+    // también los guardados atómicos, que sustituyen el fichero por otro. `in_scope`
+    // filtra lo demás de esa carpeta.
+    if root.is_file() {
+        return root
+            .parent()
+            .map(|p| vec![p.to_path_buf()])
+            .unwrap_or_default();
+    }
     WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| !(e.file_type().is_dir() && indexer.ignored(e.path())))
+        .filter_entry(|e| !(e.file_type().is_dir() && indexer.skips_dir(e.path())))
         .flatten()
         .filter(|e| e.file_type().is_dir())
         .map(|e| e.into_path())

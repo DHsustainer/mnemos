@@ -289,3 +289,31 @@ mod tests {
         assert!(c.content.chars().count() < MAX_EPISODE_CHARS + 50);
     }
 }
+
+/// `<cliente>:<sesión>`. Si la sesión ya trae ese prefijo no se duplica, y sin cliente se
+/// deja tal cual.
+pub fn qualified_session(client: Option<&str>, session: &str) -> String {
+    match client.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) if !session.starts_with(&format!("{c}:")) => format!("{c}:{session}"),
+        _ => session.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod qualified_session_tests {
+    use super::qualified_session;
+
+    #[test]
+    fn each_agent_gets_its_own_sessions() {
+        assert_eq!(
+            qualified_session(Some("opencode"), "ses_1"),
+            "opencode:ses_1"
+        );
+        assert_eq!(
+            qualified_session(Some("hermes"), "hermes:abc"),
+            "hermes:abc"
+        );
+        assert_eq!(qualified_session(None, "default"), "default");
+        assert_eq!(qualified_session(Some(" "), "x"), "x");
+    }
+}

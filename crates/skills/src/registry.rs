@@ -99,6 +99,7 @@ impl RegistryClient {
     }
 
     pub fn install(&self, id: &str) -> Result<PathBuf> {
+        check_id(id)?;
         let index = self.read_index()?;
         let entry = index
             .skills
@@ -124,6 +125,7 @@ impl RegistryClient {
     }
 
     pub fn installed_manifest(&self, id: &str) -> Result<SkillManifest> {
+        check_id(id)?;
         let path = self.install_dir.join(id).join("SKILL.md");
         let skill = crate::loader::load_skill(&path)?;
         Ok(skill.manifest)
@@ -168,6 +170,7 @@ impl RegistryClient {
     }
 
     pub fn uninstall(&self, id: &str) -> Result<()> {
+        check_id(id)?;
         let path = self.install_dir.join(id);
         if path.exists() {
             std::fs::remove_dir_all(&path)?;
@@ -177,6 +180,27 @@ impl RegistryClient {
 
     pub fn is_installed(&self, id: &str) -> bool {
         self.install_dir.join(id).join("SKILL.md").exists()
+    }
+}
+
+/// Un id de skill es `nombre` o `espacio/nombre`: segmentos de letras, números, `.`,
+/// `_` y `-`, que no empiezan por punto.
+///
+/// El id llega de la interfaz y del CLI y se une a una ruta. Sin esta comprobación,
+/// `uninstall("../..")` hacía `remove_dir_all` del directorio de datos de Mnemos, y un
+/// id absoluto (`/home/u`) sustituía la ruta entera: `Path::join` descarta lo anterior.
+fn check_id(id: &str) -> Result<()> {
+    let segment_ok = |seg: &str| {
+        !seg.is_empty()
+            && !seg.starts_with('.')
+            && seg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    if id.len() <= 200 && id.split('/').count() <= 3 && id.split('/').all(segment_ok) {
+        Ok(())
+    } else {
+        Err(Error::NotFound(format!("id de skill no válido: {id:?}")))
     }
 }
 

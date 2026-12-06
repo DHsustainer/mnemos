@@ -68,3 +68,39 @@ fn copy_dir(src: &std::path::Path, dst: &std::path::Path) {
         }
     }
 }
+
+/// Un id con `..` o absoluto no puede salir de la carpeta de skills: antes,
+/// `uninstall("../..")` borraba el directorio de datos entero.
+#[test]
+fn an_id_cannot_escape_the_install_dir() {
+    let root = tempfile::tempdir().unwrap();
+    let install = root.path().join("data").join("skills");
+    std::fs::create_dir_all(&install).unwrap();
+    let outside = root.path().join("data").join("mnemos.db");
+    std::fs::write(&outside, b"la memoria").unwrap();
+    let victim = root.path().join("victima");
+    std::fs::create_dir_all(&victim).unwrap();
+
+    let reg = RegistryClient::new("unused", root.path().join("cache"), install.clone());
+    for id in [
+        "..",
+        "../..",
+        "../../victima",
+        victim.to_str().unwrap(),
+        "a/../b",
+        "a//b",
+        "/a",
+        "a/b/c/d",
+        "",
+        ".oculto",
+    ] {
+        assert!(reg.uninstall(id).is_err(), "{id:?} debería rechazarse");
+        assert!(reg.install(id).is_err(), "{id:?} debería rechazarse");
+    }
+    assert!(outside.exists() && victim.exists() && install.exists());
+
+    // Un id normal sigue funcionando.
+    std::fs::create_dir_all(install.join("yo").join("mi-skill_1.0")).unwrap();
+    reg.uninstall("yo/mi-skill_1.0").unwrap();
+    assert!(!install.join("yo").join("mi-skill_1.0").exists());
+}

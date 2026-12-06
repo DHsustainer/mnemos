@@ -193,6 +193,22 @@ impl ColdStore {
         })
     }
 
+    /// Id de la memoria core con este contenido, si la hay (misma clave que `put_core*`).
+    pub async fn id_for_content(&self, content: &str) -> Result<Option<String>> {
+        let content = crate::redact::redact_owned(content);
+        self.find_by_content_hash(&content_hash(&content)).await
+    }
+
+    /// Si ya hay una memoria core con este contenido (tras redactarlo, igual que al
+    /// guardar). Es la misma clave con la que `put_core*` deduplica.
+    pub async fn has_content(&self, content: &str) -> Result<bool> {
+        let content = crate::redact::redact_owned(content);
+        Ok(self
+            .find_by_content_hash(&content_hash(&content))
+            .await?
+            .is_some())
+    }
+
     async fn find_by_content_hash(&self, hash: &str) -> Result<Option<String>> {
         let row: Option<(String,)> =
             sqlx::query_as("SELECT id FROM core_memories WHERE content_hash = ?1")
@@ -236,8 +252,10 @@ impl ColdStore {
             .collect())
     }
 
+    /// Todas las memorias core (de una categoría, o todas). Como `WarmStore::all`, cortaba
+    /// en 1000 sin decirlo y el export perdía el resto. `LIMIT -1` es «sin límite» en SQLite.
     pub async fn list_core(&self, category: Option<&str>) -> Result<Vec<CoreMemory>> {
-        self.list_core_page(category, 1000, 0).await
+        self.list_core_page(category, -1, 0).await
     }
 
     pub async fn list_core_page(

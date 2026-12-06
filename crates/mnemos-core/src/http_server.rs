@@ -3,15 +3,17 @@
 //! Gemini, n8n, a Cursor on another machine…).
 //!
 //! Start with `mnemos serve [--port 3001] [--host 127.0.0.1]`.
-//! Optional authentication via `X-Api-Key: <key>` or `Authorization: Bearer <key>`
-//! (both accepted everywhere — remote MCP clients only know how to send Bearer).
-//! Optional rate limiting via `--rate-limit` (requests per minute per API key).
+//! Authentication via `X-Api-Key: <key>` or `Authorization: Bearer <key>` (both accepted
+//! everywhere — remote MCP clients only know how to send Bearer). Without a key the
+//! server only answers on loopback, and only to requests that do not come from a web
+//! page or through a foreign hostname (see [`guard_mw`]).
+//! Optional rate limiting via `--rate-limit` (requests per minute).
 //!
 //! Middleware stack (outer → inner):
 //!   TraceLayer  — per-request span (method, path, status, latency)
-//!   CorsLayer   — permissive CORS so browser clients work out of the box
-//!   rate_limit  — sliding-window per-key limiter on /v1/* and /mcp (bypasses /health)
-//!   check_auth  — API-key guard on /v1/* and /mcp handlers
+//!   CorsLayer   — any origin with a key; only loopback origins without one
+//!   guard       — Host/Origin check, then API key, then rate limit, on /v1/* and /mcp
+//!   check_auth  — API-key guard repeated in each handler
 //!
 //! Routes:
 //!   POST /mcp              — MCP Streamable HTTP transport (stateless JSON-RPC)
@@ -53,7 +55,10 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tower_http::{cors::CorsLayer, trace::TraceLayer};
+use tower_http::{
+    cors::{AllowOrigin, Any, CorsLayer},
+    trace::TraceLayer,
+};
 
 // ── shared state ──────────────────────────────────────────────────────────────
 
@@ -101,30 +106,132 @@ impl RateLimiter {
     }
 }
 
-// ── rate limit middleware ─────────────────────────────────────────────────────
+// ── guard middleware ──────────────────────────────────────────────────────────
 
-/// Applied via `route_layer` so it runs only on matched /v1/* routes.
-/// Rate limit key = the provided X-Api-Key value (or "$unauth" when absent).
-/// /health is registered outside the route_layer and is never rate-limited.
-async fn rate_limit_mw(State(s): State<S>, req: Request, next: Next) -> Response {
-    let Some(rl) = s.0.rate_limiter.as_ref() else {
-        return next.run(req).await;
-    };
-    let key = req
-        .headers()
-        .get("x-api-key")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("$unauth")
-        .to_string();
-    if rl.check(&key) {
-        next.run(req).await
+/// Mensajes de un lote MCP como mucho. Sin tope, un solo POST podía pedir miles de
+/// operaciones seguidas.
+const MAX_MCP_BATCH: usize = 100;
+
+/// `true` si `host` (con o sin puerto) es esta máquina.
+fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim();
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
     } else {
+        host.rsplit_once(':')
+            .filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit()))
+            .map_or(host, |(h, _)| h)
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// `true` si `origin` (`http://localhost:5173`) es una página servida desde esta máquina.
+fn is_loopback_origin(origin: &str) -> bool {
+    origin
+        .split_once("://")
+        .is_some_and(|(_, rest)| is_loopback_host(rest.split('/').next().unwrap_or("")))
+}
+
+/// Compara dos claves sin que el tiempo que tarda delate cuántos caracteres coinciden.
+fn same_key(presented: &str, expected: &str) -> bool {
+    let (a, b) = (presented.as_bytes(), expected.as_bytes());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        diff |= usize::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
+    }
+    diff == 0
+}
+
+/// Sin clave, ¿puede pasar esta petición? Solo si no llega de una página web ajena ni
+/// a través de un nombre que no es esta máquina.
+///
+/// Un servidor sin clave en `127.0.0.1` no está «solo al alcance del usuario»: cualquier
+/// página abierta en su navegador puede pedirle cosas. Antes, con CORS abierto del todo,
+/// un `fetch('http://127.0.0.1:3001/v1/export')` desde cualquier web devolvía la memoria
+/// entera, y un POST escribía hechos en ella.
+///
+/// - `Origin` ajeno: lo manda el navegador en toda petición entre sitios. Se rechaza.
+/// - `Host` ajeno: es lo que delata un DNS rebinding (la página es de `evil.com`, que
+///   de pronto resuelve a 127.0.0.1; el navegador cree que es el mismo sitio y no manda
+///   `Origin`, pero `Host` sigue diciendo `evil.com`).
+///
+/// Sin cabecera `Host` no hay navegador que valga (HTTP/1.1 la exige), así que pasa.
+fn open_request_is_local(headers: &HeaderMap) -> bool {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    if header("host").is_some_and(|h| !is_loopback_host(h)) {
+        return false;
+    }
+    if header("origin").is_some_and(|o| !is_loopback_origin(o)) {
+        return false;
+    }
+    !header("sec-fetch-site").is_some_and(|s| s.eq_ignore_ascii_case("cross-site"))
+}
+
+/// Guarda de `/v1/*` y `/mcp`: procedencia, clave y límite, en ese orden.
+///
+/// El límite va **después** de la clave. Antes iba delante y contaba por el valor crudo
+/// de `X-Api-Key`: cada clave inventada abría un cubo nuevo —memoria sin tope, y un
+/// atacante esquivaba el límite cambiando de clave—, y quien mandaba la suya por
+/// `Authorization: Bearer` compartía cubo con todos los no autenticados. Ahora hay dos
+/// cubos: el de quien se ha identificado y el de los intentos fallidos.
+async fn guard_mw(State(s): State<S>, req: Request, next: Next) -> Response {
+    let limited = || {
         (
             StatusCode::TOO_MANY_REQUESTS,
             [("Retry-After", "60")],
             Json(json!({ "error": "rate limit exceeded — try again in 60s" })),
         )
             .into_response()
+    };
+    let allowed = |bucket: &str| s.0.rate_limiter.as_ref().is_none_or(|rl| rl.check(bucket));
+    match &s.0.api_key {
+        None => {
+            if !open_request_is_local(req.headers()) {
+                return api_err(
+                    StatusCode::FORBIDDEN,
+                    "this server has no API key, so it only answers local, same-site requests. \
+                     Set http_api_key (or MNEMOS_HTTP_KEY) to use it from a browser or another host",
+                )
+                .into_response();
+            }
+            if !allowed("$open") {
+                return limited();
+            }
+        }
+        Some(key) => {
+            if !presented_key(req.headers()).is_some_and(|k| same_key(k, key)) {
+                // Los intentos fallidos tienen su propio cubo: probar claves también
+                // se agota, sin gastar el cupo de quien sí la tiene.
+                if !allowed("$bad") {
+                    return limited();
+                }
+                return api_err(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid or missing API key (X-Api-Key or Authorization: Bearer)",
+                )
+                .into_response();
+            }
+            if !allowed("$key") {
+                return limited();
+            }
+        }
+    }
+    next.run(req).await
+}
+
+/// CORS según haya clave. Con clave, cualquier origen: la clave es la que protege, y un
+/// cliente web legítimo la manda. Sin clave, solo páginas servidas desde esta máquina.
+fn cors(has_key: bool) -> CorsLayer {
+    let layer = CorsLayer::new().allow_methods(Any).allow_headers(Any);
+    if has_key {
+        layer.allow_origin(Any)
+    } else {
+        layer.allow_origin(AllowOrigin::predicate(|origin, _| {
+            origin.to_str().is_ok_and(is_loopback_origin)
+        }))
     }
 }
 
@@ -163,7 +270,7 @@ fn presented_key(headers: &HeaderMap) -> Option<&str> {
 
 fn check_auth(state: &S, headers: &HeaderMap) -> Result<(), ApiErr> {
     if let Some(key) = &state.0.api_key {
-        if presented_key(headers) != Some(key.as_str()) {
+        if !presented_key(headers).is_some_and(|k| same_key(k, key)) {
             return Err(api_err(
                 StatusCode::UNAUTHORIZED,
                 "invalid or missing API key (X-Api-Key or Authorization: Bearer)",
@@ -217,6 +324,17 @@ pub async fn run(
     Ok(())
 }
 
+/// Escuchar fuera de esta máquina sin clave es dejar la memoria abierta a la red.
+pub fn require_key_off_loopback(host: &str, api_key: Option<&str>) -> crate::Result<()> {
+    if is_loopback_host(host) || api_key.is_some_and(|k| !k.trim().is_empty()) {
+        return Ok(());
+    }
+    Err(crate::error::Error::Other(format!(
+        "no se sirve en {host} sin clave: cualquiera en la red leería y escribiría la \
+         memoria. Pon `http_api_key` en el config (o MNEMOS_HTTP_KEY), o usa 127.0.0.1"
+    )))
+}
+
 /// Start the HTTP server. Blocks until SIGTERM / Ctrl-C.
 ///
 /// - `api_key`: when `Some`, `/v1/*` and `/mcp` require the key
@@ -229,6 +347,7 @@ pub async fn serve(
     api_key: Option<String>,
     rate_limit_rpm: Option<u32>,
 ) -> crate::Result<()> {
+    require_key_off_loopback(host, api_key.as_deref())?;
     let state = build_state_with_health(store, health, api_key, rate_limit_rpm);
     let listener = bind(host, port).await?;
     if let Some(rpm) = rate_limit_rpm {
@@ -293,13 +412,13 @@ pub fn build_router(state: S) -> axum::Router {
         .route("/mcp", post(mcp_post).get(mcp_get).delete(mcp_delete))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            rate_limit_mw,
+            guard_mw,
         ));
 
     Router::new()
         .route("/health", get(health))
         .merge(v1)
-        .layer(CorsLayer::permissive())
+        .layer(cors(state.0.api_key.is_some()))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -350,6 +469,13 @@ async fn mcp_post(State(s): State<S>, headers: HeaderMap, body: axum::body::Byte
 
     match parsed {
         Value::Array(msgs) => {
+            if msgs.len() > MAX_MCP_BATCH {
+                return api_err(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    format!("batch too large: at most {MAX_MCP_BATCH} messages"),
+                )
+                .into_response();
+            }
             let mut out = Vec::with_capacity(msgs.len());
             for m in msgs {
                 if is_request(&m) {
@@ -927,7 +1053,8 @@ async fn consolidate_handler(State(s): State<S>, headers: HeaderMap) -> ApiResul
     Ok(Json(json!({
         "episodes_processed": report.episodes_processed,
         "facts_created": report.facts_created,
-        "episodes_purged": report.episodes_purged,
+        "episodes_archived": report.episodes_archived,
+        "facts_superseded": report.facts_superseded,
         "cores_promoted": report.cores_promoted,
     })))
 }

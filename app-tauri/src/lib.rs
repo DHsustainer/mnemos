@@ -969,6 +969,232 @@ async fn forget_fact(state: State<'_, AppState>, id: String) -> Result<(), Strin
     app.store.forget_fact(&id).await.map_err(|e| e.to_string())
 }
 
+// ─── Grafo de conocimiento ─────────────────────────────────────────────────────────────
+
+/// El grafo de entidades, proyectos y (opcional) documentos. Ver `mnemos::graph`.
+#[tauri::command]
+async fn graph_query(
+    state: State<'_, AppState>,
+    query: Option<mnemos::graph::GraphQuery>,
+) -> Result<mnemos::graph::KnowledgeGraph, String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store
+        .knowledge_graph(&query.unwrap_or_default())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// La ficha de una entidad o proyecto: sus hechos con la procedencia de cada uno.
+#[tauri::command]
+async fn entity_detail(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<mnemos::graph::EntityDetail>, String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store
+        .entity_detail(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Lo que la memoria creyó de una entidad y dejó de creer: las versiones pasadas de sus
+/// hechos, con el intervalo en que fueron verdad. `names` son los nombres con que
+/// aparece la entidad; la historia se busca por sujeto y se queda solo con los que, una
+/// vez normalizados, son exactamente uno de ellos («user» no arrastra «users table»).
+#[tauri::command]
+async fn entity_history(
+    state: State<'_, AppState>,
+    names: Vec<String>,
+) -> Result<Vec<mnemos::warm::HistoricFact>, String> {
+    let app = require(&*state.app.lock().await)?;
+    let wanted: std::collections::HashSet<String> =
+        names.iter().map(|n| mnemos::graph::normalize(n)).collect();
+    let mut out: Vec<mnemos::warm::HistoricFact> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for name in &names {
+        let rows = app
+            .store
+            .fact_history(Some(name), 200)
+            .await
+            .map_err(|e| e.to_string())?;
+        for h in rows {
+            if wanted.contains(&mnemos::graph::normalize(&h.subject)) && seen.insert(h.id.clone()) {
+                out.push(h);
+            }
+        }
+    }
+    out.sort_by(|a, b| b.valid_to.cmp(&a.valid_to));
+    Ok(out)
+}
+
+/// Fusiona `alias` dentro de `into`. Devuelve el id canónico resultante.
+#[tauri::command]
+async fn entity_merge(
+    state: State<'_, AppState>,
+    alias: String,
+    into: String,
+) -> Result<String, String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store
+        .aliases()
+        .set(&alias, &into)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Deshace una fusión. `true` si existía.
+#[tauri::command]
+async fn entity_unmerge(state: State<'_, AppState>, alias: String) -> Result<bool, String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store
+        .aliases()
+        .remove(&alias)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn entity_aliases(
+    state: State<'_, AppState>,
+) -> Result<Vec<mnemos::graph::EntityAlias>, String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store.aliases().list().await.map_err(|e| e.to_string())
+}
+
+/// Lo que aporta un cliente (Claude Code, Hermes…) a la memoria.
+#[derive(Serialize)]
+struct SourceContribution {
+    /// Prefijo del id de sesión (`claude-code:<uuid>` → `claude-code`).
+    client: String,
+    sessions: usize,
+    facts: usize,
+    last_seen: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Serialize)]
+struct MemorySources {
+    clients: Vec<SourceContribution>,
+    /// Documentos del segundo cerebro.
+    documents: usize,
+    /// Hechos sin sesión que no son documentos (anteriores a la procedencia, o del CLI).
+    unattributed_facts: usize,
+}
+
+/// Qué alimenta la memoria: cuánto viene de cada cliente y cuánto del segundo cerebro.
+/// Un cliente conectado por MCP que nunca aparece aquí está leyendo pero no grabando.
+#[tauri::command]
+async fn memory_sources(state: State<'_, AppState>) -> Result<MemorySources, String> {
+    let app = require(&*state.app.lock().await)?;
+    let sessions = app
+        .store
+        .sessions()
+        .list()
+        .await
+        .map_err(|e| e.to_string())?;
+    let facts = app.store.warm().all().await.map_err(|e| e.to_string())?;
+    let client_of = |session: &str| -> String {
+        session
+            .split_once(':')
+            .map(|(c, _)| c.to_string())
+            .unwrap_or_else(|| session.to_string())
+    };
+    let mut by: std::collections::BTreeMap<String, SourceContribution> = Default::default();
+    for s in &sessions {
+        let c = by
+            .entry(client_of(&s.id))
+            .or_insert_with(|| SourceContribution {
+                client: client_of(&s.id),
+                sessions: 0,
+                facts: 0,
+                last_seen: None,
+            });
+        c.sessions += 1;
+        c.last_seen = c.last_seen.max(Some(s.started_at));
+    }
+    let mut documents = 0;
+    let mut unattributed = 0;
+    for f in &facts {
+        if mnemos::graph::document_path(f).is_some() {
+            documents += 1;
+        } else if let Some(session) = f.source_session.as_deref() {
+            // Cuenta aunque la sesión ya se haya borrado: el hecho sigue diciendo de dónde vino.
+            by.entry(client_of(session))
+                .or_insert_with(|| SourceContribution {
+                    client: client_of(session),
+                    sessions: 0,
+                    facts: 0,
+                    last_seen: None,
+                })
+                .facts += 1;
+        } else {
+            unattributed += 1;
+        }
+    }
+    let mut clients: Vec<SourceContribution> = by.into_values().collect();
+    clients.sort_by(|a, b| b.facts.cmp(&a.facts).then(b.sessions.cmp(&a.sessions)));
+    Ok(MemorySources {
+        clients,
+        documents,
+        unattributed_facts: unattributed,
+    })
+}
+
+/// Hechos que el decay marcó para revisar.
+#[tauri::command]
+async fn facts_review(state: State<'_, AppState>) -> Result<Vec<mnemos::Fact>, String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store
+        .facts_needing_review()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Una contradicción que el juez propone: `old_id` sigue vigente hasta que la persona
+/// decida, y `by` es el hecho que lo contradice.
+#[derive(serde::Serialize)]
+struct SupersessionSuggestion {
+    old_id: String,
+    by: mnemos::Fact,
+}
+
+#[tauri::command]
+async fn supersession_suggestions(
+    state: State<'_, AppState>,
+) -> Result<Vec<SupersessionSuggestion>, String> {
+    let app = require(&*state.app.lock().await)?;
+    Ok(app
+        .store
+        .supersession_suggestions()
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(old_id, by)| SupersessionSuggestion { old_id, by })
+        .collect())
+}
+
+/// «Ya no es verdad»: el hecho sale de lo vigente y pasa a la historia, con lo que lo
+/// sustituyó. No se borra: se sabe que fue verdad y hasta cuándo.
+#[tauri::command]
+async fn fact_supersede(
+    state: State<'_, AppState>,
+    old_id: String,
+    new_id: String,
+) -> Result<(), String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store
+        .supersede_fact(&old_id, &new_id)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// «Sigue siendo cierto»: confianza a 1 y fuera de la cola de revisión.
+#[tauri::command]
+async fn fact_confirm(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let app = require(&*state.app.lock().await)?;
+    app.store.confirm_fact(&id).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn forget_core(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let app = require(&*state.app.lock().await)?;
@@ -1179,6 +1405,9 @@ pub fn run() {
             forget_core,
             memory_stats,
             consolidate_now,
+            entity_history,
+            supersession_suggestions,
+            fact_supersede,
             sessions_list,
             session_upsert,
             session_delete,
@@ -1201,6 +1430,14 @@ pub fn run() {
             mcp_client_uninstall,
             mcp_client_snippet,
             brain_graph_data,
+            graph_query,
+            entity_detail,
+            entity_merge,
+            entity_unmerge,
+            entity_aliases,
+            facts_review,
+            memory_sources,
+            fact_confirm,
             brain_create_note,
             brain_update_note,
             brain_delete_note,

@@ -203,6 +203,41 @@ async fn export_import_preserves_identity_and_time() {
     );
 }
 
+/// El export lleva **todo**, no una página. `warm.all()` y `list_core()` cortaban en 1000
+/// en silencio, así que un export —y con él cada `sync push` y cada copia por JSON— dejaba
+/// fuera lo más antiguo en cuanto la base pasaba de mil hechos o mil memorias. Ninguno de
+/// los tests de arriba lo veía: usan una docena de filas y el propio `snapshot` leía con
+/// el mismo tope.
+#[tokio::test]
+async fn export_carries_everything_past_one_thousand() {
+    const N: usize = 1_050;
+    let dir_a = TempDir::new().unwrap();
+    let a = open(&dir_a).await;
+    for i in 0..N {
+        a.learn_fact(&format!("entidad {i}"), "es", &format!("valor {i}"))
+            .await
+            .unwrap();
+        a.put_core("bulk", &format!("memoria número {i}"), 0.5)
+            .await
+            .unwrap();
+    }
+    assert_eq!(a.warm().count().await.unwrap() as usize, N);
+
+    let export = a.export().await.unwrap();
+    assert_eq!(export.facts.len(), N, "el export perdió hechos");
+    assert_eq!(
+        export.core_memories.len(),
+        N,
+        "el export perdió memorias core"
+    );
+
+    let dir_b = TempDir::new().unwrap();
+    let b = open(&dir_b).await;
+    b.import(export).await.unwrap();
+    assert_eq!(b.warm().count().await.unwrap() as usize, N);
+    assert_eq!(b.cold().count_core(None).await.unwrap() as usize, N);
+}
+
 /// Importar dos veces el mismo export no puede duplicar nada. Es exactamente lo que pasa
 /// en cada `mnemos sync pull`.
 #[tokio::test]
@@ -375,10 +410,10 @@ async fn valuable_memories_survive_the_gardening() {
     );
 }
 
-/// La consolidación solo puede purgar episodios **expirados**. Purgar uno vivo sería
-/// perder conversación que aún no se ha destilado.
+/// La consolidación solo toca episodios **expirados**. Uno vivo aún no se ha destilado:
+/// ni se archiva ni, por supuesto, desaparece.
 #[tokio::test]
-async fn consolidation_never_purges_live_episodes() {
+async fn consolidation_never_touches_live_episodes() {
     let dir = TempDir::new().unwrap();
     let store = open(&dir).await;
 
@@ -396,9 +431,21 @@ async fn consolidation_never_purges_live_episodes() {
         .await
         .unwrap();
 
-    let live = store.hot().recent("s1", 50).await.unwrap();
-    assert_eq!(live.len(), 1, "solo debía purgarse el episodio expirado");
-    assert_eq!(live[0].content, "esto es de ahora mismo");
+    let all = store.hot().recent("s1", 50).await.unwrap();
+    assert_eq!(all.len(), 2, "no se borra nada: el expirado se archiva");
+    let live = all
+        .iter()
+        .find(|e| e.content == "esto es de ahora mismo")
+        .unwrap();
+    assert!(
+        live.expires_at.is_some(),
+        "el vivo sigue pendiente de destilar"
+    );
+    let archived = all.iter().find(|e| e.content.contains("Daniel")).unwrap();
+    assert!(
+        archived.expires_at.is_none(),
+        "el destilado queda archivado"
+    );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -534,17 +581,17 @@ async fn consolidation_keeps_what_it_could_not_distill_even_when_it_distilled_so
         "el heurístico solo entiende uno de los tres"
     );
     assert_eq!(
-        report.episodes_purged, 1,
-        "solo puede borrarse el episodio que acabó dentro de un hecho"
+        report.episodes_archived, 1,
+        "solo se da por destilado el episodio que acabó dentro de un hecho"
+    );
+    assert_eq!(
+        store.hot().undistilled_count().await.unwrap(),
+        2,
+        "los dos que el sintetizador no supo resumir siguen esperando un ciclo posterior"
     );
 
     let quedan = store.hot().recent("default", 50).await.unwrap();
-    assert_eq!(
-        quedan.len(),
-        2,
-        "los dos que el sintetizador no supo resumir tienen que seguir ahí: {:?}",
-        quedan.iter().map(|e| &e.content).collect::<Vec<_>>()
-    );
+    assert_eq!(quedan.len(), 3, "y ninguno de los tres se ha borrado");
     assert!(quedan.iter().any(|e| e.content.contains("SQLite")));
     assert!(quedan.iter().any(|e| e.content.contains("develop")));
 }
@@ -583,4 +630,47 @@ async fn a_distilled_fact_cites_only_the_episode_it_came_from() {
             f.source_episodes.len()
         );
     }
+}
+
+/// Destilar no es borrar. Un hecho es un resumen, y el resumen pierde el matiz y el
+/// porqué; la conversación original tiene que seguir existiendo después de destilarse,
+/// para siempre, y sin volver a consolidarse en cada ciclo.
+#[tokio::test]
+async fn a_distilled_episode_is_archived_not_deleted() {
+    let dir = TempDir::new().unwrap();
+    let store = Mnemos::open(MnemosConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 64,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let mut ep = Episode::new("s1", Role::User, "I prefer tabs over spaces");
+    ep.created_at = chrono::Utc::now() - chrono::Duration::days(30);
+    // Creado hace 30 días: con el TTL por defecto (7) ya caducó y entra en el ciclo.
+    store.hot().append(ep).await.unwrap();
+
+    let first = Consolidator::new(store.clone(), HeuristicSynthesizer)
+        .run_once()
+        .await
+        .unwrap();
+    assert_eq!(first.facts_created, 1);
+    assert_eq!(first.episodes_archived, 1);
+
+    let kept = store.hot().recent("s1", 10).await.unwrap();
+    assert_eq!(kept.len(), 1, "la conversación original debe seguir ahí");
+    assert_eq!(kept[0].content, "I prefer tabs over spaces");
+    assert!(kept[0].expires_at.is_none(), "archivado: ya no caduca");
+    assert_eq!(store.hot().archived_count().await.unwrap(), 1);
+    assert_eq!(store.hot().undistilled_count().await.unwrap(), 0);
+
+    // Ni el siguiente ciclo lo vuelve a procesar, ni la purga explícita de lo expirado
+    // se lo lleva.
+    let second = Consolidator::new(store.clone(), HeuristicSynthesizer)
+        .run_once()
+        .await
+        .unwrap();
+    assert_eq!(second.episodes_processed, 0);
+    assert_eq!(store.hot().purge_expired().await.unwrap(), 0);
+    assert_eq!(store.hot().recent("s1", 10).await.unwrap().len(), 1);
 }

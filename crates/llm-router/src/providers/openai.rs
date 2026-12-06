@@ -24,7 +24,7 @@ impl OpenAiProvider {
         Ok(Self {
             api_key,
             base_url: cfg.base_url.unwrap_or_else(|| DEFAULT_BASE.to_string()),
-            client: reqwest::Client::new(),
+            client: super::http_client(),
         })
     }
 }

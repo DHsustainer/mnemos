@@ -6,7 +6,9 @@
 //!
 //! Plus session bookkeeping and per-session skill activation.
 
+pub mod backup;
 pub mod brain;
+pub mod chunks;
 pub mod cipher;
 pub mod cold;
 pub mod config;
@@ -14,8 +16,11 @@ pub mod consolidator;
 pub mod embed_ipc;
 pub mod embeddings;
 pub mod error;
+pub mod fsperm;
+pub mod graph;
 pub mod hot;
 pub mod keyguard;
+pub mod keystore;
 pub mod recall;
 pub mod redact;
 pub mod sessions;
@@ -26,6 +31,7 @@ pub mod types;
 #[cfg(feature = "fastembed")]
 pub mod unigram;
 pub mod user_model;
+pub mod validity;
 pub mod warm;
 
 pub mod vec;
@@ -38,8 +44,8 @@ pub use error::{Error, Result};
 pub use recall::{Recall, RecallOptions, RecallStats};
 pub use sessions::SessionStore;
 pub use store::{
-    ImportReport, Mnemos, MnemosExport, MnemosStats, RedactReport, ReindexReport, SemHit,
-    CORE_COLLECTION, FACTS_COLLECTION,
+    CleanAction, CleanOutcome, ImportReport, Mnemos, MnemosExport, MnemosStats, RedactReport,
+    ReindexReport, SemHit, CORE_COLLECTION, FACTS_COLLECTION, SCHEMA_VERSION,
 };
 pub use tier::{Heat, HeatDecayReport, HeatStore};
 pub use tombstone::Tombstone;

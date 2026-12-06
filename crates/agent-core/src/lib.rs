@@ -20,4 +20,4 @@ pub use agent::{
 };
 pub use context::extract_keywords;
 pub use error::{Error, Result};
-pub use synthesizer::LlmSynthesizer;
+pub use synthesizer::{LlmSynthesizer, DEFAULT_CHUNK_CHARS};

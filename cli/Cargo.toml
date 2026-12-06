@@ -9,7 +9,11 @@ name = "mnemos"
 path = "src/main.rs"
 
 [features]
-default = []
+# `fastembed` va por defecto: el binario de este crate es el de producción, y un
+# `cargo build` a secas lo dejaba sin embeddings sin ningún error —la búsqueda pasaba a
+# ser solo por palabras hasta que alguien miraba `mnemos doctor`—. Quien lo quiera sin
+# ONNX lo pide con `--no-default-features`.
+default = ["fastembed"]
 # Embeddings locales ONNX. Sin esto el binario **no puede** hacer búsqueda semántica
 # aunque el config la pida: solo avisa y degrada a keyword. Hasta ahora no existía este
 # passthrough, así que los binarios publicados no podían llevarla ni queriendo — había
@@ -33,7 +37,8 @@ agent-core.workspace = true
 llm-router.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
+serde_yaml.workspace = true
+chrono.workspace = true
 
 [dev-dependencies]
-serde_yaml.workspace = true
 tempfile = "3"

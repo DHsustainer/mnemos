@@ -115,38 +115,67 @@ impl HotStore {
     /// `created_at` alone would hand the synthesizer the same permanently-unextractable
     /// backlog every time and never reach today's episodes.
     pub async fn expired_batch(&self, limit: i64) -> Result<Vec<Episode>> {
+        self.expired_batch_capped(limit, 0).await
+    }
+
+    /// Como [`expired_batch`](Self::expired_batch), dejando fuera los episodios con los
+    /// que el modelo ya falló `max_attempts` veces (0 = sin tope). No había tope: un
+    /// episodio que el modelo no sabía leer se le volvía a dar cada hora para siempre.
+    /// Apartado no es borrado: el episodio sigue en la base, solo deja de gastar GPU.
+    pub async fn expired_batch_capped(
+        &self,
+        limit: i64,
+        max_attempts: i64,
+    ) -> Result<Vec<Episode>> {
         let now = Utc::now();
         let rows = sqlx::query_as::<_, EpisodeRow>(
             "SELECT id, session_id, role, content, metadata, created_at, expires_at
              FROM episodes WHERE expires_at IS NOT NULL AND expires_at < ?1
+               AND (?3 <= 0 OR consolidation_attempts < ?3)
              ORDER BY consolidation_attempts ASC, created_at ASC LIMIT ?2",
         )
         .bind(now)
         .bind(limit)
+        .bind(max_attempts)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(|r| self.decrypt_episode(r)).collect())
     }
 
-    /// Delete exactly these episodes, whatever their expiry.
+    /// Archiva estos episodios: ya destilados, dejan de caducar y se quedan para siempre.
     ///
-    /// The consolidator purges by id instead of by expiry so it can only ever delete
-    /// episodes it actually distilled. `purge_expired` deletes everything expired,
-    /// including episodes past the batch limit that no synthesizer ever saw.
-    pub async fn purge_ids(&self, ids: &[String]) -> Result<u64> {
-        let mut removed = 0u64;
-        // Chunked to stay under SQLite's bound-parameter ceiling, which
-        // `consolidation_batch` is free to exceed.
+    /// Antes se borraban aquí. Pero un hecho es un resumen, y resumir pierde: el matiz, el
+    /// porqué de una decisión, lo que el sintetizador no supo ver. Mnemos guarda la
+    /// conversación original y el resumen al lado, como un diario y su índice. Sin
+    /// `expires_at`, el episodio queda fuera de la consolidación y de `purge_expired`;
+    /// solo un borrado explícito del usuario (`sessions().delete`) lo elimina.
+    pub async fn archive_ids(&self, ids: &[String]) -> Result<u64> {
+        let now = Utc::now();
+        let mut archived = 0u64;
+        // Por trozos, para no pasar el límite de parámetros de SQLite, que
+        // `consolidation_batch` puede superar.
         for chunk in ids.chunks(500) {
             let placeholders = vec!["?"; chunk.len()].join(",");
-            let sql = format!("DELETE FROM episodes WHERE id IN ({placeholders})");
-            let mut q = sqlx::query(&sql);
+            let sql = format!(
+                "UPDATE episodes SET expires_at = NULL, distilled_at = ?
+                 WHERE id IN ({placeholders})"
+            );
+            let mut q = sqlx::query(&sql).bind(now);
             for id in chunk {
                 q = q.bind(id);
             }
-            removed += q.execute(&self.pool).await?.rows_affected();
+            archived += q.execute(&self.pool).await?.rows_affected();
         }
-        Ok(removed)
+        Ok(archived)
+    }
+
+    /// Episodios ya destilados y archivados.
+    pub async fn archived_count(&self) -> Result<i64> {
+        let (n,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM episodes WHERE distilled_at IS NOT NULL")
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(n)
     }
 
     /// Record that these episodes were run through the synthesizer and yielded nothing.
@@ -179,18 +208,41 @@ impl HotStore {
         Ok(n)
     }
 
-    /// Delete every expired episode, distilled or not.
-    ///
-    /// This is the explicit user-driven purge (`memory_prune`, `mnemos memory` tooling).
-    /// The consolidator must not use it — see `purge_ids`.
-    pub async fn purge_expired(&self) -> Result<u64> {
-        let now = Utc::now();
-        let r =
-            sqlx::query("DELETE FROM episodes WHERE expires_at IS NOT NULL AND expires_at < ?1")
-                .bind(now)
-                .execute(&self.pool)
-                .await?;
+    /// Episodios apartados por haber agotado los intentos de destilado.
+    pub async fn parked_count(&self, max_attempts: i64) -> Result<i64> {
+        if max_attempts <= 0 {
+            return Ok(0);
+        }
+        let (n,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM episodes
+             WHERE expires_at IS NOT NULL AND consolidation_attempts >= ?1",
+        )
+        .bind(max_attempts)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(n)
+    }
+
+    /// Devuelve a la cola los episodios apartados: el siguiente ciclo los reintenta.
+    pub async fn retry_parked(&self) -> Result<u64> {
+        let r = sqlx::query(
+            "UPDATE episodes SET consolidation_attempts = 0
+             WHERE expires_at IS NOT NULL AND consolidation_attempts > 0",
+        )
+        .execute(&self.pool)
+        .await?;
         Ok(r.rows_affected())
+    }
+
+    /// Ya no borra nada; se conserva para no romper a quien lo llama.
+    ///
+    /// Borraba todo episodio caducado, y «caducado» es justo lo que **espera** destilado:
+    /// lo ya destilado se archiva sin caducidad. Con el modelo caído unos días, un
+    /// `memory_prune` de cualquier agente se llevaba todas las conversaciones pendientes,
+    /// sin copia ni confirmación. Una conversación solo se borra con un borrado explícito
+    /// de su sesión (`sessions().delete`).
+    pub async fn purge_expired(&self) -> Result<u64> {
+        Ok(0)
     }
 }
 

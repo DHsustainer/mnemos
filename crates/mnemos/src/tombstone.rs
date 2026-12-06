@@ -106,6 +106,16 @@ pub async fn all(pool: &SqlitePool) -> Result<Vec<Tombstone>> {
 }
 
 /// Cuántas lápidas hay ahora mismo.
+/// Quita la lápida de `id`: el borrado se deshizo (ver `Mnemos::restore_superseded`).
+pub async fn lift(pool: &SqlitePool, kind: Kind, id: &str) -> Result<()> {
+    sqlx::query("DELETE FROM tombstones WHERE kind = ?1 AND id = ?2")
+        .bind(kind.as_str())
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 pub async fn count(pool: &SqlitePool) -> Result<i64> {
     let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tombstones")
         .fetch_one(pool)

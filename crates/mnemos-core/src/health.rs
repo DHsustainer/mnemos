@@ -73,6 +73,11 @@ pub struct HealthInputs {
     pub consolidation_model: Option<String>,
     pub local_llm_enabled: bool,
     pub local_engine_up: bool,
+    /// Dónde van las copias automáticas y si están activadas. `None` = quien pregunta
+    /// no conoce la configuración, y entonces no se opina.
+    pub backups: Option<(std::path::PathBuf, bool)>,
+    /// La historia del examen de memoria, si quien pregunta sabe dónde está.
+    pub exam_history: Option<std::path::PathBuf>,
 }
 
 impl HealthInputs {
@@ -82,9 +87,15 @@ impl HealthInputs {
             consolidation_model: app.consolidation_model().map(str::to_string),
             local_llm_enabled: app.config.local_llm.enabled,
             local_engine_up: app.local_engine.is_some(),
+            backups: Some((app.config.backup_dir(), app.config.backup.auto)),
+            exam_history: Some(crate::exam::paths(&app.config.mnemos.data_dir).1),
         }
     }
 }
+
+/// Días sin copia automática a partir de los cuales se avisa. Dos, no uno: un equipo
+/// apagado un día entero no es un fallo.
+const BACKUP_STALE_DAYS: i64 = 2;
 
 /// Las degradaciones que `Mnemos` puede diagnosticar por sí solo, sin la
 /// configuración de la aplicación.
@@ -142,6 +153,63 @@ pub async fn collect_from_store(store: &mnemos::Mnemos) -> Vec<Degradation> {
 /// procesos: preguntar por la salud no puede cambiar la salud.
 pub async fn collect(store: &mnemos::Mnemos, inputs: &HealthInputs) -> Vec<Degradation> {
     let mut out = collect_from_store(store).await;
+
+    // ── Copias de seguridad ──────────────────────────────────────────────────
+    match &inputs.backups {
+        Some((_, false)) => out.push(Degradation::new(
+            "backup.off",
+            Severity::Risk,
+            "no se hacen copias de seguridad automáticas",
+            "`backup.auto` está en `false` en el config",
+            "quita esa línea, o haz copias a mano con `mnemos backup`",
+        )),
+        Some((dir, true)) => {
+            let today = chrono::Local::now().date_naive();
+            match mnemos::backup::auto_backups(dir).first() {
+                None => out.push(Degradation::new(
+                    "backup.none",
+                    Severity::Risk,
+                    "todavía no hay ninguna copia de seguridad automática",
+                    format!("no hay ninguna en {}", dir.display()),
+                    "la hace el daemon al arrancar: comprueba que está en marcha \
+                     (`mnemos service status`), o haz una con `mnemos backup`",
+                )),
+                Some((day, _)) if (today - *day).num_days() > BACKUP_STALE_DAYS => {
+                    out.push(Degradation::new(
+                        "backup.stale",
+                        Severity::Risk,
+                        format!("la última copia de seguridad automática es del {day}"),
+                        "el daemon no ha podido hacer la de los últimos días",
+                        "mira el log del daemon (`copia de seguridad automática fallida`) \
+                         y el espacio en disco",
+                    ))
+                }
+                Some(_) => {}
+            }
+        }
+        None => {}
+    }
+
+    // ── Examen de memoria ────────────────────────────────────────────────────
+    if let Some(history) = &inputs.exam_history {
+        if let Some(r) = crate::exam::regression(&crate::exam::read_history(history)) {
+            out.push(Degradation::new(
+                "memory.exam_regressed",
+                Severity::Degraded,
+                format!(
+                    "la memoria responde peor: el examen bajó de {}/{} a {}/{}",
+                    r.best, r.total, r.now, r.total
+                ),
+                format!(
+                    "acertaba {} el {} y ahora falla: {}",
+                    r.best,
+                    r.best_at.format("%Y-%m-%d"),
+                    r.lost.join(", ")
+                ),
+                "`mnemos exam` enseña qué devuelve ahora cada pregunta",
+            ));
+        }
+    }
 
     // ── Búsqueda semántica ───────────────────────────────────────────────────
     match (&inputs.embedder, store.embedder().is_some()) {

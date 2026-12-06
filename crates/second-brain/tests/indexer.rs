@@ -341,3 +341,184 @@ async fn el_watcher_no_vigila_las_carpetas_ignoradas() {
         "no puede vigilarse nada ignorado: {rel:?}"
     );
 }
+
+/// Una entrada con `/` es una ruta: deja fuera ese fichero (o esa carpeta) y nada más.
+/// Es cómo se excluye un documento de credenciales sin perder todos los que se llaman
+/// igual en otros proyectos.
+#[tokio::test]
+async fn una_ruta_en_la_lista_de_ignorados_excluye_solo_esa() {
+    let data = TempDir::new().unwrap();
+    let roots = TempDir::new().unwrap();
+    let secreto = write(&roots, "a/ACCESOS.md", "usuario y contraseña");
+    let otro = write(&roots, "b/ACCESOS.md", "nada sensible");
+    let carpeta = write(&roots, "c/privado/notas.md", "tampoco");
+    let mut cfg = IndexerConfig {
+        roots: vec![roots.path().to_path_buf()],
+        ..Default::default()
+    };
+    cfg.ignored_dirs.push(secreto.display().to_string());
+    cfg.ignored_dirs
+        .push(roots.path().join("c/privado").display().to_string());
+    let ix = Indexer::new(cfg, store_at(data.path()).await);
+
+    assert!(!ix.allows(&secreto));
+    assert!(ix.allows(&otro), "mismo nombre en otra ruta: se indexa");
+    assert!(!ix.allows(&carpeta));
+    assert_eq!(ix.initial_scan().await.unwrap(), 1);
+}
+
+/// Un fichero suelto puede ser raíz (`~/.claude/CLAUDE.md`): se indexa él, y nada más de
+/// su carpeta, aunque para vigilarlo haya que vigilar la carpeta.
+#[tokio::test]
+async fn un_fichero_suelto_puede_ser_raiz() {
+    let data = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let rules = write(&home, "CLAUDE.md", "Los commits van en inglés.");
+    let other = write(&home, "otra-nota.md", "esto no se pidió");
+    let indexer = Indexer::new(
+        IndexerConfig {
+            roots: vec![rules.clone()],
+            ..Default::default()
+        },
+        store_at(data.path()).await,
+    );
+    assert_eq!(indexer.initial_scan().await.unwrap(), 1);
+    assert!(indexer.in_scope(&rules));
+    assert!(
+        !indexer.in_scope(&other),
+        "el resto de la carpeta no entra de rebote"
+    );
+    assert_eq!(
+        second_brain::watcher::dirs_to_watch(&indexer, &rules),
+        vec![home.path().to_path_buf()]
+    );
+}
+
+/// Las copias de un worktree no se indexan, y las que ya estaban salen del índice.
+#[tokio::test]
+async fn los_worktrees_no_se_indexan() {
+    let (_data, roots, indexer) = fixture().await;
+    write(&roots, "repo/README.md", "el original");
+    std::fs::create_dir_all(roots.path().join("repo/.git/worktrees/login")).unwrap();
+    write(
+        &roots,
+        "repo-wt-login/.git",
+        &format!(
+            "gitdir: {}\n",
+            roots.path().join("repo/.git/worktrees/login").display()
+        ),
+    );
+    let copy = write(&roots, "repo-wt-login/README.md", "la copia");
+    // Como si se hubiera indexado con una versión anterior.
+    indexer
+        .store()
+        .upsert_fact(mnemos::Fact::new(
+            format!("file://{}", copy.display()),
+            "content",
+            "la copia",
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(indexer.initial_scan().await.unwrap(), 1, "solo el original");
+    let docs: Vec<String> = indexer
+        .store()
+        .warm()
+        .all()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|f| f.subject)
+        .filter(|s| s.starts_with("file://"))
+        .collect();
+    assert_eq!(docs.len(), 1, "{docs:?}");
+    assert!(docs[0].ends_with("repo/README.md"));
+    assert!(indexer.skips_dir(&roots.path().join("repo-wt-login")));
+}
+
+/// Un worktree borrado del disco deja sus copias en el índice: salen. Un documento propio
+/// borrado se queda: sigue siendo memoria.
+#[tokio::test]
+async fn las_copias_de_un_worktree_borrado_salen_del_indice() {
+    let (_data, roots, indexer) = fixture().await;
+    for path in [
+        roots.path().join("repo/.wt-vieja/README.md"),
+        roots.path().join("repo/notas-borradas.md"),
+    ] {
+        indexer
+            .store()
+            .upsert_fact(mnemos::Fact::new(
+                format!("file://{}", path.display()),
+                "content",
+                "algo",
+            ))
+            .await
+            .unwrap();
+    }
+    indexer.initial_scan().await.unwrap();
+    let docs: Vec<String> = indexer
+        .store()
+        .warm()
+        .all()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|f| f.subject)
+        .collect();
+    assert_eq!(docs.len(), 1, "{docs:?}");
+    assert!(docs[0].ends_with("notas-borradas.md"));
+}
+
+/// Un fichero borrado deja de servirse. Antes su contenido se quedaba en la memoria
+/// para siempre, y borrar un fichero con algo que no debía estar ahí no servía de nada.
+#[tokio::test]
+async fn un_fichero_borrado_sale_de_la_memoria() {
+    let (_data, roots, ix) = fixture().await;
+    let f = write(&roots, "notas.md", "algo que no debía estar aquí");
+    assert!(ix.index_file(&f).await.unwrap());
+    let subject = format!("file://{}", f.display());
+    assert_eq!(
+        ix.store().warm().by_subject(&subject).await.unwrap().len(),
+        1
+    );
+
+    std::fs::remove_file(&f).unwrap();
+    ix.remove_file(&f).await.unwrap();
+
+    assert!(ix
+        .store()
+        .warm()
+        .by_subject(&subject)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// Un enlace que apunta fuera de las carpetas indexadas no se lee: un repo clonado con
+/// `notas.md -> ~/.ssh/id_ed25519` metía la clave en la memoria.
+#[cfg(unix)]
+#[tokio::test]
+async fn un_enlace_que_sale_de_las_raices_no_se_indexa() {
+    let (_data, roots, ix) = fixture().await;
+    let outside = TempDir::new().unwrap();
+    let secret = outside.path().join("id_ed25519.md");
+    std::fs::write(&secret, "contenido privado de fuera").unwrap();
+    let link = roots.path().join("notas.md");
+    std::os::unix::fs::symlink(&secret, &link).unwrap();
+
+    assert!(!ix.index_file(&link).await.unwrap());
+    let subject = format!("file://{}", link.display());
+    assert!(ix
+        .store()
+        .warm()
+        .by_subject(&subject)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Un enlace a otro fichero de dentro sí vale.
+    let real = write(&roots, "real.md", "contenido de dentro");
+    let inner = roots.path().join("alias.md");
+    std::os::unix::fs::symlink(&real, &inner).unwrap();
+    assert!(ix.index_file(&inner).await.unwrap());
+}

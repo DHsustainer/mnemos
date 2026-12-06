@@ -52,7 +52,8 @@ pub async fn fire_all(webhooks: &[WebhookConfig], report: &ConsolidationReport) 
                 "episodes_processed": report.episodes_processed,
                 "facts_created": report.facts_created,
                 "cores_promoted": report.cores_promoted,
-                "episodes_purged": report.episodes_purged,
+                "episodes_archived": report.episodes_archived,
+                "facts_superseded": report.facts_superseded,
             }
         });
         for cfg in webhooks {

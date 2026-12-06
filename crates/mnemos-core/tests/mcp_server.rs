@@ -189,3 +189,55 @@ async fn unknown_method_errors() {
     .await;
     assert!(resp.get("error").is_some());
 }
+
+/// `limit` es el total, y los documentos no pasan de un tercio: un documento que menciona
+/// de todo no puede expulsar a los hechos que responden.
+#[tokio::test]
+async fn agent_search_caps_total_and_documents() {
+    let (_d, store) = fresh_store().await;
+    for i in 0..12 {
+        store
+            .upsert_fact(mnemos::Fact::new(
+                format!("file:///docs/{i}.md"),
+                "content",
+                format!(
+                    "Dokploy despliega el servicio {i}. {}",
+                    "relleno ".repeat(200)
+                ),
+            ))
+            .await
+            .unwrap();
+    }
+    for i in 0..4 {
+        store
+            .upsert_fact(mnemos::Fact::new(
+                format!("proyecto {i}"),
+                "se despliega con",
+                "Dokploy",
+            ))
+            .await
+            .unwrap();
+    }
+    let (facts, core) =
+        mnemos_core::mcp_server::agent_search(&store, "Dokploy despliega", 9, false)
+            .await
+            .unwrap();
+    assert!(facts.len() + core.len() <= 9, "limit es el total");
+    let docs = facts
+        .iter()
+        .filter(|h| h.text.starts_with("file://"))
+        .count();
+    assert!(docs <= 3, "como mucho un tercio de documentos: {docs}");
+    assert_eq!(
+        facts
+            .iter()
+            .filter(|h| !h.text.starts_with("file://"))
+            .count(),
+        4,
+        "los cuatro hechos entran"
+    );
+    assert!(
+        facts.iter().all(|h| h.text.len() < 1_000),
+        "y los documentos llegan recortados"
+    );
+}

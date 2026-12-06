@@ -119,7 +119,7 @@ impl LocalEngine {
         let Some(command) = &cfg.command else {
             tracing::warn!(
                 "llm local: activado pero no hay motor escuchando ni `command` que lanzar; \
-                 la consolidación usará el sintetizador heurístico"
+                 se reintentará antes de cada ciclo de consolidación"
             );
             return Ok(None);
         };

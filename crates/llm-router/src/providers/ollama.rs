@@ -16,7 +16,7 @@ impl OllamaProvider {
     pub fn new(cfg: ProviderConfig) -> Result<Self> {
         Ok(Self {
             base_url: cfg.base_url.unwrap_or_else(|| DEFAULT_BASE.to_string()),
-            client: reqwest::Client::new(),
+            client: super::http_client(),
         })
     }
 }

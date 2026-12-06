@@ -424,3 +424,162 @@ mod tests {
         assert_eq!(stats(&r, &chosen, &h).hot_hits, 2);
     }
 }
+
+/// Por encima de esto, un resultado de recall se recorta a un fragmento.
+pub const EXCERPT_CHARS: usize = 700;
+
+/// Palabras que están en cualquier párrafo y no dicen dónde está la respuesta.
+const STOPWORDS: &[&str] = &[
+    "que", "qué", "los", "las", "del", "con", "para", "por", "una", "uno", "como", "cómo", "donde",
+    "dónde", "cual", "cuál", "cuando", "cuándo", "esta", "este", "está", "son", "sus", "les",
+    "hay", "the", "and", "for", "with", "what", "where", "which", "how", "are", "was", "puede",
+    "pueden", "debe", "sobre", "entre", "desde", "hasta",
+];
+
+/// Recorta `text` a la ventana de `budget` caracteres que más palabras de la consulta
+/// contiene.
+///
+/// Los documentos del segundo cerebro se guardan como un hecho cuyo objeto es el fichero
+/// entero, y el recall los devolvía tal cual: medido con `mnemos exam` sobre la memoria
+/// real, **~34 000 tokens por búsqueda** de media. Un agente que consultaba su memoria
+/// pagaba eso cada vez. Lo que necesita es el párrafo que responde, y de dónde sale para
+/// abrir el resto si le hace falta: por eso se conserva siempre la cabecera hasta
+/// ` content ` (`file://<ruta> content`), que dice qué fichero es.
+///
+/// Textos cortos salen intactos. Sin ninguna palabra de la consulta dentro, se queda el
+/// principio, que en un documento suele ser el título y el resumen.
+pub fn excerpt(text: &str, query: &str, budget: usize) -> String {
+    if text.chars().count() <= budget {
+        return text.to_string();
+    }
+    let (head, body) = match text.find(" content ") {
+        Some(i) if text.starts_with("file://") => text.split_at(i + " content ".len()),
+        _ => ("", text),
+    };
+    let chars: Vec<char> = body.chars().collect();
+    // Minúsculas carácter a carácter, quedándose con el primero: así cada índice de
+    // `lower` corresponde al mismo índice de `chars`.
+    let lower: Vec<char> = chars
+        .iter()
+        .map(|c| c.to_lowercase().next().unwrap_or(*c))
+        .collect();
+    let words: Vec<Vec<char>> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() > 2)
+        .map(str::to_lowercase)
+        .filter(|w| !STOPWORDS.contains(&w.as_str()))
+        .map(|w| w.chars().collect())
+        .collect();
+
+    // Dónde aparece cada palabra.
+    let mut hits: Vec<(usize, usize)> = Vec::new(); // (posición, palabra)
+    for (wi, w) in words.iter().enumerate() {
+        if w.is_empty() || w.len() > lower.len() {
+            continue;
+        }
+        for start in 0..=lower.len() - w.len() {
+            if lower[start..start + w.len()] == w[..] {
+                hits.push((start, wi));
+            }
+        }
+    }
+    hits.sort_unstable();
+
+    // La ventana que empieza un poco antes de alguna aparición y cubre más palabras
+    // distintas; en empate, más apariciones.
+    let lead = budget / 5;
+    let mut best_start = 0usize;
+    let mut best = (0usize, 0usize);
+    for &(pos, _) in &hits {
+        let start = pos.saturating_sub(lead);
+        let end = start + budget;
+        let inside: Vec<usize> = hits
+            .iter()
+            .filter(|(p, _)| *p >= start && *p < end)
+            .map(|(_, w)| *w)
+            .collect();
+        let mut distinct = inside.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        let score = (distinct.len(), inside.len());
+        if score > best {
+            best = score;
+            best_start = start;
+        }
+    }
+
+    // Ajustar a límites de palabra para no cortar a la mitad.
+    let mut start = best_start.min(chars.len());
+    while start > 0 && !chars[start - 1].is_whitespace() && best_start - start < 40 {
+        start -= 1;
+    }
+    let mut end = (start + budget).min(chars.len());
+    while end < chars.len() && !chars[end].is_whitespace() && end - start < budget + 40 {
+        end += 1;
+    }
+    let piece: String = chars[start..end].iter().collect();
+    format!(
+        "{head}{}{}{}",
+        if start > 0 { "… " } else { "" },
+        piece.trim(),
+        if end < chars.len() { " …" } else { "" }
+    )
+}
+
+#[cfg(test)]
+mod excerpt_tests {
+    use super::*;
+
+    #[test]
+    fn short_text_is_untouched() {
+        assert_eq!(excerpt("usuario usa Rust", "rust", 700), "usuario usa Rust");
+    }
+
+    #[test]
+    fn a_document_keeps_its_path_and_the_part_that_answers() {
+        let body = format!(
+            "{} Aurora de producción corre en el clúster k3s desde la unificación. {}",
+            "relleno ".repeat(500),
+            "más relleno ".repeat(500)
+        );
+        let text = format!("file:///docs/infra.md content {body}");
+        let out = excerpt(&text, "¿Dónde corre Aurora en producción?", 300);
+        assert!(out.starts_with("file:///docs/infra.md content "), "{out}");
+        assert!(
+            out.contains("Aurora de producción corre en el clúster k3s"),
+            "{out}"
+        );
+        assert!(
+            out.chars().count() < 450,
+            "{} caracteres",
+            out.chars().count()
+        );
+        assert!(out.contains("… ") && out.ends_with(" …"));
+    }
+
+    #[test]
+    fn the_window_with_more_distinct_words_wins() {
+        let text = format!(
+            "aurora {} aurora k3s producción {}",
+            "x ".repeat(800),
+            "y ".repeat(800)
+        );
+        let out = excerpt(&text, "aurora k3s producción", 100);
+        assert!(out.contains("aurora k3s producción"), "{out}");
+    }
+
+    #[test]
+    fn without_matches_it_keeps_the_beginning() {
+        let text = format!("# Título del documento\n{}", "texto ".repeat(500));
+        let out = excerpt(&text, "nada que coincida", 200);
+        assert!(out.starts_with("# Título del documento"));
+        assert!(out.chars().count() <= 260);
+    }
+
+    #[test]
+    fn non_ascii_text_is_never_split_inside_a_character() {
+        let text = "ñandú ".repeat(400) + "Medellín";
+        let out = excerpt(&text, "medellín", 100);
+        assert!(out.contains("Medellín"), "{out}");
+    }
+}

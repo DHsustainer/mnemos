@@ -47,6 +47,42 @@ pub enum EmbedderConfig {
     },
 }
 
+/// Copia de seguridad automática de la base. La hace el daemon una vez al día.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupConfig {
+    /// `false` la apaga. Las copias a mano (`mnemos backup`) siguen funcionando.
+    #[serde(default = "default_true")]
+    pub auto: bool,
+    /// Dónde se guardan. Por defecto, `backups/` junto al directorio de datos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<PathBuf>,
+    /// Cuántas copias diarias se conservan.
+    #[serde(default = "default_keep_daily")]
+    pub keep_daily: usize,
+    /// De ahí hacia atrás, una por semana durante cuántas semanas.
+    #[serde(default = "default_keep_weekly")]
+    pub keep_weekly: usize,
+}
+
+fn default_keep_daily() -> usize {
+    7
+}
+
+fn default_keep_weekly() -> usize {
+    4
+}
+
+impl Default for BackupConfig {
+    fn default() -> Self {
+        Self {
+            auto: true,
+            dir: None,
+            keep_daily: default_keep_daily(),
+            keep_weekly: default_keep_weekly(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ToolPolicyConfig {
     /// `true` → allow every tool (default). `false` → use `allow_list`.
@@ -124,6 +160,25 @@ pub struct AppConfig {
     /// ninguna API externa para destilar memorias: ver `llm_router::local_engine`.
     #[serde(default)]
     pub local_llm: llm_router::LocalEngineConfig,
+    /// Consolidar también con el portátil en batería. Por defecto no: un ciclo pone el
+    /// LLM en la GPU a ~70 W durante minutos, y aplazarlo no pierde nada (los episodios
+    /// esperan sin caducar). Al volver el cargador se pone al día. Ver `crate::power`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub consolidate_on_battery: bool,
+    /// Caracteres de conversación por llamada al LLM de consolidación. Tiene que caber en
+    /// el contexto del modelo junto a las instrucciones y ~2 048 tokens de salida: 6 000
+    /// cabe en los 4 096 que Ollama da por defecto. Más grande **no** ahorra: medido con
+    /// `qwen3:8b` sobre los mismos 60 episodios, 12 000 gastó un 23 % más de energía que
+    /// 6 000 (2,73 frente a 2,22 Wh): el prompt largo cuesta más de lo que ahorran las
+    /// llamadas de menos.
+    #[serde(default = "default_chunk_chars")]
+    pub consolidation_chunk_chars: usize,
+    #[serde(default)]
+    pub backup: BackupConfig,
+}
+
+fn default_chunk_chars() -> usize {
+    agent_core::DEFAULT_CHUNK_CHARS
 }
 
 impl Default for AppConfig {
@@ -147,6 +202,9 @@ impl Default for AppConfig {
             webhooks: Vec::new(),
             consolidation_model: None,
             local_llm: llm_router::LocalEngineConfig::default(),
+            consolidate_on_battery: false,
+            consolidation_chunk_chars: default_chunk_chars(),
+            backup: BackupConfig::default(),
         }
     }
 }
@@ -169,6 +227,18 @@ impl AppConfig {
     /// La distinción no es teórica. Un `--config` mal escrito hacía que Mnemos abriera la
     /// base de datos **real** con los ajustes por defecto —sin cifrado, sin embedder— sin
     /// una sola advertencia, y `doctor` remataba informando de la ruta que no había leído.
+    /// Dónde van las copias de seguridad: lo configurado o, si no, `backups/` junto al
+    /// directorio de datos (`~/.mnemos/backups` en una instalación normal).
+    pub fn backup_dir(&self) -> PathBuf {
+        self.backup.dir.clone().unwrap_or_else(|| {
+            self.mnemos
+                .data_dir
+                .parent()
+                .unwrap_or(&self.mnemos.data_dir)
+                .join("backups")
+        })
+    }
+
     pub fn load_or_default(path: Option<&std::path::Path>) -> super::Result<Self> {
         match path {
             Some(explicit) => {
@@ -180,12 +250,22 @@ impl AppConfig {
                         Self::default_path().display()
                     )));
                 }
+                mnemos::fsperm::private_file(explicit);
                 let text = std::fs::read_to_string(explicit)?;
                 Ok(serde_yaml::from_str(&text)?)
             }
             None => {
                 let path = Self::default_path();
                 if path.exists() {
+                    // El directorio de Mnemos y su config (que puede llevar claves) son
+                    // del usuario y de nadie más. Solo en la ruta por defecto: con
+                    // `--config`, la carpeta es de quien la eligió.
+                    if let Some(home) = path.parent() {
+                        mnemos::fsperm::private_dir(home);
+                        mnemos::fsperm::private_dir(&home.join("backups"));
+                        mnemos::fsperm::private_dir(&home.join("logs"));
+                    }
+                    mnemos::fsperm::private_file(&path);
                     let text = std::fs::read_to_string(&path)?;
                     Ok(serde_yaml::from_str(&text)?)
                 } else {
@@ -209,7 +289,8 @@ impl AppConfig {
             std::fs::create_dir_all(parent)?;
         }
         let text = serde_yaml::to_string(self)?;
-        std::fs::write(&path, text)?;
+        // El config puede llevar la clave de cifrado y la de la API: privado y atómico.
+        mnemos::fsperm::write_private(&path, text.as_bytes())?;
         Ok(path)
     }
 }
@@ -250,7 +331,8 @@ mnemos:
   # consolidation_interval_secs: 3600  # How often background consolidation runs
   # consolidation_batch: 200        # Max episodes to process per cycle
   # decay_half_life_days: 30.0      # Confidence halves every N days of inactivity (0 = disabled)
-  # decay_min_confidence: 0.05      # Facts below this are deleted during decay
+  # decay_min_confidence: 0.0       # Facts below this move to the history (0 = never)
+  # consolidation_max_attempts: 5   # Tries before an unreadable episode is set aside
   # encryption_key: ""              # 64 hex chars — generate with `mnemos key generate`
   #                                 # Or set via MNEMOS_KEY env variable
 
@@ -300,6 +382,22 @@ mnemos:
 # Mnemos usa el modelo que el motor tenga cargado. Ponlo solo para elegir uno
 # concreto (`local/qwen3:8b`, `ollama/llama3.1`).
 # consolidation_model: "local/qwen3:8b"
+#
+# En batería no se consolida (la GPU es casi todo el gasto); se pone al día al
+# volver el cargador. `true` para consolidar igual.
+# consolidate_on_battery: false
+# Caracteres por llamada al LLM: 6000 cabe en el contexto por defecto de Ollama
+# (4096 tokens). Subirlo no ahorra energía: con 12000 se midió un 23 % más.
+# consolidation_chunk_chars: 6000
+
+# Copia de seguridad automática: el daemon hace una al día en `backups/` (junto al
+# directorio de datos) y conserva 7 diarias y 4 semanales. Cada copia ocupa lo que la
+# base. `mnemos doctor` avisa si la última tiene más de dos días.
+# backup:
+#   auto: true
+#   keep_daily: 7
+#   keep_weekly: 4
+#   # dir: "/otro/disco/mnemos-backups"
 
 # HTTP server: REST API (/v1/*) + MCP over HTTP (/mcp) for remote AI clients
 # (ChatGPT, claude.ai, Gemini, n8n…). Local clients use `mnemos mcp install`.
